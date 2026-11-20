@@ -83,11 +83,15 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
-    closing ??= new Promise<void>((resolve) => {
+    closing ??= (async () => {
+      log.info('closing: ending sessions');
+      await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
       gateway.closeAll('server closing');
-      server.close(() => resolve());
-      server.closeAllConnections();
-    });
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+    })();
     return closing;
   };
 

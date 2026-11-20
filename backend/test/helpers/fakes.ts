@@ -13,6 +13,7 @@ import type {
   TranslateOptions,
   TranslationRequest,
   TranslationResult,
+  Summarizer,
   Translator,
 } from '@p01/shared';
 import { parseConfig } from '../../src/config';
@@ -182,14 +183,16 @@ export async function openHarness(
     env?: Record<string, string | undefined>;
     config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean }>;
     translator?: Translator;
+    summarizer?: Summarizer;
+    timeouts?: SessionDeps['timeouts'];
   } = {},
 ): Promise<Harness> {
   const stt = new FakeStt();
   const translator = new ManualTranslator();
-  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, modes: FAKE_MODES });
+  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, modes: FAKE_MODES, ...(opts.summarizer ? { summarizer: opts.summarizer } : {}) });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new SessionStore(config.dataDir, silentLogger);
-  const deps: SessionDeps = { config, services, log: silentLogger, store };
+  const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...opts.config },

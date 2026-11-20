@@ -15,6 +15,7 @@ import {
   type SpeechServices,
   type SegmentId,
   type SegmentSource,
+  type SessionEndedMessage,
   type SttCloseEvent,
   type SttConnectionStatus,
   type SttFinalEvent,
@@ -27,7 +28,11 @@ import {
 import type { AppConfig } from '../config';
 import { errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
+import { renderSummaryDocument } from '../export/summary-md';
+import { renderTranscriptMarkdown } from '../export/transcript-md';
+import { renderTranscriptText } from '../export/transcript-txt';
 import type { SessionStore } from '../storage/session-store';
+import { generateSummary } from './summary-call';
 import { planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
 import type { ClientSink } from './types';
@@ -38,9 +43,17 @@ export interface SessionDeps {
   services: SpeechServices;
   log: Logger;
   store: SessionStore;
+  /** Override the end-flow time limits (tests). */
+  timeouts?: Partial<{ sttEndMs: number; translationDrainMs: number }>;
 }
 
 export const TRANSLATION_CONTEXT_LINES = 3;
+/** Max wait for the STT stream to flush its last finals when ending. */
+export const STT_END_TIMEOUT_MS = 3000;
+/** Max wait for in-flight translations when ending. */
+export const TRANSLATION_DRAIN_TIMEOUT_MS = 5000;
+
+export type EndReason = SessionEndedMessage['reason'];
 /** Consecutive translation failures before `status.translation` degrades / goes down. */
 export const DEGRADED_AFTER_FAILURES = 3;
 export const DOWN_AFTER_FAILURES = 10;
@@ -72,10 +85,10 @@ export type RetryResult = { ok: true } | { ok: false; error: ErrorInfo };
 
 /** One meeting. Owns the STT stream, the transcript state and the (possibly absent) client connection. */
 export class Session {
-  readonly id: SessionId = randomUUID();
+  readonly id: SessionId;
   readonly resumeToken: string = randomBytes(32).toString('base64url');
   readonly config: SessionConfig;
-  readonly startedAt = new Date();
+  readonly startedAt: Date;
   readonly log: Logger;
 
   state: SessionState = 'active';
@@ -108,16 +121,48 @@ export class Session {
   private consecutiveTranslationFailures = 0;
   private readonly pipelineSamples: number[] = [];
   private storageWarned = false;
+  private restoredDurationMs: number | null = null;
+  private endReason: EndReason | null = null;
+  private endPromise: Promise<void> | null = null;
+  private summaryRun: Promise<void> | null = null;
+  private readonly summaryAbort = new AbortController();
+  /** Set when the session reached a terminal state (ended/failed); the manager schedules eviction. */
+  onTerminal: ((session: Session) => void) | null = null;
 
+  /**
+   * @param restore  When given, the session is rebuilt read-only from disk (no STT stream, no client):
+   *                 it keeps the stored id, config, segments, summary and terminal state.
+   */
   constructor(
     input: SessionConfigInput,
-    sink: ClientSink,
+    sink: ClientSink | null,
     protected readonly deps: SessionDeps,
+    restore?: SessionView,
   ) {
-    this.config = resolveConfig(input, deps.config.translatePartials);
+    this.id = restore?.sessionId ?? randomUUID();
+    this.startedAt = restore ? new Date(restore.startedAt) : new Date();
+    this.config = restore ? restore.config : resolveConfig(input, deps.config.translatePartials);
     this.sink = sink;
     this.log = deps.log.child({ sessionId: this.id });
     this.queue = new TranslationQueue(deps.config.translationConcurrency);
+    if (restore) {
+      this.state = restore.state;
+      this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
+      this.summaryStatus = restore.summaryStatus;
+      this.summary = restore.summary;
+      this.summaryError = restore.summaryError;
+      for (const seg of restore.segments) {
+        this.segments.push(seg);
+        this.segmentsById.set(seg.id, seg);
+      }
+      this.nextSegmentNumber = this.segments.length + 1;
+      this.sttStatus = 'down';
+      this.restoredDurationMs = restore.durationMs;
+    }
+  }
+
+  static restore(view: SessionView, deps: SessionDeps): Session {
+    return new Session(view.config, null, deps, view);
   }
 
   /* ------------------------------------------------------------------ */
@@ -176,6 +221,7 @@ export class Session {
 
   /** Release upstream resources (failed start, shutdown). */
   dispose(): void {
+    this.summaryAbort.abort();
     this.queue.abortAll();
     this.stream?.abort();
     this.stream = null;
@@ -405,16 +451,20 @@ export class Session {
   /** Snapshot for exporters and REST. */
   view(): SessionView {
     const end = this.endedAt ?? new Date();
+    const durationMs =
+      this.restoredDurationMs !== null && this.endedAt === null
+        ? this.restoredDurationMs
+        : Math.max(0, end.getTime() - this.startedAt.getTime());
     return {
       sessionId: this.id,
       state: this.state,
       config: this.config,
       startedAt: this.startedAt.toISOString(),
       endedAt: this.endedAt ? this.endedAt.toISOString() : null,
-      durationMs: Math.max(0, end.getTime() - this.startedAt.getTime()),
+      durationMs,
       segments: structuredClone(this.segments),
       summaryStatus: this.summaryStatus,
-      summary: this.summary ? structuredClone(this.summary) : null,
+      summary: this.summaryStatus === 'ready' && this.summary ? structuredClone(this.summary) : null,
       summaryError: this.summaryError,
     };
   }
@@ -428,6 +478,168 @@ export class Session {
       fatal: false,
       error: errorInfo('STORAGE_FAILED', 'Saving to disk failed. Download the transcript now.', true),
     });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Ending (ARCHITECTURE §9.3)                                          */
+  /* ------------------------------------------------------------------ */
+
+  get hasEnded(): boolean {
+    return this.state === 'ended' || this.state === 'failed';
+  }
+
+  /**
+   * Drain and persist the session, then announce `session.ended` and start the summary (in the background).
+   * Idempotent: later calls return the same promise. Resolves after `session.ended` was sent.
+   */
+  end(reason: EndReason): Promise<void> {
+    if (this.endPromise) return this.endPromise;
+    if (this.hasEnded) return Promise.resolve();
+    this.endPromise = this.doEnd(reason).catch((err: unknown) => {
+      this.log.error('ending the session failed', { err });
+      this.state = 'ended';
+      this.endedAt ??= new Date();
+    });
+    return this.endPromise;
+  }
+
+  private async doEnd(reason: EndReason): Promise<void> {
+    this.state = 'ending';
+    this.endReason = reason;
+    this.sendStatus();
+
+    // 1. Flush the STT stream (its last finals still arrive through the normal handlers).
+    await this.closeStream();
+
+    // 2. Let in-flight translations finish; fail the leftovers.
+    if (!(await this.queue.drain(this.deps.timeouts?.translationDrainMs ?? TRANSLATION_DRAIN_TIMEOUT_MS))) {
+      for (const segment of this.segments) {
+        if (this.isTranslationOpen(segment)) {
+          this.failTranslation(segment, errorInfo('TRANSLATION_TIMEOUT', 'Translation did not finish before the meeting ended.', true));
+        }
+      }
+      this.queue.abortAll();
+    }
+    this.partial = null;
+
+    // 3. Persist transcript + record, then announce.
+    this.endedAt = new Date();
+    this.state = 'ended';
+    const skipSummary = reason === 'server_shutdown';
+    this.summaryStatus = skipSummary ? 'not_started' : 'pending';
+    await this.persistFinal(reason);
+    this.logStats(reason);
+    this.send({
+      type: 'session.ended',
+      sessionId: this.id,
+      endedAt: this.endedAt.toISOString(),
+      durationMs: Math.max(0, this.endedAt.getTime() - this.startedAt.getTime()),
+      segmentCount: this.segments.length,
+      reason,
+      downloads: downloadsFor(this.id),
+      summaryStatus: this.summaryStatus,
+    });
+    this.onTerminal?.(this);
+
+    // 4. Summary runs in the background; the client gets summary.ready / summary.failed.
+    if (!skipSummary) this.summaryRun = this.runSummary();
+  }
+
+  private async closeStream(): Promise<void> {
+    const stream = this.stream;
+    if (!stream) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), this.deps.timeouts?.sttEndMs ?? STT_END_TIMEOUT_MS);
+    });
+    try {
+      const result = await Promise.race([stream.end().then(() => 'done' as const), timeout]);
+      if (result === 'timeout') {
+        this.log.warn('stt stream did not end in time, aborting');
+        stream.abort();
+      }
+    } catch (err) {
+      this.log.warn('stt stream end failed', { err });
+      stream.abort();
+    } finally {
+      clearTimeout(timer);
+      this.stream = null;
+    }
+  }
+
+  /** Write the segment log (if earlier writes failed), transcripts and session.json; waits for the disk. */
+  private async persistFinal(reason: EndReason | null): Promise<void> {
+    const store = this.deps.store;
+    const view = this.view();
+    if (store.isDirty(this.id)) await store.rewriteSegments(this.id, view.segments);
+    await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
+    await store.writeRecord(view, reason);
+    await store.flush(this.id);
+    if (store.isDirty(this.id)) this.notifyStorageFailure();
+  }
+
+  private logStats(reason: EndReason): void {
+    const sorted = [...this.pipelineSamples].sort((a, b) => a - b);
+    const pick = (q: number): number | null => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)]! : null);
+    this.log.info('session ended', {
+      reason,
+      segments: this.segments.length,
+      durationMs: this.endedAt ? this.endedAt.getTime() - this.startedAt.getTime() : 0,
+      pipelineMsP50: pick(0.5),
+      pipelineMsP95: pick(0.95),
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Summary                                                             */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * Start (or restart) summary generation for an ended session.
+   * Returns 'already_pending' if one is running, 'invalid_state' if the session has not ended yet.
+   */
+  startSummary(): 'started' | 'already_pending' | 'invalid_state' {
+    if (!this.hasEnded) return 'invalid_state';
+    if (this.summaryStatus === 'pending') return 'already_pending';
+    this.summaryStatus = 'pending';
+    this.summaryError = null;
+    this.summaryRun = this.runSummary();
+    return 'started';
+  }
+
+  /** Resolves when no summary is being generated (tests, shutdown). */
+  async settled(): Promise<void> {
+    await this.endPromise;
+    await this.summaryRun;
+  }
+
+  private async runSummary(): Promise<void> {
+    const endedAt = (this.endedAt ?? new Date()).toISOString();
+    if (this.summaryStatus !== 'pending') this.summaryStatus = 'pending';
+    const outcome = await generateSummary(
+      this.deps.services.summarizer,
+      { sessionId: this.id, config: this.config, segments: structuredClone(this.segments), startedAt: this.startedAt.toISOString(), endedAt },
+      this.deps.config.summaryTimeoutMs,
+      this.summaryAbort.signal,
+    );
+    if (outcome.ok) {
+      this.summary = outcome.summary;
+      this.summaryStatus = 'ready';
+      this.summaryError = null;
+      const view = this.view();
+      const store = this.deps.store;
+      await store.writeSummary(this.id, outcome.summary, renderSummaryDocument(outcome.summary));
+      await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
+      await store.writeRecord(view, this.endReason);
+      this.send({ type: 'summary.ready', sessionId: this.id, summary: structuredClone(outcome.summary) });
+    } else {
+      this.summaryStatus = 'failed';
+      this.summaryError = outcome.error;
+      await this.deps.store.writeRecord(this.view(), this.endReason);
+      this.log.warn('summary failed', { code: outcome.error.code });
+      this.send({ type: 'summary.failed', sessionId: this.id, error: outcome.error });
+    }
+    await this.deps.store.flush(this.id);
   }
 
   /** Number of translations still queued or running (tests / drain). */

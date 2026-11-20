@@ -156,7 +156,7 @@ describe('persistence', () => {
     const second = await boot({ DATA_DIR: dataDir });
     expect(second.context.sessions.get(id)).toBeUndefined();
     const info = (await (await fetch(`${second.url}/api/sessions/${id}`)).json()) as SessionInfoResponse;
-    expect(info).toMatchObject({ sessionId: id, state: 'failed', segmentCount: 2 }); // interrupted: it never ended
+    expect(info).toMatchObject({ sessionId: id, state: 'ended', segmentCount: 2 }); // ended by the graceful shutdown
     const after = await (await fetch(`${second.url}/api/sessions/${id}/transcript?format=md`)).text();
     for (const text of ['Herkese günaydın, bugünkü toplantıya hoş geldiniz.', "Thanks, let's start with the status of the release."]) {
       expect(after).toContain(text);

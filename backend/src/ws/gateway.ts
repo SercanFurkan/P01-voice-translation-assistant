@@ -192,8 +192,10 @@ class Connection implements ClientSink {
       case 'session.end':
         if (!this.session) {
           this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
+          return;
         }
-        // Drain + summary arrive in B5.
+        // Idempotent; resolves after session.ended was sent. The summary follows in the background.
+        await this.session.end('user');
         return;
     }
   }

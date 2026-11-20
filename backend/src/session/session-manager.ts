@@ -15,10 +15,16 @@ export interface SessionManagerDeps {
   services: SpeechServices;
   log: Logger;
   store: SessionStore;
+  /** How long ended sessions stay in memory (REST falls back to disk afterwards). Default 1 h. */
+  retentionMs?: number;
 }
+
+export const ENDED_SESSION_RETENTION_MS = 3_600_000;
 
 export class SessionManager {
   private readonly sessions = new Map<SessionId, Session>();
+  private readonly restoring = new Map<SessionId, Promise<Session | null>>();
+  private readonly evictionTimers = new Map<SessionId, NodeJS.Timeout>();
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
@@ -31,6 +37,59 @@ export class SessionManager {
     const live = this.sessions.get(id);
     if (live) return live.view();
     return this.deps.store.load(id);
+  }
+
+  /**
+   * The live session, or one rebuilt read-only from disk (ended / interrupted sessions) and kept in memory
+   * like any ended session. Null if unknown or still running in another process.
+   */
+  async getOrRestore(id: SessionId): Promise<Session | null> {
+    const live = this.sessions.get(id);
+    if (live) return live;
+    const pending = this.restoring.get(id);
+    if (pending) return pending;
+    const job = (async () => {
+      const view = await this.deps.store.load(id);
+      if (!view) return null;
+      const again = this.sessions.get(id);
+      if (again) return again;
+      const session = Session.restore(view, this.deps);
+      session.onTerminal = (s) => this.scheduleEviction(s);
+      this.sessions.set(id, session);
+      this.scheduleEviction(session);
+      return session;
+    })().finally(() => this.restoring.delete(id));
+    this.restoring.set(id, job);
+    return job;
+  }
+
+  /** Forget an ended session after the retention time (waits while its summary is still being generated). */
+  private scheduleEviction(session: Session): void {
+    const existing = this.evictionTimers.get(session.id);
+    if (existing) clearTimeout(existing);
+    const timer = setTimeout(() => {
+      this.evictionTimers.delete(session.id);
+      if (!session.hasEnded) return;
+      if (session.summaryStatus === 'pending') {
+        this.scheduleEviction(session);
+        return;
+      }
+      session.dispose();
+      this.sessions.delete(session.id);
+    }, this.deps.retentionMs ?? ENDED_SESSION_RETENTION_MS);
+    timer.unref();
+    this.evictionTimers.set(session.id, timer);
+  }
+
+  /** End every running session (server shutdown), wait for the disk, release everything. */
+  async shutdown(): Promise<void> {
+    const all = [...this.sessions.values()];
+    await Promise.all(all.filter((s) => !s.hasEnded).map((s) => s.end('server_shutdown')));
+    for (const s of all) s.dispose(); // cancels summaries that are still running
+    await Promise.all(all.map((s) => s.settled()));
+    for (const t of this.evictionTimers.values()) clearTimeout(t);
+    this.evictionTimers.clear();
+    await Promise.all(all.map((s) => this.deps.store.flush(s.id)));
   }
 
   /** Sessions that still hold upstream resources. */
@@ -46,6 +105,7 @@ export class SessionManager {
       throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
     }
     const session = new Session(input, sink, this.deps);
+    session.onTerminal = (s) => this.scheduleEviction(s);
     this.sessions.set(session.id, session);
     try {
       await session.open();
