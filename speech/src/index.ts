@@ -5,6 +5,7 @@ import { MockSttProvider } from './stt/mock/mock-stt-provider';
 import { MockTranslator } from './translate/mock-translator';
 import { MockSummarizer } from './summary/mock-summarizer';
 import { SpeechError } from './errors';
+import { SonioxSttProvider } from './stt/soniox/provider';
 
 export { isProviderError, SpeechError } from './errors';
 export { MockSttProvider } from './stt/mock/mock-stt-provider';
@@ -16,8 +17,11 @@ export { MockSummarizer } from './summary/mock-summarizer';
  * (Kept as plain functions so tests can verify selection without any network.)
  */
 function createRealStt(env: SpeechEnv): SpeechServices['stt'] {
-  void env;
-  throw new SpeechError('INTERNAL_ERROR', 'Real Soniox provider is not implemented yet', { retryable: false });
+  return new SonioxSttProvider({
+    apiKey: env.sonioxApiKey as string,
+    model: env.sonioxModel,
+    wsUrl: env.sonioxWsUrl,
+  });
 }
 function createRealTranslator(env: SpeechEnv): SpeechServices['translator'] {
   void env;

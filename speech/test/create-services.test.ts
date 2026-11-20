@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { SonioxSttProvider } from '../src/stt/soniox/provider';
 import * as speech from '../src/index';
 import { MockSttProvider, MockSummarizer, MockTranslator, createSpeechServices, isProviderError } from '../src/index';
 
@@ -28,6 +29,14 @@ describe('createSpeechServices selection', () => {
     const s = createSpeechServices({ SONIOX_API_KEY: '', ANTHROPIC_API_KEY: '', MOCK_MODE: 'false' });
     expect(s.modes.stt.mode).toBe('mock');
     expect(s.modes.translator.mode).toBe('mock');
+  });
+
+  it('SONIOX_API_KEY alone -> real STT (no network at construction), LLM services stay mock', () => {
+    const s = createSpeechServices({ SONIOX_API_KEY: 'k-soniox' });
+    expect(s.stt).toBeInstanceOf(SonioxSttProvider);
+    expect(s.modes.stt).toEqual({ provider: 'soniox', mode: 'real' });
+    expect(s.modes.translator.mode).toBe('mock');
+    expect(JSON.stringify(s.modes)).not.toContain('k-soniox');
   });
 
   it('MOCK_MODE=true forces mock even when keys are set', () => {

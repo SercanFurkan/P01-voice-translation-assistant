@@ -39,3 +39,66 @@ export interface SonioxResponse {
 export function isSpecialToken(text: string): boolean {
   return text === END_TOKEN || text === FIN_TOKEN;
 }
+
+/* ------------------------------------------------------------------ */
+/* Client -> server                                                    */
+/* ------------------------------------------------------------------ */
+
+/** First (text) message on a new connection. The API key travels in the Authorization header instead. */
+export interface SonioxStartMessage {
+  model: string;
+  audio_format: 'pcm_s16le';
+  sample_rate: 16000;
+  num_channels: 1;
+  language_hints: string[];
+  enable_language_identification: true;
+  enable_endpoint_detection: true;
+  max_endpoint_delay_ms: number;
+  client_reference_id?: string;
+}
+
+export interface BuildStartMessageInput {
+  model: string;
+  languageHints: readonly string[];
+  maxEndpointDelayMs: number;
+  clientReferenceId?: string | undefined;
+}
+
+export function buildStartMessage(input: BuildStartMessageInput): SonioxStartMessage {
+  const message: SonioxStartMessage = {
+    model: input.model,
+    audio_format: 'pcm_s16le',
+    sample_rate: 16000,
+    num_channels: 1,
+    language_hints: [...input.languageHints],
+    enable_language_identification: true,
+    enable_endpoint_detection: true,
+    max_endpoint_delay_ms: input.maxEndpointDelayMs,
+  };
+  if (input.clientReferenceId) message.client_reference_id = input.clientReferenceId.slice(0, 256);
+  return message;
+}
+
+/** Control messages (text frames). Ending the stream is an EMPTY text frame, not JSON. */
+export const KEEPALIVE_MESSAGE = JSON.stringify({ type: 'keepalive' });
+export const FINALIZE_MESSAGE = JSON.stringify({ type: 'finalize' });
+
+/* ------------------------------------------------------------------ */
+/* Server -> client                                                    */
+/* ------------------------------------------------------------------ */
+
+/** Parse one text frame. Returns null for anything that is not a JSON object. */
+export function parseSonioxResponse(raw: string): SonioxResponse | null {
+  let data: unknown;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return null;
+  return data as SonioxResponse;
+}
+
+export function isErrorResponse(r: SonioxResponse): boolean {
+  return typeof r.error_code === 'number' || typeof r.error_type === 'string';
+}
