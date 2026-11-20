@@ -131,7 +131,7 @@ function setup(
   const frames: ArrayBuffer[] = [];
   const issues: string[] = [];
   const capture = new AudioCapture({
-    mediaDevices: over.noDisplayMedia ? { getUserMedia: md.getUserMedia } : (md as never),
+    mediaDevices: (over.noDisplayMedia ? { getUserMedia: md.getUserMedia } : md) as never,
     createContext: () => ctx,
     createMixer: (_c, onFrame) => {
       mixer.emit = onFrame;
