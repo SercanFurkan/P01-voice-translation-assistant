@@ -1,0 +1,17 @@
+{
+  "name": "@p01/shared",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared contract (types only): WebSocket protocol, REST types, provider interfaces. Owner: architect.",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/protocol.ts",
+      "default": "./src/protocol.ts"
+    }
+  },
+  "types": "./src/protocol.ts",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

@@ -1,0 +1,754 @@
+/**
+ * P01 — Voice Translation Meeting Assistant: shared contract.
+ *
+ * OWNER: architect. Types only (plus a few small constant arrays/objects).
+ * No runtime logic. Every role imports from "@p01/shared".
+ * Changing anything here requires a message to architect + team-lead first
+ * (see docs/ARCHITECTURE.md, section "Interface contracts").
+ *
+ * Sections:
+ *   1. Protocol constants
+ *   2. Languages
+ *   3. Audio format
+ *   4. Error codes
+ *   5. Domain model (session, segments, translations, summary)
+ *   6. WebSocket messages: client -> server
+ *   7. WebSocket messages: server -> client
+ *   8. REST response types
+ *   9. Internal provider interfaces (backend <-> speech)
+ *  10. Mock mode / fault injection
+ */
+
+/* ------------------------------------------------------------------ */
+/* 1. Protocol constants                                               */
+/* ------------------------------------------------------------------ */
+
+export const PROTOCOL_VERSION = 1 as const;
+export type ProtocolVersion = typeof PROTOCOL_VERSION;
+
+/** WebSocket path on the backend (same origin as the REST API). */
+export const WS_PATH = '/ws' as const;
+/** REST prefix. */
+export const API_PREFIX = '/api' as const;
+
+/** Max size of one JSON text frame (either direction). */
+export const MAX_TEXT_MESSAGE_BYTES = 65_536;
+/** Max size of one binary audio frame (1 s of 16 kHz PCM16 mono). */
+export const MAX_AUDIO_FRAME_BYTES = 32_000;
+
+/** ISO-8601 UTC timestamp string, e.g. "2026-11-20T14:03:00.000Z". */
+export type IsoDateString = string;
+
+/* ------------------------------------------------------------------ */
+/* 2. Languages                                                        */
+/* ------------------------------------------------------------------ */
+
+/** ISO 639-1 codes supported in the MVP UI (all supported by Soniox + Claude). */
+export const LANGUAGE_CODES = ['tr', 'en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'ru', 'ar'] as const;
+export type LanguageCode = (typeof LANGUAGE_CODES)[number];
+
+export interface LanguageInfo {
+  code: LanguageCode;
+  /** English name, e.g. "Turkish". */
+  englishName: string;
+  /** Native name, e.g. "Türkçe". */
+  nativeName: string;
+}
+
+export const LANGUAGES: readonly LanguageInfo[] = [
+  { code: 'tr', englishName: 'Turkish', nativeName: 'Türkçe' },
+  { code: 'en', englishName: 'English', nativeName: 'English' },
+  { code: 'de', englishName: 'German', nativeName: 'Deutsch' },
+  { code: 'fr', englishName: 'French', nativeName: 'Français' },
+  { code: 'es', englishName: 'Spanish', nativeName: 'Español' },
+  { code: 'it', englishName: 'Italian', nativeName: 'Italiano' },
+  { code: 'pt', englishName: 'Portuguese', nativeName: 'Português' },
+  { code: 'nl', englishName: 'Dutch', nativeName: 'Nederlands' },
+  { code: 'ru', englishName: 'Russian', nativeName: 'Русский' },
+  { code: 'ar', englishName: 'Arabic', nativeName: 'العربية' },
+] as const;
+
+export const DEFAULT_SOURCE_LANGUAGE: LanguageCode = 'tr';
+export const DEFAULT_TARGET_LANGUAGE: LanguageCode = 'en';
+export const DEFAULT_BIDIRECTIONAL = true;
+
+/* ------------------------------------------------------------------ */
+/* 3. Audio format                                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * The ONLY audio format on the wire (browser -> backend -> STT):
+ * raw little-endian signed 16-bit PCM, 16 kHz, mono, no header.
+ * The browser sends one binary WS frame per ~100 ms (3200 bytes).
+ */
+export interface AudioFormat {
+  encoding: 'pcm_s16le';
+  sampleRate: 16000;
+  channels: 1;
+}
+
+export const AUDIO_FORMAT: AudioFormat = {
+  encoding: 'pcm_s16le',
+  sampleRate: 16000,
+  channels: 1,
+};
+
+/** Recommended frame duration; backend accepts any even byte length <= MAX_AUDIO_FRAME_BYTES. */
+export const AUDIO_FRAME_DURATION_MS = 100;
+/** 100 ms * 16000 Hz * 2 bytes. */
+export const AUDIO_FRAME_BYTES = 3200;
+
+/** Which capture devices contribute to the (mixed) stream. */
+export type AudioSourceKind = 'mic' | 'tab';
+/** MVP always sends a single mixed stream; per-source streams are post-MVP. */
+export type SegmentSource = AudioSourceKind | 'mixed';
+
+/* ------------------------------------------------------------------ */
+/* 4. Error codes                                                      */
+/* ------------------------------------------------------------------ */
+
+export const ERROR_CODES = [
+  // Client-side only (raised in the browser, never sent by the server)
+  'AUDIO_PERMISSION_DENIED',
+  'AUDIO_DEVICE_NOT_FOUND',
+  'AUDIO_CAPTURE_FAILED',
+  'TAB_AUDIO_NOT_SHARED',
+  'TAB_AUDIO_ENDED',
+  'BROWSER_UNSUPPORTED',
+  'CONNECTION_LOST',
+  // Protocol / session
+  'INVALID_MESSAGE',
+  'UNSUPPORTED_PROTOCOL_VERSION',
+  'UNSUPPORTED_LANGUAGE',
+  'INVALID_AUDIO_FORMAT',
+  'INVALID_STATE',
+  'SESSION_NOT_FOUND',
+  'SESSION_ENDED',
+  'RESUME_REJECTED',
+  'AUDIO_BUFFER_OVERFLOW',
+  'SESSION_LIMIT_REACHED',
+  // STT
+  'STT_UNAVAILABLE',
+  'STT_AUTH_FAILED',
+  'STT_QUOTA_EXCEEDED',
+  'STT_RATE_LIMITED',
+  'STT_STREAM_DROPPED',
+  'STT_BAD_REQUEST',
+  // Translation (LLM)
+  'TRANSLATION_FAILED',
+  'TRANSLATION_TIMEOUT',
+  'TRANSLATION_RATE_LIMITED',
+  'TRANSLATION_REFUSED',
+  // Summary (LLM)
+  'SUMMARY_FAILED',
+  'SUMMARY_TIMEOUT',
+  'SUMMARY_REFUSED',
+  'TRANSCRIPT_EMPTY',
+  // Shared LLM
+  'LLM_AUTH_FAILED',
+  // Server
+  'STORAGE_FAILED',
+  'NOT_FOUND',
+  'INTERNAL_ERROR',
+] as const;
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+/** Serializable error info used across the WS protocol, REST and provider interfaces. */
+export interface ErrorInfo {
+  code: ErrorCode;
+  /** Human-readable, English, safe to show/log (never contains secrets). */
+  message: string;
+  /** True if the same operation may succeed if retried later. */
+  retryable: boolean;
+  /** Optional hint from upstream rate limiting. */
+  retryAfterMs?: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* 5. Domain model                                                     */
+/* ------------------------------------------------------------------ */
+
+/** Opaque, unguessable session id (crypto.randomUUID()). */
+export type SessionId = string;
+/** Segment id, unique within a session, e.g. "seg-000001". Assigned by backend. */
+export type SegmentId = string;
+
+/** What the client asks for in session.start (optional fields get server defaults). */
+export interface SessionConfigInput {
+  sourceLanguage: LanguageCode;
+  targetLanguage: LanguageCode;
+  /** Default true: segments detected in targetLanguage are translated into sourceLanguage. */
+  bidirectional?: boolean;
+  /** Default: targetLanguage. */
+  summaryLanguage?: LanguageCode;
+  /** Informational: which sources the client mixed into the stream. */
+  audioSources: AudioSourceKind[];
+}
+
+/** Effective config after defaults are applied by the backend. */
+export interface SessionConfig {
+  sourceLanguage: LanguageCode;
+  targetLanguage: LanguageCode;
+  bidirectional: boolean;
+  summaryLanguage: LanguageCode;
+  audioSources: AudioSourceKind[];
+  /** Server feature flag (TRANSLATE_PARTIALS): draft translations of partials are sent. */
+  translatePartials: boolean;
+}
+
+/**
+ * active    — client connected, audio flowing.
+ * detached  — client WS dropped; waiting up to SESSION_RESUME_GRACE_MS for session.resume.
+ * ending    — end requested; draining STT and pending translations.
+ * ended     — transcript persisted; summary may still be pending (see SummaryStatus).
+ * failed    — unrecoverable error; whatever was transcribed is still persisted.
+ */
+export type SessionState = 'active' | 'detached' | 'ending' | 'ended' | 'failed';
+
+export type SummaryStatus = 'not_started' | 'pending' | 'ready' | 'failed';
+
+/**
+ * pending   — final segment received, translation requested.
+ * streaming — translation.partial messages are arriving.
+ * done      — translation.final received.
+ * failed    — translation.failed received (client may send translation.retry).
+ * skipped   — no translation needed (segment already in the target language, one-way mode).
+ */
+export type TranslationStatus = 'pending' | 'streaming' | 'done' | 'failed' | 'skipped';
+
+export interface SegmentTranslation {
+  status: TranslationStatus;
+  /** Language the segment is translated into. */
+  language: LanguageCode;
+  /** Null until status is "streaming" or "done". */
+  text: string | null;
+  error?: ErrorInfo;
+}
+
+/** A finalized piece of speech (roughly one sentence). Immutable once final, except `translation`. */
+export interface TranscriptSegment {
+  id: SegmentId;
+  /** 0-based position in the session; ordering key. */
+  index: number;
+  text: string;
+  /** Detected language; null if the STT could not tell. */
+  language: LanguageCode | null;
+  /** Milliseconds on the session audio timeline (0 = first audio byte of the session). */
+  startMs: number;
+  endMs: number;
+  source: SegmentSource;
+  /** Null only in transient states before the backend decided how to translate. */
+  translation: SegmentTranslation | null;
+  /** When the backend received the final transcript. */
+  finalizedAt: IsoDateString;
+}
+
+/** The currently open (not yet final) segment. */
+export interface TranscriptPartial {
+  segmentId: SegmentId;
+  /** Increments with every update of this partial; clients ignore stale revisions. */
+  revision: number;
+  /** Full current text of the open segment (not a delta). Empty string = discard the partial. */
+  text: string;
+  language: LanguageCode | null;
+  startMs: number;
+}
+
+export interface SummaryDecision {
+  text: string;
+  /** Segments that support this item (may be empty). */
+  sourceSegmentIds: SegmentId[];
+}
+
+export interface ActionItem {
+  /** Person/team responsible as named in the meeting; null if not stated. */
+  owner: string | null;
+  task: string;
+  /** Deadline as stated (ISO date if explicit, otherwise free text like "next Friday"); null if none. */
+  due: string | null;
+  sourceSegmentIds: SegmentId[];
+}
+
+export interface MeetingSummary {
+  sessionId: SessionId;
+  /** Language the summary is written in (SessionConfig.summaryLanguage). */
+  language: LanguageCode;
+  /** Short title for the meeting. */
+  title: string;
+  /** 3–8 sentence overview. */
+  overview: string;
+  keyPoints: string[];
+  decisions: SummaryDecision[];
+  actionItems: ActionItem[];
+  generatedAt: IsoDateString;
+  /** Model id that produced the summary (or "mock"). */
+  model: string;
+}
+
+export type ServiceMode = 'real' | 'mock';
+
+export interface ServiceModes {
+  stt: { provider: string; mode: ServiceMode };
+  translator: { model: string; mode: ServiceMode };
+  summarizer: { model: string; mode: ServiceMode };
+}
+
+export type SttConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'down';
+export type ServiceHealth = 'ok' | 'degraded' | 'down';
+
+export interface TranscriptDownloads {
+  /** Relative URL, e.g. "/api/sessions/<id>/transcript?format=md". */
+  markdown: string;
+  text: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* 6. WebSocket messages: client -> server (JSON text frames)          */
+/* ------------------------------------------------------------------ */
+/*
+ * Binary frames (client -> server): raw PCM per AudioFormat, even length,
+ * <= MAX_AUDIO_FRAME_BYTES, only accepted while the session is "active"
+ * on this connection (after session.started / session.snapshot).
+ * Binary frames received before that are dropped with an INVALID_STATE error.
+ */
+
+export interface SessionStartMessage {
+  type: 'session.start';
+  protocolVersion: ProtocolVersion;
+  config: SessionConfigInput;
+  audio: AudioFormat;
+}
+
+/** Re-attach to a detached session after a WS reconnect. */
+export interface SessionResumeMessage {
+  type: 'session.resume';
+  protocolVersion: ProtocolVersion;
+  sessionId: SessionId;
+  resumeToken: string;
+}
+
+/** User pressed "Stop". Server drains, persists and starts the summary. */
+export interface SessionEndMessage {
+  type: 'session.end';
+}
+
+/** Ask the server to retry a failed translation. */
+export interface TranslationRetryMessage {
+  type: 'translation.retry';
+  segmentId: SegmentId;
+}
+
+/** App-level heartbeat (every 10 s). `t` = client Date.now(). */
+export interface PingMessage {
+  type: 'ping';
+  t: number;
+}
+
+export type ClientMessage =
+  | SessionStartMessage
+  | SessionResumeMessage
+  | SessionEndMessage
+  | TranslationRetryMessage
+  | PingMessage;
+
+export type ClientMessageType = ClientMessage['type'];
+
+/* ------------------------------------------------------------------ */
+/* 7. WebSocket messages: server -> client (JSON text frames)          */
+/* ------------------------------------------------------------------ */
+
+export interface SessionStartedMessage {
+  type: 'session.started';
+  sessionId: SessionId;
+  /** Secret needed for session.resume; keep in memory (sessionStorage at most). */
+  resumeToken: string;
+  config: SessionConfig;
+  startedAt: IsoDateString;
+  services: ServiceModes;
+  downloads: TranscriptDownloads;
+}
+
+/** Sent instead of session.started after a successful session.resume. Full state replace. */
+export interface SessionSnapshotMessage {
+  type: 'session.snapshot';
+  sessionId: SessionId;
+  state: SessionState;
+  config: SessionConfig;
+  startedAt: IsoDateString;
+  segments: TranscriptSegment[];
+  partial: TranscriptPartial | null;
+  summaryStatus: SummaryStatus;
+  services: ServiceModes;
+  downloads: TranscriptDownloads;
+}
+
+/** Live update of the open segment. Replaces the previous partial with the same segmentId. */
+export interface TranscriptPartialMessage extends TranscriptPartial {
+  type: 'transcript.partial';
+}
+
+/**
+ * A segment became final. `segment.id` equals the segmentId of the preceding partial(s), if any.
+ * `segment.translation.status` is "pending" or "skipped".
+ */
+export interface TranscriptFinalMessage {
+  type: 'transcript.final';
+  segment: TranscriptSegment;
+}
+
+/**
+ * Optional (only if SessionConfig.translatePartials): provisional translation of an OPEN partial.
+ * Show greyed out; replaced by translation.partial/final of the same segmentId.
+ */
+export interface TranslationDraftMessage {
+  type: 'translation.draft';
+  segmentId: SegmentId;
+  /** Revision of the partial that was translated; ignore if older than the shown partial. */
+  revision: number;
+  language: LanguageCode;
+  text: string;
+}
+
+/** Streaming translation of a FINAL segment. `text` is the full text so far (not a delta). */
+export interface TranslationPartialMessage {
+  type: 'translation.partial';
+  segmentId: SegmentId;
+  language: LanguageCode;
+  text: string;
+}
+
+export interface TranslationFinalMessage {
+  type: 'translation.final';
+  segmentId: SegmentId;
+  language: LanguageCode;
+  text: string;
+  /** Translation call duration (request -> complete) on the server. */
+  translationMs: number;
+  /** Estimated end of speech -> translation complete on the server (audio timeline based). */
+  pipelineMs: number;
+}
+
+export interface TranslationFailedMessage {
+  type: 'translation.failed';
+  segmentId: SegmentId;
+  error: ErrorInfo;
+}
+
+/** Sent on connect and whenever any field changes. */
+export interface StatusMessage {
+  type: 'status';
+  sessionId: SessionId;
+  state: SessionState;
+  stt: SttConnectionStatus;
+  translation: ServiceHealth;
+  services: ServiceModes;
+}
+
+/**
+ * fatal=true: the session (or the requested operation, e.g. session.start) cannot continue;
+ * the server closes the session/socket afterwards. fatal=false: a warning, keep going.
+ */
+export interface ErrorMessage {
+  type: 'error';
+  error: ErrorInfo;
+  fatal: boolean;
+  segmentId?: SegmentId;
+}
+
+export interface SessionEndedMessage {
+  type: 'session.ended';
+  sessionId: SessionId;
+  endedAt: IsoDateString;
+  durationMs: number;
+  segmentCount: number;
+  /** Why it ended. */
+  reason: 'user' | 'resume_timeout' | 'max_duration' | 'server_shutdown' | 'error';
+  downloads: TranscriptDownloads;
+  summaryStatus: SummaryStatus;
+}
+
+export interface SummaryReadyMessage {
+  type: 'summary.ready';
+  sessionId: SessionId;
+  summary: MeetingSummary;
+}
+
+export interface SummaryFailedMessage {
+  type: 'summary.failed';
+  sessionId: SessionId;
+  error: ErrorInfo;
+}
+
+export interface PongMessage {
+  type: 'pong';
+  /** Echo of PingMessage.t. */
+  t: number;
+  serverTime: number;
+}
+
+export type ServerMessage =
+  | SessionStartedMessage
+  | SessionSnapshotMessage
+  | TranscriptPartialMessage
+  | TranscriptFinalMessage
+  | TranslationDraftMessage
+  | TranslationPartialMessage
+  | TranslationFinalMessage
+  | TranslationFailedMessage
+  | StatusMessage
+  | ErrorMessage
+  | SessionEndedMessage
+  | SummaryReadyMessage
+  | SummaryFailedMessage
+  | PongMessage;
+
+export type ServerMessageType = ServerMessage['type'];
+
+/* ------------------------------------------------------------------ */
+/* 8. REST response types                                              */
+/* ------------------------------------------------------------------ */
+
+/** Body of every non-2xx JSON response. */
+export interface ApiErrorResponse {
+  error: ErrorInfo;
+}
+
+/** GET /api/health */
+export interface HealthResponse {
+  status: 'ok';
+  version: string;
+  uptimeSec: number;
+  services: ServiceModes;
+}
+
+/** GET /api/config — everything the UI needs to render the setup screen. */
+export interface ConfigResponse {
+  protocolVersion: ProtocolVersion;
+  languages: readonly LanguageInfo[];
+  defaults: {
+    sourceLanguage: LanguageCode;
+    targetLanguage: LanguageCode;
+    bidirectional: boolean;
+  };
+  audio: AudioFormat & { frameDurationMs: number };
+  features: { translatePartials: boolean };
+  limits: { maxSessionMinutes: number; resumeGraceMs: number };
+  services: ServiceModes;
+}
+
+/** GET /api/sessions/:id */
+export interface SessionInfoResponse {
+  sessionId: SessionId;
+  state: SessionState;
+  config: SessionConfig;
+  startedAt: IsoDateString;
+  endedAt: IsoDateString | null;
+  durationMs: number;
+  segmentCount: number;
+  summaryStatus: SummaryStatus;
+  downloads: TranscriptDownloads;
+}
+
+/** GET /api/sessions/:id/summary (JSON). HTTP 200 for ready, 202 for not_started/pending, 200 for failed. */
+export type SummaryResponse =
+  | { status: 'not_started' | 'pending' }
+  | { status: 'ready'; summary: MeetingSummary }
+  | { status: 'failed'; error: ErrorInfo };
+
+/** POST /api/sessions/:id/summary — (re)generate. HTTP 202. */
+export interface SummaryRequestAccepted {
+  status: 'pending';
+}
+
+export type TranscriptFormat = 'md' | 'txt';
+
+/* ------------------------------------------------------------------ */
+/* 9. Internal provider interfaces (backend <-> speech)                */
+/* ------------------------------------------------------------------ */
+/*
+ * Implemented by the `speech` package (real + mock). Consumed by `backend`.
+ * Errors: implementations reject/emit values that satisfy ProviderError
+ * (an Error with an ErrorInfo-compatible shape). Use `retryable` to decide
+ * whether to reconnect/retry. Implementations NEVER include secrets in messages.
+ */
+
+export interface ProviderError extends Error, ErrorInfo {}
+
+/* ---- STT ---- */
+
+export interface SttStreamOptions {
+  /** Languages to expect; first is the most likely. Bidirectional: [source, target]. */
+  languageHints: LanguageCode[];
+  audio: AudioFormat;
+  /** Upper bound for end-of-speech detection (Soniox max_endpoint_delay_ms, 500–3000). */
+  maxEndpointDelayMs: number;
+  /** Opaque id for upstream usage logs (use the sessionId; never user content). */
+  clientReferenceId?: string;
+}
+
+/**
+ * Current unfinalized text of the open segment (full text, not a delta),
+ * timestamps relative to the START OF THIS STREAM (backend maps to session timeline).
+ * Empty text means "no pending speech" (discard the open partial).
+ */
+export interface SttPartialEvent {
+  text: string;
+  language: LanguageCode | null;
+  startMs: number;
+}
+
+/**
+ * A finalized segment (≈ one sentence). Emitted BEFORE any partial that belongs
+ * to the following segment. Timestamps relative to the start of this stream.
+ */
+export interface SttFinalEvent {
+  text: string;
+  /** Majority token language; null if unknown or not in LANGUAGE_CODES. */
+  language: LanguageCode | null;
+  startMs: number;
+  endMs: number;
+  /** 0..1 average token confidence, null if unavailable. */
+  confidence: number | null;
+}
+
+export interface SttCloseEvent {
+  /** "completed": end() finished normally. "error": upstream failure (see error). */
+  reason: 'completed' | 'error';
+  error?: ErrorInfo;
+}
+
+export interface SttStreamHandlers {
+  onPartial(event: SttPartialEvent): void;
+  onFinal(event: SttFinalEvent): void;
+  /** Called exactly once per stream; no further events after it. */
+  onClose(event: SttCloseEvent): void;
+}
+
+/** One upstream STT connection. Not reconnecting by itself — the backend owns reconnect policy. */
+export interface SttStream {
+  /** Send PCM audio (AudioFormat). Never throws; drops audio if the stream is closed. */
+  write(pcm: Uint8Array): void;
+  /** Force finalization of pending audio (e.g. before end). Use sparingly (≥ every few seconds). */
+  finalize(): void;
+  /** Graceful end: finalize, wait for the last final events, then onClose("completed"). Resolves after onClose. */
+  end(): Promise<void>;
+  /** Immediate close without waiting. onClose is still called (reason "completed" unless already errored). */
+  abort(): void;
+}
+
+export interface SttProvider {
+  /** e.g. "soniox" | "mock". */
+  readonly name: string;
+  /**
+   * Opens a stream. Resolves once audio can be written (upstream connected + configured).
+   * Rejects with ProviderError (e.g. STT_AUTH_FAILED, STT_UNAVAILABLE).
+   * Keepalive during silence is the implementation's responsibility.
+   */
+  openStream(options: SttStreamOptions, handlers: SttStreamHandlers): Promise<SttStream>;
+}
+
+/* ---- Translation ---- */
+
+export interface TranslationContextLine {
+  text: string;
+  language: LanguageCode | null;
+}
+
+export interface TranslationRequest {
+  segmentId: SegmentId;
+  text: string;
+  /** Null = let the model detect it. */
+  sourceLanguage: LanguageCode | null;
+  targetLanguage: LanguageCode;
+  /** Up to 3 previous FINAL segments (oldest first), for pronouns/terminology only. */
+  context: TranslationContextLine[];
+}
+
+export interface TranslationResult {
+  segmentId: SegmentId;
+  text: string;
+  targetLanguage: LanguageCode;
+  model: string;
+  latencyMs: number;
+}
+
+export interface TranslateOptions {
+  signal?: AbortSignal;
+  /** Called with the full text so far while streaming (optional optimisation). */
+  onPartial?: (textSoFar: string) => void;
+}
+
+/**
+ * Implementations own timeout (TRANSLATION_TIMEOUT_MS) and retry policy (max 1 retry for retryable errors).
+ * Rejects with ProviderError: TRANSLATION_TIMEOUT | TRANSLATION_RATE_LIMITED | TRANSLATION_REFUSED |
+ * LLM_AUTH_FAILED | TRANSLATION_FAILED.
+ */
+export interface Translator {
+  readonly model: string;
+  translate(request: TranslationRequest, options?: TranslateOptions): Promise<TranslationResult>;
+}
+
+/* ---- Summary ---- */
+
+export interface SummaryRequest {
+  sessionId: SessionId;
+  /** Language the summary must be written in. */
+  language: LanguageCode;
+  config: SessionConfig;
+  /** All final segments in order, including translations where available. */
+  segments: TranscriptSegment[];
+  startedAt: IsoDateString;
+  endedAt: IsoDateString;
+}
+
+export interface SummarizeOptions {
+  signal?: AbortSignal;
+}
+
+/**
+ * Rejects with ProviderError: TRANSCRIPT_EMPTY | SUMMARY_TIMEOUT | SUMMARY_REFUSED |
+ * LLM_AUTH_FAILED | SUMMARY_FAILED.
+ */
+export interface Summarizer {
+  readonly model: string;
+  summarize(request: SummaryRequest, options?: SummarizeOptions): Promise<MeetingSummary>;
+}
+
+/* ---- Factory (exported by the speech package) ---- */
+
+export interface SpeechServices {
+  stt: SttProvider;
+  translator: Translator;
+  summarizer: Summarizer;
+  modes: ServiceModes;
+}
+
+/**
+ * Signature of `createSpeechServices` exported from "@p01/speech".
+ * Picks real vs mock per service: MOCK_MODE=true -> all mock; otherwise a service
+ * is mock iff its key (SONIOX_API_KEY / ANTHROPIC_API_KEY) is missing.
+ */
+export type CreateSpeechServices = (env: Readonly<Record<string, string | undefined>>) => SpeechServices;
+
+/* ------------------------------------------------------------------ */
+/* 10. Mock mode / fault injection                                     */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Parsed from env MOCK_FAULTS (JSON), e.g. MOCK_FAULTS='{"sttDropAfterMs":5000}'.
+ * Only honoured by mock implementations. Used by qa integration tests.
+ */
+export interface MockFaults {
+  /** Mock STT stream closes with STT_STREAM_DROPPED after this much audio (ms). */
+  sttDropAfterMs?: number;
+  /** Mock STT openStream rejects with this code (e.g. "STT_AUTH_FAILED"). */
+  sttOpenError?: ErrorCode;
+  /** Every Nth translation fails with TRANSLATION_FAILED (retryable). */
+  translateFailEvery?: number;
+  /** Every Nth translation fails with TRANSLATION_REFUSED (non-retryable). */
+  translateRefuseEvery?: number;
+  /** Artificial translation delay (ms). */
+  translateDelayMs?: number;
+  /** Summarizer rejects with this code (e.g. "SUMMARY_FAILED"). */
+  summaryError?: ErrorCode;
+}
