@@ -18,6 +18,8 @@ import type {
 import { parseConfig } from '../../src/config';
 import { silentLogger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
+import { SessionStore } from '../../src/storage/session-store';
+import { makeTmpDir } from './tmp';
 import type { ClientSink } from '../../src/session/types';
 import { FAKE_MODES, createFakeServices } from './fake-services';
 
@@ -172,6 +174,7 @@ export interface Harness {
   translator: ManualTranslator;
   services: SpeechServices;
   deps: SessionDeps;
+  store: SessionStore;
 }
 
 export async function openHarness(
@@ -184,7 +187,9 @@ export async function openHarness(
   const stt = new FakeStt();
   const translator = new ManualTranslator();
   const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, modes: FAKE_MODES });
-  const deps: SessionDeps = { config: parseConfig(opts.env ?? {}), services, log: silentLogger };
+  const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
+  const store = new SessionStore(config.dataDir, silentLogger);
+  const deps: SessionDeps = { config, services, log: silentLogger, store };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...opts.config },
@@ -193,7 +198,7 @@ export async function openHarness(
   );
   await session.open();
   sink.clear();
-  return { session, sink, stt, translator, services, deps };
+  return { session, sink, stt, translator, services, deps, store };
 }
 
 /** Let queued microtasks / timers settle. */

@@ -5,5 +5,6 @@ export default defineConfig({
     name: 'backend',
     include: ['test/**/*.test.ts'],
     environment: 'node',
+    setupFiles: ['test/setup.ts'],
   },
 });

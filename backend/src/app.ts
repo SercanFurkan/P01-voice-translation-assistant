@@ -7,6 +7,7 @@ import { Router } from './http/router';
 import { registerRoutes } from './http/routes';
 import { collectSecrets, createLogger, type Logger } from './log';
 import { SessionManager } from './session/session-manager';
+import { SessionStore } from './storage/session-store';
 import { loadSpeechServices } from './services';
 import { WsGateway } from './ws/gateway';
 import type { HeartbeatOptions } from './ws/heartbeat';
@@ -47,8 +48,11 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     options.logger ?? createLogger({ level: config.logLevel, secrets: collectSecrets(options.env) });
   const services = options.services ?? (loadSpeechServices(options.env));
 
-  const sessions = new SessionManager({ config, services, log });
-  const context: AppContext = { config, services, log, sessions, startedAtMs: Date.now() };
+  const store = new SessionStore(config.dataDir, log, {
+    onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
+  });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store });
+  const context: AppContext = { config, services, log, sessions, store, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
 

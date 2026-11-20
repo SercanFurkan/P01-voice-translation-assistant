@@ -4,6 +4,8 @@ import {
   DEFAULT_BIDIRECTIONAL,
   type ErrorInfo,
   type LanguageCode,
+  type MeetingSummary,
+  type SummaryStatus,
   type ServerMessage,
   type ServiceHealth,
   type SessionConfig,
@@ -25,14 +27,17 @@ import {
 import type { AppConfig } from '../config';
 import { errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
+import type { SessionStore } from '../storage/session-store';
 import { planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
 import type { ClientSink } from './types';
+import type { SessionView } from './view';
 
 export interface SessionDeps {
   config: AppConfig;
   services: SpeechServices;
   log: Logger;
+  store: SessionStore;
 }
 
 export const TRANSLATION_CONTEXT_LINES = 3;
@@ -79,6 +84,11 @@ export class Session {
   /** Milliseconds of audio received (byte count / 32). */
   audioMsReceived = 0;
 
+  endedAt: Date | null = null;
+  summaryStatus: SummaryStatus = 'not_started';
+  summary: MeetingSummary | null = null;
+  summaryError: ErrorInfo | null = null;
+
   /** Final segments in index order. */
   readonly segments: TranscriptSegment[] = [];
   /** The currently open partial (last non-empty), or null. */
@@ -97,6 +107,7 @@ export class Session {
   private partialRevision = 0;
   private consecutiveTranslationFailures = 0;
   private readonly pipelineSamples: number[] = [];
+  private storageWarned = false;
 
   constructor(
     input: SessionConfigInput,
@@ -133,6 +144,7 @@ export class Session {
       },
     );
     this.sttStatus = 'connected';
+    void this.deps.store.init(this.view());
     this.send({
       type: 'session.started',
       sessionId: this.id,
@@ -265,6 +277,7 @@ export class Session {
     this.segments.push(segment);
     this.segmentsById.set(segment.id, segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
+    void this.deps.store.appendSegment(this.id, structuredClone(segment));
 
     if (plan) this.enqueueTranslation(segment);
   }
@@ -329,6 +342,7 @@ export class Session {
       this.pipelineSamples.push(pipelineMs);
       segment.translation = { status: 'done', language: plan.targetLanguage, text: result.text };
       this.noteTranslationOutcome('success');
+      void this.deps.store.appendTranslation(this.id, segment.id, structuredClone(segment.translation));
       this.send({
         type: 'translation.final',
         segmentId: segment.id,
@@ -349,6 +363,7 @@ export class Session {
   protected failTranslation(segment: TranscriptSegment, error: ErrorInfo): void {
     const language = segment.translation?.language ?? this.config.targetLanguage;
     segment.translation = { status: 'failed', language, text: segment.translation?.text ?? null, error };
+    void this.deps.store.appendTranslation(this.id, segment.id, structuredClone(segment.translation));
     this.noteTranslationOutcome(error.code === 'TRANSLATION_REFUSED' ? 'neutral' : error.code === 'LLM_AUTH_FAILED' ? 'auth' : 'failure');
     this.send({ type: 'translation.failed', segmentId: segment.id, error });
   }
@@ -385,6 +400,34 @@ export class Session {
     segment.translation = { status: 'pending', language: tr.language, text: null };
     this.enqueueTranslation(segment);
     return { ok: true };
+  }
+
+  /** Snapshot for exporters and REST. */
+  view(): SessionView {
+    const end = this.endedAt ?? new Date();
+    return {
+      sessionId: this.id,
+      state: this.state,
+      config: this.config,
+      startedAt: this.startedAt.toISOString(),
+      endedAt: this.endedAt ? this.endedAt.toISOString() : null,
+      durationMs: Math.max(0, end.getTime() - this.startedAt.getTime()),
+      segments: structuredClone(this.segments),
+      summaryStatus: this.summaryStatus,
+      summary: this.summary ? structuredClone(this.summary) : null,
+      summaryError: this.summaryError,
+    };
+  }
+
+  /** The store could not write for this session: warn the client once; the end flow rewrites everything. */
+  notifyStorageFailure(): void {
+    if (this.storageWarned) return;
+    this.storageWarned = true;
+    this.send({
+      type: 'error',
+      fatal: false,
+      error: errorInfo('STORAGE_FAILED', 'Saving to disk failed. Download the transcript now.', true),
+    });
   }
 
   /** Number of translations still queued or running (tests / drain). */

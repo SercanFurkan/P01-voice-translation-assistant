@@ -2,7 +2,9 @@ import type { SessionConfigInput, SessionId, SpeechServices } from '@p01/shared'
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
+import type { SessionStore } from '../storage/session-store';
 import { Session } from './session';
+import type { SessionView } from './view';
 import type { ClientSink } from './types';
 
 /** Soft limit of concurrently running sessions per server. */
@@ -12,6 +14,7 @@ export interface SessionManagerDeps {
   config: AppConfig;
   services: SpeechServices;
   log: Logger;
+  store: SessionStore;
 }
 
 export class SessionManager {
@@ -21,6 +24,13 @@ export class SessionManager {
 
   get(id: SessionId): Session | undefined {
     return this.sessions.get(id);
+  }
+
+  /** Live session or one rebuilt from disk; null if unknown. */
+  async find(id: SessionId): Promise<SessionView | null> {
+    const live = this.sessions.get(id);
+    if (live) return live.view();
+    return this.deps.store.load(id);
   }
 
   /** Sessions that still hold upstream resources. */
