@@ -1,0 +1,53 @@
+import { describe, expect, it } from 'vitest';
+import * as speech from '../src/index';
+import { MockSttProvider, MockSummarizer, MockTranslator, createSpeechServices, isProviderError } from '../src/index';
+
+describe('package exports', () => {
+  it('exports exactly the documented public API', () => {
+    expect(Object.keys(speech).sort()).toEqual(
+      ['MockSttProvider', 'MockSummarizer', 'MockTranslator', 'SpeechError', 'createSpeechServices', 'isProviderError'].sort(),
+    );
+    expect(typeof isProviderError).toBe('function');
+  });
+});
+
+describe('createSpeechServices selection', () => {
+  it('no keys -> everything mock', () => {
+    const s = createSpeechServices({});
+    expect(s.stt).toBeInstanceOf(MockSttProvider);
+    expect(s.translator).toBeInstanceOf(MockTranslator);
+    expect(s.summarizer).toBeInstanceOf(MockSummarizer);
+    expect(s.modes).toEqual({
+      stt: { provider: 'mock', mode: 'mock' },
+      translator: { model: 'mock-translator', mode: 'mock' },
+      summarizer: { model: 'mock', mode: 'mock' },
+    });
+  });
+
+  it('empty-string keys (copied .env.example) -> mock', () => {
+    const s = createSpeechServices({ SONIOX_API_KEY: '', ANTHROPIC_API_KEY: '', MOCK_MODE: 'false' });
+    expect(s.modes.stt.mode).toBe('mock');
+    expect(s.modes.translator.mode).toBe('mock');
+  });
+
+  it('MOCK_MODE=true forces mock even when keys are set', () => {
+    const s = createSpeechServices({ MOCK_MODE: 'true', SONIOX_API_KEY: 'k1', ANTHROPIC_API_KEY: 'k2' });
+    expect(s.modes.stt.mode).toBe('mock');
+    expect(s.modes.translator.mode).toBe('mock');
+    expect(s.modes.summarizer.mode).toBe('mock');
+  });
+
+  it('MOCK_FAULTS reach the mocks', async () => {
+    const s = createSpeechServices({ MOCK_MODE: 'true', MOCK_FAULTS: '{"sttOpenError":"STT_AUTH_FAILED"}' });
+    await expect(
+      s.stt.openStream(
+        { languageHints: ['tr'], audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 }, maxEndpointDelayMs: 1000 },
+        { onPartial() {}, onFinal() {}, onClose() {} },
+      ),
+    ).rejects.toMatchObject({ code: 'STT_AUTH_FAILED' });
+  });
+
+  it('invalid MOCK_FAULTS fails loudly', () => {
+    expect(() => createSpeechServices({ MOCK_FAULTS: '{bad' })).toThrow(/MOCK_FAULTS/);
+  });
+});

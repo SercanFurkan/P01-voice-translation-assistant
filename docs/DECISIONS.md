@@ -144,3 +144,4 @@ without a line here.
 - @testing-library/react + @testing-library/dom (frontend, dev): render/query React components in tests the way users see them (accessible roles/labels); `dom` is its required peer — frontend, 2026-11-20
 - typescript, vitest, @types/node@20, concurrently (root, dev): installed in B1 for type-checking, the single `npm test` runner, Node 20 typings and `npm run dev` — backend, 2026-11-20
 - ws (backend, runtime) + @types/ws, tsx (backend, dev): WS gateway for browsers; run TS server code without a build step — backend, 2026-11-20
+- ws + @types/ws (speech, runtime/dev), @anthropic-ai/sdk (speech, runtime): installed as planned above — Soniox WS client with auth header; official Claude client for translation/summary — speech, 2026-11-20

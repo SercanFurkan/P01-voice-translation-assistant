@@ -1,0 +1,121 @@
+import { ERROR_CODES } from '@p01/shared';
+import type { ErrorCode, MockFaults } from '@p01/shared';
+
+export type EnvMap = Readonly<Record<string, string | undefined>>;
+export type SummaryEffort = 'low' | 'medium' | 'high';
+
+/** Speech-related settings parsed from the environment. Never log this object: it holds API keys. */
+export interface SpeechEnv {
+  mockMode: boolean;
+  mockFaults: MockFaults;
+  sonioxApiKey: string | undefined;
+  sonioxModel: string;
+  sonioxWsUrl: string;
+  maxEndpointDelayMs: number;
+  anthropicApiKey: string | undefined;
+  translationModel: string;
+  summaryModel: string;
+  summaryEffort: SummaryEffort;
+  translationTimeoutMs: number;
+  summaryTimeoutMs: number;
+}
+
+export const DEFAULTS = {
+  sonioxModel: 'stt-rt-v6',
+  sonioxWsUrl: 'wss://stt-rt.soniox.com/transcribe-websocket',
+  maxEndpointDelayMs: 1000,
+  translationModel: 'claude-haiku-5-5',
+  summaryModel: 'claude-opus-5-5',
+  summaryEffort: 'medium' as SummaryEffort,
+  translationTimeoutMs: 4000,
+  summaryTimeoutMs: 120_000,
+} as const;
+
+const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
+const ERROR_CODE_SET: ReadonlySet<string> = new Set<string>(ERROR_CODES);
+
+function str(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed ? trimmed : undefined;
+}
+
+function parseBool(value: string | undefined): boolean {
+  const v = str(value);
+  return v !== undefined && TRUE_VALUES.has(v.toLowerCase());
+}
+
+function parseIntOr(value: string | undefined, fallback: number, min: number, max: number): number {
+  const v = str(value);
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min || n > max) return fallback;
+  return n;
+}
+
+function parseEffort(value: string | undefined): SummaryEffort {
+  const v = str(value)?.toLowerCase();
+  return v === 'low' || v === 'medium' || v === 'high' ? v : DEFAULTS.summaryEffort;
+}
+
+const NUMERIC_FAULTS = [
+  'sttDropAfterMs',
+  'translateFailEvery',
+  'translateRefuseEvery',
+  'translateDelayMs',
+] as const;
+const CODE_FAULTS = ['sttOpenError', 'summaryError'] as const;
+
+/**
+ * Parse the MOCK_FAULTS JSON string. Throws a plain Error (no secrets involved) when the value is
+ * malformed, so a typo in a test setup fails loudly instead of silently disabling a fault.
+ */
+export function parseMockFaults(raw: string | undefined): MockFaults {
+  const text = str(raw);
+  if (text === undefined) return {};
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('MOCK_FAULTS is not valid JSON');
+  }
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) {
+    throw new Error('MOCK_FAULTS must be a JSON object');
+  }
+  const input = data as Record<string, unknown>;
+  const faults: MockFaults = {};
+  for (const key of NUMERIC_FAULTS) {
+    const v = input[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'number' || !Number.isFinite(v) || v < 0) {
+      throw new Error(`MOCK_FAULTS.${key} must be a non-negative number`);
+    }
+    faults[key] = v;
+  }
+  for (const key of CODE_FAULTS) {
+    const v = input[key];
+    if (v === undefined) continue;
+    if (typeof v !== 'string' || !ERROR_CODE_SET.has(v)) {
+      throw new Error(`MOCK_FAULTS.${key} must be a known error code`);
+    }
+    faults[key] = v as ErrorCode;
+  }
+  return faults;
+}
+
+/** Parse all speech-related environment variables, applying defaults. */
+export function parseSpeechEnv(env: EnvMap): SpeechEnv {
+  return {
+    mockMode: parseBool(env.MOCK_MODE),
+    mockFaults: parseMockFaults(env.MOCK_FAULTS),
+    sonioxApiKey: str(env.SONIOX_API_KEY),
+    sonioxModel: str(env.SONIOX_STT_MODEL) ?? DEFAULTS.sonioxModel,
+    sonioxWsUrl: str(env.SONIOX_WS_URL) ?? DEFAULTS.sonioxWsUrl,
+    maxEndpointDelayMs: parseIntOr(env.STT_MAX_ENDPOINT_DELAY_MS, DEFAULTS.maxEndpointDelayMs, 500, 3000),
+    anthropicApiKey: str(env.ANTHROPIC_API_KEY),
+    translationModel: str(env.ANTHROPIC_TRANSLATION_MODEL) ?? DEFAULTS.translationModel,
+    summaryModel: str(env.ANTHROPIC_SUMMARY_MODEL) ?? DEFAULTS.summaryModel,
+    summaryEffort: parseEffort(env.SUMMARY_EFFORT),
+    translationTimeoutMs: parseIntOr(env.TRANSLATION_TIMEOUT_MS, DEFAULTS.translationTimeoutMs, 100, 120_000),
+    summaryTimeoutMs: parseIntOr(env.SUMMARY_TIMEOUT_MS, DEFAULTS.summaryTimeoutMs, 1000, 1_800_000),
+  };
+}
