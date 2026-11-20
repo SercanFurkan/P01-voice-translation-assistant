@@ -6,7 +6,10 @@ import type { AppContext } from './context';
 import { Router } from './http/router';
 import { registerRoutes } from './http/routes';
 import { collectSecrets, createLogger, type Logger } from './log';
+import { SessionManager } from './session/session-manager';
 import { loadSpeechServices } from './services';
+import { WsGateway } from './ws/gateway';
+import type { HeartbeatOptions } from './ws/heartbeat';
 
 export interface CreateAppOptions {
   /** Parsed like process.env. PORT=0 picks a random port. */
@@ -15,6 +18,8 @@ export interface CreateAppOptions {
   services?: SpeechServices;
   /** Default: JSON logger on stdout honoring LOG_LEVEL. */
   logger?: Logger;
+  /** WS-level heartbeat tuning (tests). */
+  wsHeartbeat?: HeartbeatOptions;
 }
 
 export interface AppHandle {
@@ -28,6 +33,7 @@ export interface AppHandle {
 export interface RunningApp extends AppHandle {
   config: AppConfig;
   server: Server;
+  gateway: WsGateway;
   context: AppContext;
 }
 
@@ -39,15 +45,19 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const config = parseConfig(options.env);
   const log =
     options.logger ?? createLogger({ level: config.logLevel, secrets: collectSecrets(options.env) });
-  const services = options.services ?? (await loadSpeechServices(options.env));
+  const services = options.services ?? (loadSpeechServices(options.env));
 
-  const context: AppContext = { config, services, log, startedAtMs: Date.now() };
+  const sessions = new SessionManager({ config, services, log });
+  const context: AppContext = { config, services, log, sessions, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
 
   const server = createServer((req, res) => {
     void router.handle(req, res, context);
   });
+
+  const gateway = new WsGateway(context, options.wsHeartbeat ? { heartbeat: options.wsHeartbeat } : {});
+  gateway.attach(server);
 
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject);
@@ -70,11 +80,12 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
     closing ??= new Promise<void>((resolve) => {
+      gateway.closeAll('server closing');
       server.close(() => resolve());
       server.closeAllConnections();
     });
     return closing;
   };
 
-  return { port, url, close, config, server, context };
+  return { port, url, close, config, server, gateway, context };
 }

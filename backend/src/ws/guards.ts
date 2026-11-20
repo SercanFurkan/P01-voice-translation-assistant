@@ -1,0 +1,141 @@
+import {
+  AUDIO_FORMAT,
+  LANGUAGE_CODES,
+  MAX_TEXT_MESSAGE_BYTES,
+  PROTOCOL_VERSION,
+  type AudioSourceKind,
+  type ClientMessage,
+  type ErrorInfo,
+  type LanguageCode,
+} from '@p01/shared';
+import { errorInfo } from '../errors';
+
+export type ParseResult =
+  | { ok: true; message: ClientMessage }
+  | { ok: false; fatal: boolean; error: ErrorInfo };
+
+const MAX_ID_LENGTH = 200;
+
+function fail(code: ErrorInfo['code'], message: string, fatal = false): ParseResult {
+  return { ok: false, fatal, error: errorInfo(code, message) };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isLanguage(v: unknown): v is LanguageCode {
+  return typeof v === 'string' && (LANGUAGE_CODES as readonly string[]).includes(v);
+}
+
+function isShortString(v: unknown): v is string {
+  return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH;
+}
+
+/**
+ * Parse and validate one JSON text frame from the client.
+ *
+ * Failure classes:
+ *  - unparseable JSON / oversized frame                 -> fatal INVALID_MESSAGE
+ *  - well-formed JSON with a wrong shape                -> non-fatal INVALID_MESSAGE
+ *  - session.start/resume with another protocolVersion  -> fatal UNSUPPORTED_PROTOCOL_VERSION
+ *  - session.start with unknown/identical languages     -> fatal UNSUPPORTED_LANGUAGE
+ *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
+ */
+export function parseClientMessage(text: string): ParseResult {
+  if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_MESSAGE_BYTES) {
+    return fail('INVALID_MESSAGE', 'Message too large.', true);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    return fail('INVALID_MESSAGE', 'Message is not valid JSON.', true);
+  }
+  if (!isRecord(raw) || typeof raw.type !== 'string') {
+    return fail('INVALID_MESSAGE', 'Message must be an object with a string "type".');
+  }
+
+  switch (raw.type) {
+    case 'ping':
+      if (typeof raw.t !== 'number' || !Number.isFinite(raw.t)) return fail('INVALID_MESSAGE', 'ping.t must be a number.');
+      return { ok: true, message: { type: 'ping', t: raw.t } };
+
+    case 'session.end':
+      return { ok: true, message: { type: 'session.end' } };
+
+    case 'translation.retry':
+      if (!isShortString(raw.segmentId)) return fail('INVALID_MESSAGE', 'translation.retry.segmentId must be a string.');
+      return { ok: true, message: { type: 'translation.retry', segmentId: raw.segmentId } };
+
+    case 'session.resume': {
+      if (raw.protocolVersion !== PROTOCOL_VERSION) {
+        return fail('UNSUPPORTED_PROTOCOL_VERSION', `Unsupported protocol version; server speaks ${PROTOCOL_VERSION}.`, true);
+      }
+      if (!isShortString(raw.sessionId) || !isShortString(raw.resumeToken)) {
+        return fail('INVALID_MESSAGE', 'session.resume needs sessionId and resumeToken strings.');
+      }
+      return {
+        ok: true,
+        message: { type: 'session.resume', protocolVersion: PROTOCOL_VERSION, sessionId: raw.sessionId, resumeToken: raw.resumeToken },
+      };
+    }
+
+    case 'session.start':
+      return parseStart(raw);
+
+    default:
+      return fail('INVALID_MESSAGE', 'Unknown message type.');
+  }
+}
+
+function parseStart(raw: Record<string, unknown>): ParseResult {
+  if (raw.protocolVersion !== PROTOCOL_VERSION) {
+    return fail('UNSUPPORTED_PROTOCOL_VERSION', `Unsupported protocol version; server speaks ${PROTOCOL_VERSION}.`, true);
+  }
+  const config = raw.config;
+  if (!isRecord(config)) return fail('INVALID_MESSAGE', 'session.start.config must be an object.');
+  if (!isRecord(raw.audio)) return fail('INVALID_MESSAGE', 'session.start.audio must be an object.');
+
+  const { sourceLanguage, targetLanguage, bidirectional, summaryLanguage, audioSources } = config;
+  if (typeof sourceLanguage !== 'string' || typeof targetLanguage !== 'string') {
+    return fail('INVALID_MESSAGE', 'config.sourceLanguage and config.targetLanguage must be strings.');
+  }
+  if (bidirectional !== undefined && typeof bidirectional !== 'boolean') {
+    return fail('INVALID_MESSAGE', 'config.bidirectional must be a boolean.');
+  }
+  if (summaryLanguage !== undefined && typeof summaryLanguage !== 'string') {
+    return fail('INVALID_MESSAGE', 'config.summaryLanguage must be a string.');
+  }
+  if (!Array.isArray(audioSources) || audioSources.length > 2 || !audioSources.every((s) => s === 'mic' || s === 'tab')) {
+    return fail('INVALID_MESSAGE', 'config.audioSources must be an array of "mic" | "tab".');
+  }
+
+  if (!isLanguage(sourceLanguage) || !isLanguage(targetLanguage) || (summaryLanguage !== undefined && !isLanguage(summaryLanguage))) {
+    return fail('UNSUPPORTED_LANGUAGE', 'Language not supported.', true);
+  }
+  if (sourceLanguage === targetLanguage) {
+    return fail('UNSUPPORTED_LANGUAGE', 'Source and target language must differ.', true);
+  }
+
+  const audio = raw.audio;
+  if (audio.encoding !== AUDIO_FORMAT.encoding || audio.sampleRate !== AUDIO_FORMAT.sampleRate || audio.channels !== AUDIO_FORMAT.channels) {
+    return fail('INVALID_AUDIO_FORMAT', 'Audio must be pcm_s16le, 16000 Hz, mono.', true);
+  }
+
+  return {
+    ok: true,
+    message: {
+      type: 'session.start',
+      protocolVersion: PROTOCOL_VERSION,
+      config: {
+        sourceLanguage,
+        targetLanguage,
+        ...(bidirectional !== undefined ? { bidirectional } : {}),
+        ...(summaryLanguage !== undefined ? { summaryLanguage } : {}),
+        audioSources: [...new Set(audioSources as AudioSourceKind[])],
+      },
+      audio: { ...AUDIO_FORMAT },
+    },
+  };
+}

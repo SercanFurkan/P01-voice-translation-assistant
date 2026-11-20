@@ -1,0 +1,229 @@
+import type { IncomingMessage, Server } from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocketServer, type RawData, type WebSocket } from 'ws';
+import {
+  MAX_AUDIO_FRAME_BYTES,
+  MAX_TEXT_MESSAGE_BYTES,
+  WS_PATH,
+  type ErrorCode,
+  type ErrorInfo,
+  type ServerMessage,
+} from '@p01/shared';
+import type { AppContext } from '../context';
+import { errorInfo, toErrorInfo } from '../errors';
+import type { Session } from '../session/session';
+import type { ClientSink } from '../session/types';
+import { parseClientMessage } from './guards';
+import { DEFAULT_HEARTBEAT, startHeartbeat, type HeartbeatOptions } from './heartbeat';
+
+export interface GatewayOptions {
+  heartbeat?: HeartbeatOptions;
+}
+
+/** WS close codes used when the server closes after a fatal error. */
+function closeCodeFor(code: ErrorCode): number {
+  switch (code) {
+    case 'INTERNAL_ERROR':
+    case 'STORAGE_FAILED':
+      return 1011;
+    case 'STT_UNAVAILABLE':
+    case 'STT_AUTH_FAILED':
+    case 'STT_QUOTA_EXCEEDED':
+    case 'STT_RATE_LIMITED':
+    case 'STT_STREAM_DROPPED':
+    case 'STT_BAD_REQUEST':
+      return 1011;
+    default:
+      return 1008;
+  }
+}
+
+/** Accepts `/ws` upgrades and wires each socket to a {@link Connection}. */
+export class WsGateway {
+  private readonly wss: WebSocketServer;
+  private readonly connections = new Set<Connection>();
+  private readonly heartbeat: HeartbeatOptions;
+
+  constructor(
+    private readonly app: AppContext,
+    options: GatewayOptions = {},
+  ) {
+    this.heartbeat = options.heartbeat ?? DEFAULT_HEARTBEAT;
+    // Our own size checks produce protocol errors; this is only the hard ceiling against abuse.
+    this.wss = new WebSocketServer({ noServer: true, maxPayload: MAX_TEXT_MESSAGE_BYTES * 2 });
+  }
+
+  attach(server: Server): void {
+    server.on('upgrade', (req, socket, head) => this.handleUpgrade(req, socket, head));
+  }
+
+  /** Close every socket (code 1001 "going away"). */
+  closeAll(reason: string): void {
+    for (const c of [...this.connections]) c.closeSocket(1001, reason);
+    this.wss.close();
+  }
+
+  get connectionCount(): number {
+    return this.connections.size;
+  }
+
+  private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    let path = '';
+    try {
+      path = new URL(req.url ?? '/', 'http://localhost').pathname;
+    } catch {
+      /* fallthrough: rejected below */
+    }
+    if (path !== WS_PATH) {
+      reject(socket, 404, 'Not Found');
+      return;
+    }
+    const origin = req.headers.origin;
+    // Browsers always send Origin; non-browser clients (tests, curl) don't. The server only binds to loopback.
+    if (origin !== undefined && !this.app.config.allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
+      this.app.log.warn('ws origin rejected', { origin });
+      reject(socket, 403, 'Forbidden');
+      return;
+    }
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      const connection = new Connection(ws, this.app, this.heartbeat, () => this.connections.delete(connection));
+      this.connections.add(connection);
+    });
+  }
+}
+
+function reject(socket: Duplex, status: number, text: string): void {
+  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+  socket.destroy();
+}
+
+/** State and message routing for one browser socket. A connection holds at most one session. */
+class Connection implements ClientSink {
+  private session: Session | null = null;
+  private starting = false;
+  private readonly stopHeartbeat: () => void;
+
+  constructor(
+    private readonly ws: WebSocket,
+    private readonly app: AppContext,
+    heartbeat: HeartbeatOptions,
+    private readonly onGone: () => void,
+  ) {
+    this.stopHeartbeat = startHeartbeat(ws, heartbeat);
+    ws.on('message', (data, isBinary) => {
+      void this.onMessage(data, isBinary).catch((err: unknown) => {
+        this.app.log.error('ws message handler failed', { err });
+        this.sendError(errorInfo('INTERNAL_ERROR', 'Internal server error.', true), false);
+      });
+    });
+    ws.on('close', () => this.onClose());
+    ws.on('error', (err) => this.app.log.warn('ws error', { err }));
+  }
+
+  /* ---- ClientSink ---- */
+
+  send(message: ServerMessage): void {
+    if (this.ws.readyState !== this.ws.OPEN) return;
+    this.ws.send(JSON.stringify(message));
+  }
+
+  close(code: number, reason: string): void {
+    this.closeSocket(code, reason);
+  }
+
+  closeSocket(code: number, reason: string): void {
+    if (this.ws.readyState === this.ws.OPEN || this.ws.readyState === this.ws.CONNECTING) {
+      // Close reasons are limited to 123 bytes.
+      this.ws.close(code, reason.slice(0, 100));
+    }
+  }
+
+  /* ---- incoming ---- */
+
+  private async onMessage(data: RawData, isBinary: boolean): Promise<void> {
+    if (isBinary) {
+      this.onAudio(data);
+      return;
+    }
+    const text = rawToString(data);
+    const parsed = parseClientMessage(text);
+    if (!parsed.ok) {
+      this.sendError(parsed.error, parsed.fatal);
+      return;
+    }
+    const msg = parsed.message;
+    switch (msg.type) {
+      case 'ping':
+        this.send({ type: 'pong', t: msg.t, serverTime: Date.now() });
+        return;
+
+      case 'session.start': {
+        if (this.session || this.starting) {
+          this.sendError(errorInfo('INVALID_STATE', 'A session is already running on this connection.'), false);
+          return;
+        }
+        this.starting = true;
+        try {
+          this.session = await this.app.sessions.start(msg.config, this);
+        } catch (err) {
+          this.app.log.warn('session start failed', { err });
+          this.sendError(toErrorInfo(err), true);
+        } finally {
+          this.starting = false;
+        }
+        return;
+      }
+
+      case 'session.resume':
+        // Implemented in B6.
+        this.sendError(errorInfo('SESSION_NOT_FOUND', 'Session not found.'), true);
+        return;
+
+      case 'session.end':
+      case 'translation.retry':
+        if (!this.session) {
+          this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
+        }
+        // Handled by the session pipeline in B3/B5.
+        return;
+    }
+  }
+
+  private onAudio(data: RawData): void {
+    const session = this.session;
+    if (!session) {
+      this.sendError(errorInfo('INVALID_STATE', 'Audio received before the session started.'), false);
+      return;
+    }
+    const buf = rawToBuffer(data);
+    if (buf.length === 0 || buf.length % 2 !== 0 || buf.length > MAX_AUDIO_FRAME_BYTES) {
+      this.sendError(
+        errorInfo('INVALID_AUDIO_FORMAT', `Audio frames must be non-empty, even-sized and at most ${MAX_AUDIO_FRAME_BYTES} bytes.`),
+        false,
+      );
+      return;
+    }
+    session.writeAudio(new Uint8Array(buf.buffer, buf.byteOffset, buf.length));
+  }
+
+  private sendError(error: ErrorInfo, fatal: boolean): void {
+    this.send({ type: 'error', error, fatal });
+    if (fatal) this.closeSocket(closeCodeFor(error.code), error.code);
+  }
+
+  private onClose(): void {
+    this.stopHeartbeat();
+    this.session?.detach();
+    this.onGone();
+  }
+}
+
+function rawToBuffer(data: RawData): Buffer {
+  if (Buffer.isBuffer(data)) return data;
+  if (Array.isArray(data)) return Buffer.concat(data);
+  return Buffer.from(data);
+}
+
+function rawToString(data: RawData): string {
+  return rawToBuffer(data).toString('utf8');
+}

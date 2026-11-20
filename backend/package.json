@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@p01/shared": "*",
+    "@p01/speech": "*",
     "ws": "^8.23.0"
   },
   "devDependencies": {
