@@ -1,0 +1,80 @@
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { SpeechServices } from '@p01/shared';
+import { parseConfig, type AppConfig, type Env } from './config';
+import type { AppContext } from './context';
+import { Router } from './http/router';
+import { registerRoutes } from './http/routes';
+import { collectSecrets, createLogger, type Logger } from './log';
+import { loadSpeechServices } from './services';
+
+export interface CreateAppOptions {
+  /** Parsed like process.env. PORT=0 picks a random port. */
+  env: Env;
+  /** Default: createSpeechServices(env) from @p01/speech. */
+  services?: SpeechServices;
+  /** Default: JSON logger on stdout honoring LOG_LEVEL. */
+  logger?: Logger;
+}
+
+export interface AppHandle {
+  port: number;
+  url: string;
+  /** Ends sessions gracefully, then stops the HTTP server. */
+  close(): Promise<void>;
+}
+
+/** Internal handle with extras for tests/main. */
+export interface RunningApp extends AppHandle {
+  config: AppConfig;
+  server: Server;
+  context: AppContext;
+}
+
+export async function createApp(options: CreateAppOptions): Promise<AppHandle> {
+  return startApp(options);
+}
+
+export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
+  const config = parseConfig(options.env);
+  const log =
+    options.logger ?? createLogger({ level: config.logLevel, secrets: collectSecrets(options.env) });
+  const services = options.services ?? (await loadSpeechServices(options.env));
+
+  const context: AppContext = { config, services, log, startedAtMs: Date.now() };
+  const router = new Router();
+  registerRoutes(router);
+
+  const server = createServer((req, res) => {
+    void router.handle(req, res, context);
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(config.port, config.host, () => {
+      server.off('error', reject);
+      resolve();
+    });
+  });
+
+  const port = (server.address() as AddressInfo).port;
+  const host = config.host.includes(':') ? `[${config.host}]` : config.host;
+  const url = `http://${host}:${port}`;
+  log.info('server listening', {
+    url,
+    stt: `${services.modes.stt.provider}(${services.modes.stt.mode})`,
+    translator: `${services.modes.translator.model}(${services.modes.translator.mode})`,
+    summarizer: `${services.modes.summarizer.model}(${services.modes.summarizer.mode})`,
+  });
+
+  let closing: Promise<void> | null = null;
+  const close = (): Promise<void> => {
+    closing ??= new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections();
+    });
+    return closing;
+  };
+
+  return { port, url, close, config, server, context };
+}

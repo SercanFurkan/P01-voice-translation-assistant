@@ -1,0 +1,15 @@
+import { startApp, type RunningApp } from '../../src/app';
+import { silentLogger } from '../../src/log';
+import type { SpeechServices } from '@p01/shared';
+import { createFakeServices } from './fake-services';
+
+export async function startTestApp(
+  env: Record<string, string | undefined> = {},
+  services: SpeechServices = createFakeServices(),
+): Promise<RunningApp> {
+  return startApp({
+    env: { PORT: '0', HOST: '127.0.0.1', MOCK_MODE: 'true', ...env },
+    services,
+    logger: silentLogger,
+  });
+}

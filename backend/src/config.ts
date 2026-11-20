@@ -1,0 +1,123 @@
+import { existsSync } from 'node:fs';
+import { dirname, isAbsolute, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** Repo root (backend/src -> backend -> root). Relative DATA_DIR / frontend/dist are resolved against it. */
+export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+export const LOG_LEVELS: readonly LogLevel[] = ['debug', 'info', 'warn', 'error'];
+
+export type Env = Readonly<Record<string, string | undefined>>;
+
+export interface AppConfig {
+  port: number;
+  host: string;
+  allowedOrigins: readonly string[];
+  /** Absolute path. */
+  dataDir: string;
+  /** Absolute path of the built frontend (served when it exists). */
+  frontendDistDir: string;
+  resumeGraceMs: number;
+  maxSessionMinutes: number;
+  translationConcurrency: number;
+  translatePartials: boolean;
+  sttMaxEndpointDelayMs: number;
+  summaryTimeoutMs: number;
+  logLevel: LogLevel;
+  mockMode: boolean;
+}
+
+/** Thrown for invalid environment values. Messages name the variable, never its value. */
+export class ConfigError extends Error {
+  readonly problems: readonly string[];
+  constructor(problems: readonly string[]) {
+    super(`Invalid configuration: ${problems.join('; ')}`);
+    this.name = 'ConfigError';
+    this.problems = problems;
+  }
+}
+
+/**
+ * Load `<root>/.env` into process.env if the file exists (built into Node >= 20.12).
+ * Existing environment variables win. Never reads or prints the file contents itself.
+ * Returns true if a file was loaded.
+ */
+export function loadDotEnv(path: string = resolve(PROJECT_ROOT, '.env')): boolean {
+  if (!existsSync(path)) return false;
+  process.loadEnvFile(path);
+  return true;
+}
+
+function blank(v: string | undefined): v is undefined {
+  return v === undefined || v.trim() === '';
+}
+
+/** Parse and validate env into an AppConfig. Works with an empty env (all defaults). */
+export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppConfig {
+  const root = opts.projectRoot ?? PROJECT_ROOT;
+  const problems: string[] = [];
+
+  const int = (name: string, def: number, min: number, max: number): number => {
+    const raw = env[name];
+    if (blank(raw)) return def;
+    const n = Number(raw);
+    if (!Number.isInteger(n) || n < min || n > max) {
+      problems.push(`${name} must be an integer between ${min} and ${max}`);
+      return def;
+    }
+    return n;
+  };
+  const bool = (name: string, def: boolean): boolean => {
+    const raw = env[name];
+    if (blank(raw)) return def;
+    const v = raw.trim().toLowerCase();
+    if (v === 'true' || v === '1') return true;
+    if (v === 'false' || v === '0') return false;
+    problems.push(`${name} must be true or false`);
+    return def;
+  };
+
+  const port = int('PORT', 8787, 0, 65535);
+  const host = blank(env.HOST) ? '127.0.0.1' : env.HOST!.trim();
+
+  const defaultOrigins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:8787',
+    'http://127.0.0.1:8787',
+  ];
+  const allowedOrigins = blank(env.ALLOWED_ORIGINS)
+    ? defaultOrigins
+    : env.ALLOWED_ORIGINS!
+        .split(',')
+        .map((o) => o.trim().replace(/\/+$/, ''))
+        .filter((o) => o !== '');
+
+  const rawLevel = blank(env.LOG_LEVEL) ? 'info' : env.LOG_LEVEL!.trim().toLowerCase();
+  let logLevel: LogLevel = 'info';
+  if ((LOG_LEVELS as readonly string[]).includes(rawLevel)) logLevel = rawLevel as LogLevel;
+  else problems.push('LOG_LEVEL must be one of debug|info|warn|error');
+
+  const dataDirRaw = blank(env.DATA_DIR) ? './data' : env.DATA_DIR!.trim();
+  const dataDir = isAbsolute(dataDirRaw) ? dataDirRaw : resolve(root, dataDirRaw);
+
+  const config: AppConfig = {
+    port,
+    host,
+    allowedOrigins,
+    dataDir,
+    frontendDistDir: resolve(root, 'frontend', 'dist'),
+    resumeGraceMs: int('SESSION_RESUME_GRACE_MS', 120_000, 0, 24 * 3_600_000),
+    maxSessionMinutes: int('MAX_SESSION_MINUTES', 240, 1, 24 * 60),
+    translationConcurrency: int('TRANSLATION_CONCURRENCY', 3, 1, 16),
+    translatePartials: bool('TRANSLATE_PARTIALS', false),
+    sttMaxEndpointDelayMs: int('STT_MAX_ENDPOINT_DELAY_MS', 1000, 500, 3000),
+    summaryTimeoutMs: int('SUMMARY_TIMEOUT_MS', 120_000, 1000, 3_600_000),
+    logLevel,
+    mockMode: bool('MOCK_MODE', false),
+  };
+
+  if (problems.length > 0) throw new ConfigError(problems);
+  return config;
+}

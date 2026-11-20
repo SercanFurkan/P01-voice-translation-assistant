@@ -140,3 +140,7 @@ without a line here.
 - vite, @vitejs/plugin-react (frontend, dev): dev server with /api + /ws proxy, production build, worklet bundling — architect (planned), 2026-11-20
 - concurrently (root, dev, optional): run backend + frontend dev servers with one `npm run dev` — architect (planned), 2026-11-20
 - happy-dom (frontend, dev, optional): DOM environment for component tests, only if needed — architect (planned), 2026-11-20
+- react, react-dom, vite, @vitejs/plugin-react, @types/react, @types/react-dom, happy-dom (frontend): installed as planned above — frontend, 2026-11-20
+- @testing-library/react + @testing-library/dom (frontend, dev): render/query React components in tests the way users see them (accessible roles/labels); `dom` is its required peer — frontend, 2026-11-20
+- typescript, vitest, @types/node@20, concurrently (root, dev): installed in B1 for type-checking, the single `npm test` runner, Node 20 typings and `npm run dev` — backend, 2026-11-20
+- ws (backend, runtime) + @types/ws, tsx (backend, dev): WS gateway for browsers; run TS server code without a build step — backend, 2026-11-20

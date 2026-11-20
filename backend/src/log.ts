@@ -1,0 +1,109 @@
+import type { Env, LogLevel } from './config';
+
+const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
+
+export const REDACTED = '[REDACTED]';
+
+/** Field names whose values are never logged. */
+const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|bearer|cookie)/i;
+
+/** Env variable names whose values are treated as secrets and scrubbed from every string. */
+const SECRET_ENV_RE = /(API_KEY|SECRET|TOKEN|PASSWORD)/i;
+
+/** Minimum length for a value to be scrubbed from free text (avoids wiping short common strings). */
+const MIN_SECRET_LENGTH = 6;
+
+export function collectSecrets(env: Env): string[] {
+  const out: string[] = [];
+  for (const [name, value] of Object.entries(env)) {
+    if (value && value.length >= MIN_SECRET_LENGTH && SECRET_ENV_RE.test(name)) out.push(value);
+  }
+  // Longest first so overlapping secrets are scrubbed completely.
+  return out.sort((a, b) => b.length - a.length);
+}
+
+export type LogFields = Record<string, unknown>;
+
+export interface Logger {
+  debug(msg: string, fields?: LogFields): void;
+  info(msg: string, fields?: LogFields): void;
+  warn(msg: string, fields?: LogFields): void;
+  error(msg: string, fields?: LogFields): void;
+  child(bindings: LogFields): Logger;
+}
+
+export type LogSink = (line: string) => void;
+
+export interface LoggerOptions {
+  level?: LogLevel;
+  /** Receives one JSON line per entry. Default: stdout. */
+  sink?: LogSink;
+  /** Secret values (e.g. API keys) to scrub from every logged string. */
+  secrets?: readonly string[];
+  now?: () => Date;
+}
+
+export function redactString(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const s of secrets) {
+    if (out.includes(s)) out = out.split(s).join(REDACTED);
+  }
+  // Authorization-style headers pasted into messages.
+  return out.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]{8,}/g, `$1 ${REDACTED}`);
+}
+
+/** Deep-copy `value`, hiding secret-looking keys and known secret values. Cycle-safe. */
+export function redactValue(value: unknown, secrets: readonly string[], seen = new WeakSet<object>(), depth = 0): unknown {
+  if (typeof value === 'string') return redactString(value, secrets);
+  if (value === null || typeof value !== 'object') return value;
+  if (seen.has(value)) return '[Circular]';
+  if (depth > 6) return '[Truncated]';
+  seen.add(value);
+  if (value instanceof Error) {
+    const code = (value as { code?: unknown }).code;
+    return {
+      name: value.name,
+      message: redactString(value.message, secrets),
+      ...(typeof code === 'string' ? { code } : {}),
+    };
+  }
+  if (Array.isArray(value)) return value.map((v) => redactValue(v, secrets, seen, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    out[k] = SECRET_KEY_RE.test(k) ? REDACTED : redactValue(v, secrets, seen, depth + 1);
+  }
+  return out;
+}
+
+export function createLogger(options: LoggerOptions = {}, bindings: LogFields = {}): Logger {
+  const level = options.level ?? 'info';
+  const secrets = options.secrets ?? [];
+  const sink: LogSink = options.sink ?? ((line) => process.stdout.write(line + '\n'));
+  const now = options.now ?? (() => new Date());
+
+  const emit = (lvl: LogLevel, msg: string, fields?: LogFields): void => {
+    if (ORDER[lvl] < ORDER[level]) return;
+    const entry = redactValue({ ...bindings, ...fields }, secrets) as Record<string, unknown>;
+    const line = JSON.stringify({ time: now().toISOString(), level: lvl, msg: redactString(msg, secrets), ...entry });
+    sink(line);
+  };
+
+  return {
+    debug: (m, f) => emit('debug', m, f),
+    info: (m, f) => emit('info', m, f),
+    warn: (m, f) => emit('warn', m, f),
+    error: (m, f) => emit('error', m, f),
+    child: (extra) => createLogger(options, { ...bindings, ...extra }),
+  };
+}
+
+/** A logger that discards everything (tests). */
+export const silentLogger: Logger = {
+  debug() {},
+  info() {},
+  warn() {},
+  error() {},
+  child() {
+    return silentLogger;
+  },
+};
