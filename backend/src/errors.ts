@@ -34,7 +34,11 @@ export function hasErrorInfoShape(e: unknown): e is ErrorInfo {
  * Convert anything thrown into a client-safe ErrorInfo. Provider errors are promised secret-free by the
  * contract; unknown errors are replaced by a generic message (details go to the server log only).
  */
-export function toErrorInfo(e: unknown, fallbackCode: ErrorCode = 'INTERNAL_ERROR'): ErrorInfo {
+export function toErrorInfo(
+  e: unknown,
+  fallbackCode: ErrorCode = 'INTERNAL_ERROR',
+  fallbackMessage = 'Internal server error.',
+): ErrorInfo {
   if (hasErrorInfoShape(e)) return errorInfo(e.code, e.message, e.retryable, e.retryAfterMs);
-  return errorInfo(fallbackCode, 'Internal server error.', fallbackCode !== 'INTERNAL_ERROR');
+  return errorInfo(fallbackCode, fallbackMessage, fallbackCode !== 'INTERNAL_ERROR');
 }

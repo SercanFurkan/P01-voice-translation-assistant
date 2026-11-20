@@ -179,12 +179,21 @@ class Connection implements ClientSink {
         this.sendError(errorInfo('SESSION_NOT_FOUND', 'Session not found.'), true);
         return;
 
+      case 'translation.retry': {
+        if (!this.session) {
+          this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
+          return;
+        }
+        const result = this.session.retryTranslation(msg.segmentId);
+        if (!result.ok) this.sendError(result.error, false);
+        return;
+      }
+
       case 'session.end':
-      case 'translation.retry':
         if (!this.session) {
           this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
         }
-        // Handled by the session pipeline in B3/B5.
+        // Drain + summary arrive in B5.
         return;
     }
   }

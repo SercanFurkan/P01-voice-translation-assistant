@@ -1,6 +1,9 @@
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AUDIO_FORMAT,
+  DEFAULT_BIDIRECTIONAL,
+  type ErrorInfo,
+  type LanguageCode,
   type ServerMessage,
   type ServiceHealth,
   type SessionConfig,
@@ -8,13 +11,22 @@ import {
   type SessionId,
   type SessionState,
   type SpeechServices,
+  type SegmentId,
+  type SegmentSource,
+  type SttCloseEvent,
   type SttConnectionStatus,
+  type SttFinalEvent,
+  type SttPartialEvent,
   type SttStream,
   type TranscriptDownloads,
+  type TranscriptPartial,
+  type TranscriptSegment,
 } from '@p01/shared';
 import type { AppConfig } from '../config';
-import { DEFAULT_BIDIRECTIONAL } from '@p01/shared';
+import { errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
+import { planTranslation } from './translation-direction';
+import { TranslationQueue } from './translation-queue';
 import type { ClientSink } from './types';
 
 export interface SessionDeps {
@@ -22,6 +34,11 @@ export interface SessionDeps {
   services: SpeechServices;
   log: Logger;
 }
+
+export const TRANSLATION_CONTEXT_LINES = 3;
+/** Consecutive translation failures before `status.translation` degrades / goes down. */
+export const DEGRADED_AFTER_FAILURES = 3;
+export const DOWN_AFTER_FAILURES = 10;
 
 export function downloadsFor(id: SessionId): TranscriptDownloads {
   return {
@@ -41,7 +58,14 @@ export function resolveConfig(input: SessionConfigInput, translatePartials: bool
   };
 }
 
-/** One meeting. Owns the STT stream, the pipeline state and the (possibly absent) client connection. */
+export function formatSegmentId(n: number): SegmentId {
+  return `seg-${String(n).padStart(6, '0')}`;
+}
+
+/** Result of {@link Session.retryTranslation}. */
+export type RetryResult = { ok: true } | { ok: false; error: ErrorInfo };
+
+/** One meeting. Owns the STT stream, the transcript state and the (possibly absent) client connection. */
 export class Session {
   readonly id: SessionId = randomUUID();
   readonly resumeToken: string = randomBytes(32).toString('base64url');
@@ -55,20 +79,41 @@ export class Session {
   /** Milliseconds of audio received (byte count / 32). */
   audioMsReceived = 0;
 
+  /** Final segments in index order. */
+  readonly segments: TranscriptSegment[] = [];
+  /** The currently open partial (last non-empty), or null. */
+  partial: TranscriptPartial | null = null;
+
+  /** Session-timeline ms at which the current STT stream started (changes on reconnect). */
+  protected streamOffsetMs = 0;
+
   private sink: ClientSink | null;
   private stream: SttStream | null = null;
+  private readonly queue: TranslationQueue;
+  private readonly segmentsById = new Map<SegmentId, TranscriptSegment>();
+  private nextSegmentNumber = 1;
+  /** Id allocated for the open (not yet final) segment. Survives empty partials. */
+  private openSegmentId: SegmentId | null = null;
+  private partialRevision = 0;
+  private consecutiveTranslationFailures = 0;
+  private readonly pipelineSamples: number[] = [];
 
   constructor(
     input: SessionConfigInput,
     sink: ClientSink,
-    private readonly deps: SessionDeps,
+    protected readonly deps: SessionDeps,
   ) {
     this.config = resolveConfig(input, deps.config.translatePartials);
     this.sink = sink;
     this.log = deps.log.child({ sessionId: this.id });
+    this.queue = new TranslationQueue(deps.config.translationConcurrency);
   }
 
-  /** Open the STT stream, then announce the session. Throws a ProviderError-shaped error on failure. */
+  /* ------------------------------------------------------------------ */
+  /* Lifecycle                                                           */
+  /* ------------------------------------------------------------------ */
+
+  /** Open the STT stream, then announce the session. Throws an ErrorInfo-shaped error on failure. */
   async open(): Promise<void> {
     const { config, services } = this.deps;
     const hints = this.config.bidirectional
@@ -82,9 +127,9 @@ export class Session {
         clientReferenceId: this.id,
       },
       {
-        onPartial: () => {},
-        onFinal: () => {},
-        onClose: () => {},
+        onPartial: (e) => this.onSttPartial(e),
+        onFinal: (e) => this.onSttFinal(e),
+        onClose: (e) => this.onSttClose(e),
       },
     );
     this.sttStatus = 'connected';
@@ -111,6 +156,23 @@ export class Session {
     this.stream.write(pcm);
   }
 
+  /** The browser connection went away. */
+  detach(): void {
+    this.sink = null;
+    if (this.state === 'active') this.state = 'detached';
+  }
+
+  /** Release upstream resources (failed start, shutdown). */
+  dispose(): void {
+    this.queue.abortAll();
+    this.stream?.abort();
+    this.stream = null;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Outgoing messages                                                   */
+  /* ------------------------------------------------------------------ */
+
   statusMessage(): ServerMessage {
     return {
       type: 'status',
@@ -130,15 +192,208 @@ export class Session {
     this.sink?.send(message);
   }
 
-  /** The browser connection went away. */
-  detach(): void {
-    this.sink = null;
-    if (this.state === 'active') this.state = 'detached';
+  /* ------------------------------------------------------------------ */
+  /* STT events -> transcript                                            */
+  /* ------------------------------------------------------------------ */
+
+  private get acceptsStt(): boolean {
+    return this.state === 'active' || this.state === 'detached' || this.state === 'ending';
   }
 
-  /** Release upstream resources (used on failed start and shutdown). */
-  dispose(): void {
-    this.stream?.abort();
-    this.stream = null;
+  private allocateSegmentId(): SegmentId {
+    if (this.openSegmentId === null) this.openSegmentId = formatSegmentId(this.nextSegmentNumber++);
+    return this.openSegmentId;
+  }
+
+  protected onSttPartial(event: SttPartialEvent): void {
+    if (!this.acceptsStt) return;
+    const text = event.text.trim();
+    if (text === '') {
+      // Nothing open -> nothing to clear on the client.
+      if (this.openSegmentId === null || this.partial === null) return;
+      this.partialRevision++;
+      this.send({
+        type: 'transcript.partial',
+        segmentId: this.openSegmentId,
+        revision: this.partialRevision,
+        text: '',
+        language: this.partial.language,
+        startMs: this.partial.startMs,
+      });
+      this.partial = null;
+      return;
+    }
+    const segmentId = this.allocateSegmentId();
+    this.partialRevision++;
+    this.partial = {
+      segmentId,
+      revision: this.partialRevision,
+      text,
+      language: event.language,
+      startMs: event.startMs + this.streamOffsetMs,
+    };
+    this.send({ type: 'transcript.partial', ...this.partial });
+  }
+
+  protected onSttFinal(event: SttFinalEvent): void {
+    if (!this.acceptsStt) return;
+    const text = event.text.trim();
+    if (text === '') {
+      // An empty final closes nothing; just drop whatever partial is shown.
+      this.onSttPartial({ text: '', language: event.language, startMs: event.startMs });
+      return;
+    }
+    const segmentId = this.allocateSegmentId();
+    this.openSegmentId = null;
+    this.partialRevision = 0;
+    this.partial = null;
+
+    const plan = planTranslation(event.language, this.config);
+    const segment: TranscriptSegment = {
+      id: segmentId,
+      index: this.segments.length,
+      text,
+      language: event.language,
+      startMs: event.startMs + this.streamOffsetMs,
+      endMs: event.endMs + this.streamOffsetMs,
+      source: this.segmentSource(),
+      translation: plan
+        ? { status: 'pending', language: plan.targetLanguage, text: null }
+        : { status: 'skipped', language: this.config.targetLanguage, text: null },
+      finalizedAt: new Date().toISOString(),
+    };
+    this.segments.push(segment);
+    this.segmentsById.set(segment.id, segment);
+    this.send({ type: 'transcript.final', segment: structuredClone(segment) });
+
+    if (plan) this.enqueueTranslation(segment);
+  }
+
+  protected onSttClose(event: SttCloseEvent): void {
+    if (event.reason === 'completed') return;
+    // Reconnect policy arrives with the STT supervisor (B6); until then surface the failure.
+    this.sttStatus = 'down';
+    this.sendStatus();
+    this.send({ type: 'error', fatal: false, error: event.error ?? errorInfo('STT_STREAM_DROPPED', 'Speech stream closed.', true) });
+  }
+
+  private segmentSource(): SegmentSource {
+    return this.config.audioSources.length === 1 ? this.config.audioSources[0]! : 'mixed';
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Translation                                                         */
+  /* ------------------------------------------------------------------ */
+
+  private isTranslationOpen(segment: TranscriptSegment): boolean {
+    const st = segment.translation?.status;
+    return st === 'pending' || st === 'streaming';
+  }
+
+  private enqueueTranslation(segment: TranscriptSegment): void {
+    this.queue.enqueue((signal) => this.runTranslation(segment, signal));
+  }
+
+  private contextFor(segment: TranscriptSegment): Array<{ text: string; language: LanguageCode | null }> {
+    return this.segments
+      .slice(Math.max(0, segment.index - TRANSLATION_CONTEXT_LINES), segment.index)
+      .map((s) => ({ text: s.text, language: s.language }));
+  }
+
+  private async runTranslation(segment: TranscriptSegment, signal: AbortSignal): Promise<void> {
+    const plan = planTranslation(segment.language, this.config);
+    if (!plan || !this.isTranslationOpen(segment)) return;
+    const startedAt = Date.now();
+    try {
+      const result = await this.deps.services.translator.translate(
+        {
+          segmentId: segment.id,
+          text: segment.text,
+          sourceLanguage: plan.sourceLanguage,
+          targetLanguage: plan.targetLanguage,
+          context: this.contextFor(segment),
+        },
+        {
+          signal,
+          onPartial: (textSoFar) => {
+            if (!this.isTranslationOpen(segment) || textSoFar === '') return;
+            segment.translation = { status: 'streaming', language: plan.targetLanguage, text: textSoFar };
+            this.send({ type: 'translation.partial', segmentId: segment.id, language: plan.targetLanguage, text: textSoFar });
+          },
+        },
+      );
+      // Superseded (e.g. drain timeout already failed it): ignore the late result.
+      if (!this.isTranslationOpen(segment)) return;
+      const translationMs = Date.now() - startedAt;
+      const pipelineMs = Math.max(0, Date.now() - this.startedAt.getTime() - segment.endMs);
+      this.pipelineSamples.push(pipelineMs);
+      segment.translation = { status: 'done', language: plan.targetLanguage, text: result.text };
+      this.noteTranslationOutcome('success');
+      this.send({
+        type: 'translation.final',
+        segmentId: segment.id,
+        language: plan.targetLanguage,
+        text: result.text,
+        translationMs,
+        pipelineMs,
+      });
+    } catch (err) {
+      if (!this.isTranslationOpen(segment)) return;
+      const error = toErrorInfo(err, 'TRANSLATION_FAILED', 'Translation failed.');
+      this.failTranslation(segment, error);
+      this.log.warn('translation failed', { segmentId: segment.id, code: error.code });
+    }
+  }
+
+  /** Mark an open translation failed and tell the client. */
+  protected failTranslation(segment: TranscriptSegment, error: ErrorInfo): void {
+    const language = segment.translation?.language ?? this.config.targetLanguage;
+    segment.translation = { status: 'failed', language, text: segment.translation?.text ?? null, error };
+    this.noteTranslationOutcome(error.code === 'TRANSLATION_REFUSED' ? 'neutral' : error.code === 'LLM_AUTH_FAILED' ? 'auth' : 'failure');
+    this.send({ type: 'translation.failed', segmentId: segment.id, error });
+  }
+
+  private noteTranslationOutcome(outcome: 'success' | 'failure' | 'auth' | 'neutral'): void {
+    const before = this.translationHealth;
+    if (outcome === 'success') {
+      this.consecutiveTranslationFailures = 0;
+      this.translationHealth = 'ok';
+    } else if (outcome === 'auth') {
+      this.consecutiveTranslationFailures = DOWN_AFTER_FAILURES;
+      this.translationHealth = 'down';
+    } else if (outcome === 'failure') {
+      this.consecutiveTranslationFailures++;
+      if (this.consecutiveTranslationFailures >= DOWN_AFTER_FAILURES) this.translationHealth = 'down';
+      else if (this.consecutiveTranslationFailures >= DEGRADED_AFTER_FAILURES) this.translationHealth = 'degraded';
+    }
+    if (this.translationHealth !== before) this.sendStatus();
+  }
+
+  /** User clicked "retry" on a failed translation. */
+  retryTranslation(segmentId: SegmentId): RetryResult {
+    const segment = this.segmentsById.get(segmentId);
+    if (this.state !== 'active') {
+      return { ok: false, error: errorInfo('INVALID_STATE', 'Translations can only be retried while the session is running.') };
+    }
+    const tr = segment?.translation;
+    if (!segment || !tr || tr.status !== 'failed') {
+      return { ok: false, error: errorInfo('INVALID_STATE', 'Segment not found or its translation has not failed.') };
+    }
+    if (tr.error && !tr.error.retryable) {
+      return { ok: false, error: errorInfo('INVALID_STATE', 'This translation failure is not retryable.') };
+    }
+    segment.translation = { status: 'pending', language: tr.language, text: null };
+    this.enqueueTranslation(segment);
+    return { ok: true };
+  }
+
+  /** Number of translations still queued or running (tests / drain). */
+  get pendingTranslations(): number {
+    return this.queue.pending;
+  }
+
+  /** Pipeline latency samples (ms) of completed translations. */
+  get pipelineLatencies(): readonly number[] {
+    return this.pipelineSamples;
   }
 }
