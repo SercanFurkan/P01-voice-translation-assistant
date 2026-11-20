@@ -1,3 +1,4 @@
+import { timingSafeEqual } from 'node:crypto';
 import type { SessionConfigInput, SessionId, SpeechServices } from '@p01/shared';
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
@@ -37,6 +38,25 @@ export class SessionManager {
     const live = this.sessions.get(id);
     if (live) return live.view();
     return this.deps.store.load(id);
+  }
+
+  /**
+   * Re-attach a connection to a session (session.resume). Throws an AppError (all fatal for the connection):
+   * SESSION_NOT_FOUND for unknown ids or a wrong token for a missing session, RESUME_REJECTED for a wrong token,
+   * SESSION_ENDED if the session is over.
+   */
+  resume(sessionId: SessionId, resumeToken: string, sink: ClientSink): Session {
+    const session = this.sessions.get(sessionId);
+    if (!session) throw new AppError('SESSION_NOT_FOUND', 'Session not found. It may have been lost when the server restarted.');
+    const a = Buffer.from(resumeToken);
+    const b = Buffer.from(session.resumeToken);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) throw new AppError('RESUME_REJECTED', 'Resume token rejected.');
+    if (session.state !== 'active' && session.state !== 'detached') {
+      throw new AppError('SESSION_ENDED', 'The session has already ended.');
+    }
+    session.attach(sink);
+    session.log.info('session resumed');
+    return session;
   }
 
   /**

@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { SpeechServices } from '@p01/shared';
 import { parseConfig, type AppConfig, type Env } from './config';
 import type { AppContext } from './context';
+import { createStaticHandler } from './http/static';
 import { Router } from './http/router';
 import { registerRoutes } from './http/routes';
 import { collectSecrets, createLogger, type Logger } from './log';
@@ -19,6 +20,8 @@ export interface CreateAppOptions {
   services?: SpeechServices;
   /** Default: JSON logger on stdout honoring LOG_LEVEL. */
   logger?: Logger;
+  /** Folder served for non-API requests. Default: <repo>/frontend/dist (only used when it exists). */
+  frontendDistDir?: string;
   /** WS-level heartbeat tuning (tests). */
   wsHeartbeat?: HeartbeatOptions;
 }
@@ -43,7 +46,8 @@ export async function createApp(options: CreateAppOptions): Promise<AppHandle> {
 }
 
 export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
-  const config = parseConfig(options.env);
+  const parsed = parseConfig(options.env);
+  const config: AppConfig = options.frontendDistDir ? { ...parsed, frontendDistDir: options.frontendDistDir } : parsed;
   const log =
     options.logger ?? createLogger({ level: config.logLevel, secrets: collectSecrets(options.env) });
   const services = options.services ?? (loadSpeechServices(options.env));
@@ -55,6 +59,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const context: AppContext = { config, services, log, sessions, store, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
+  router.setFallback(createStaticHandler(config.frontendDistDir));
 
   const server = createServer((req, res) => {
     void router.handle(req, res, context);

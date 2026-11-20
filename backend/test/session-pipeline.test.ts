@@ -327,11 +327,56 @@ describe('translation failures, retry and health', () => {
   });
 });
 
-describe('STT errors', () => {
-  it('an upstream error close marks stt down and warns (supervisor takes over in B6)', async () => {
-    const h = await openHarness();
-    h.stt.current.drop(true);
-    expect(h.session.sttStatus).toBe('down');
-    expect(h.sink.ofType('error')[0]).toMatchObject({ fatal: false, error: { code: 'STT_STREAM_DROPPED' } });
+describe('draft translations (TRANSLATE_PARTIALS)', () => {
+  const longPartial = 'bir iki üç dört beş altı yedi';
+
+  it('is off by default: partials are never translated', async () => {
+    const h = await openHarness({ timeouts: { draftStableMs: 10 } });
+    h.stt.current.partial(longPartial, 'tr');
+    await tick(40);
+    expect(h.translator.calls).toHaveLength(0);
+  });
+
+  it('translates a long, unchanged partial once and sends translation.draft with its revision', async () => {
+    const h = await openHarness({ env: { TRANSLATE_PARTIALS: 'true' }, timeouts: { draftStableMs: 20 } });
+    h.stt.current.partial('kısa', 'tr'); // too short
+    h.stt.current.partial(longPartial, 'tr');
+    await tick(50);
+    expect(h.translator.calls).toHaveLength(1);
+    expect(h.translator.calls[0]!.request).toMatchObject({ text: longPartial, sourceLanguage: 'tr', targetLanguage: 'en', segmentId: 'seg-000001' });
+    h.translator.calls[0]!.succeed('one two three four five six seven');
+    await tick();
+    expect(h.sink.ofType('translation.draft')).toEqual([
+      { type: 'translation.draft', segmentId: 'seg-000001', revision: 2, language: 'en', text: 'one two three four five six seven' },
+    ]);
+    await tick(60);
+    expect(h.translator.calls).toHaveLength(1); // unchanged partial is not translated again
+  });
+
+  it('waits for the text to settle: every change restarts the timer', async () => {
+    const h = await openHarness({ env: { TRANSLATE_PARTIALS: 'true' }, timeouts: { draftStableMs: 40 } });
+    h.stt.current.partial(longPartial, 'tr');
+    await tick(25);
+    h.stt.current.partial(longPartial + ' sekiz', 'tr');
+    await tick(25);
+    expect(h.translator.calls).toHaveLength(0);
+    await tick(40);
+    expect(h.translator.calls).toHaveLength(1);
+    expect(h.translator.calls[0]!.request.text).toContain('sekiz');
+  });
+
+  it('a final cancels the draft; a late draft result is dropped; one-way skips target-language partials', async () => {
+    const h = await openHarness({ env: { TRANSLATE_PARTIALS: 'true' }, timeouts: { draftStableMs: 10 }, config: { bidirectional: false } });
+    h.stt.current.partial('one two three four five six', 'en'); // already English: no draft in one-way mode
+    await tick(30);
+    expect(h.translator.calls).toHaveLength(0);
+
+    h.stt.current.partial(longPartial, 'tr');
+    await tick(30);
+    expect(h.translator.calls).toHaveLength(1);
+    h.stt.current.final(longPartial + '.', 'tr');
+    h.translator.calls[0]!.succeed('late');
+    await tick();
+    expect(h.sink.ofType('translation.draft')).toEqual([]);
   });
 });

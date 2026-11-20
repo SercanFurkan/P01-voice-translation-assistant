@@ -16,11 +16,9 @@ import {
   type SegmentId,
   type SegmentSource,
   type SessionEndedMessage,
-  type SttCloseEvent,
   type SttConnectionStatus,
   type SttFinalEvent,
   type SttPartialEvent,
-  type SttStream,
   type TranscriptDownloads,
   type TranscriptPartial,
   type TranscriptSegment,
@@ -33,6 +31,7 @@ import { renderTranscriptMarkdown } from '../export/transcript-md';
 import { renderTranscriptText } from '../export/transcript-txt';
 import type { SessionStore } from '../storage/session-store';
 import { generateSummary } from './summary-call';
+import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
 import { planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
 import type { ClientSink } from './types';
@@ -44,7 +43,16 @@ export interface SessionDeps {
   log: Logger;
   store: SessionStore;
   /** Override the end-flow time limits (tests). */
-  timeouts?: Partial<{ sttEndMs: number; translationDrainMs: number }>;
+  timeouts?: Partial<{
+    sttEndMs: number;
+    translationDrainMs: number;
+    /** Auto-end after this many ms (default MAX_SESSION_MINUTES). */
+    maxDurationMs: number;
+    /** A partial must stay unchanged this long before it is translated as a draft (default 700). */
+    draftStableMs: number;
+  }>;
+  /** Override STT supervisor timing (tests). */
+  supervisor?: Partial<Pick<SupervisorOptions, 'backoffMs' | 'steadyMs' | 'downAfterMs' | 'rotateAfterMs' | 'ringMs'>>;
 }
 
 export const TRANSLATION_CONTEXT_LINES = 3;
@@ -52,6 +60,10 @@ export const TRANSLATION_CONTEXT_LINES = 3;
 export const STT_END_TIMEOUT_MS = 3000;
 /** Max wait for in-flight translations when ending. */
 export const TRANSLATION_DRAIN_TIMEOUT_MS = 5000;
+
+/** TRANSLATE_PARTIALS: minimum words before a partial is worth a draft translation. */
+export const DRAFT_MIN_WORDS = 6;
+export const DRAFT_STABLE_MS = 700;
 
 export type EndReason = SessionEndedMessage['reason'];
 /** Consecutive translation failures before `status.translation` degrades / goes down. */
@@ -94,8 +106,6 @@ export class Session {
   state: SessionState = 'active';
   sttStatus: SttConnectionStatus = 'connecting';
   translationHealth: ServiceHealth = 'ok';
-  /** Milliseconds of audio received (byte count / 32). */
-  audioMsReceived = 0;
 
   endedAt: Date | null = null;
   summaryStatus: SummaryStatus = 'not_started';
@@ -107,11 +117,15 @@ export class Session {
   /** The currently open partial (last non-empty), or null. */
   partial: TranscriptPartial | null = null;
 
-  /** Session-timeline ms at which the current STT stream started (changes on reconnect). */
-  protected streamOffsetMs = 0;
-
   private sink: ClientSink | null;
-  private stream: SttStream | null = null;
+  private supervisor: SttSupervisor | null = null;
+  /** True once session.started was sent (status changes before that are folded into the first status). */
+  private announced = false;
+  private graceTimer: NodeJS.Timeout | undefined;
+  private draftTimer: NodeJS.Timeout | undefined;
+  private draftInFlight = false;
+  private draftAbort = new AbortController();
+  private maxDurationTimer: NodeJS.Timeout | undefined;
   private readonly queue: TranslationQueue;
   private readonly segmentsById = new Map<SegmentId, TranscriptSegment>();
   private nextSegmentNumber = 1;
@@ -175,20 +189,29 @@ export class Session {
     const hints = this.config.bidirectional
       ? [this.config.sourceLanguage, this.config.targetLanguage]
       : [this.config.sourceLanguage];
-    this.stream = await services.stt.openStream(
-      {
+    this.supervisor = new SttSupervisor({
+      provider: services.stt,
+      streamOptions: {
         languageHints: hints,
         audio: AUDIO_FORMAT,
         maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
         clientReferenceId: this.id,
       },
-      {
+      events: {
         onPartial: (e) => this.onSttPartial(e),
         onFinal: (e) => this.onSttFinal(e),
-        onClose: (e) => this.onSttClose(e),
+        onStatus: (status) => {
+          this.sttStatus = status;
+          if (this.announced) this.sendStatus();
+        },
+        onWarning: (error) => this.send({ type: 'error', fatal: false, error }),
       },
-    );
+      log: this.log,
+      ...this.deps.supervisor,
+    });
+    await this.supervisor.start();
     this.sttStatus = 'connected';
+    this.armMaxDuration();
     void this.deps.store.init(this.view());
     this.send({
       type: 'session.started',
@@ -199,7 +222,19 @@ export class Session {
       services: services.modes,
       downloads: downloadsFor(this.id),
     });
+    this.announced = true;
     this.sendStatus();
+  }
+
+  /** Milliseconds of audio received so far (byte count / 32). */
+  get audioMsReceived(): number {
+    return this.supervisor?.totalMs ?? 0;
+  }
+
+  private armMaxDuration(): void {
+    const ms = this.deps.timeouts?.maxDurationMs ?? this.deps.config.maxSessionMinutes * 60_000;
+    this.maxDurationTimer = setTimeout(() => void this.end('max_duration'), ms);
+    this.maxDurationTimer.unref();
   }
 
   get isActive(): boolean {
@@ -208,23 +243,66 @@ export class Session {
 
   /** Accepts a validated PCM frame from the client. */
   writeAudio(pcm: Uint8Array): void {
-    if (this.state !== 'active' || !this.stream) return;
-    this.audioMsReceived += pcm.length / 32;
-    this.stream.write(pcm);
+    if (this.state !== 'active') return;
+    this.supervisor?.write(pcm);
   }
 
-  /** The browser connection went away. */
-  detach(): void {
+  /**
+   * The browser connection went away. `sink` is the connection that closed; a stale sink (already replaced by a
+   * newer connection) is ignored. The STT stream is flushed and closed, and the grace timer starts.
+   */
+  detach(sink?: ClientSink): void {
+    if (sink && this.sink !== sink) return;
     this.sink = null;
-    if (this.state === 'active') this.state = 'detached';
+    if (this.state !== 'active') return;
+    this.state = 'detached';
+    void this.supervisor?.pause();
+    clearTimeout(this.graceTimer);
+    this.graceTimer = setTimeout(() => {
+      this.log.info('resume grace expired, ending session');
+      void this.end('resume_timeout');
+    }, this.deps.config.resumeGraceMs);
+    this.graceTimer.unref();
   }
 
-  /** Release upstream resources (failed start, shutdown). */
+  /**
+   * Attach a new connection (session.resume). Works for a detached session and also takes over a session whose
+   * old socket has not been noticed as dead yet. The caller validated the resume token.
+   */
+  attach(sink: ClientSink): void {
+    clearTimeout(this.graceTimer);
+    this.graceTimer = undefined;
+    const previous = this.sink;
+    this.sink = sink;
+    if (previous && previous !== sink) previous.close(1000, 'replaced by a new connection');
+    const wasDetached = this.state === 'detached';
+    if (wasDetached) this.state = 'active';
+    this.send({
+      type: 'session.snapshot',
+      sessionId: this.id,
+      state: this.state,
+      config: this.config,
+      startedAt: this.startedAt.toISOString(),
+      segments: structuredClone(this.segments),
+      partial: this.partial ? { ...this.partial } : null,
+      summaryStatus: this.summaryStatus,
+      services: this.deps.services.modes,
+      downloads: downloadsFor(this.id),
+    });
+    // After the snapshot, so the client sees "snapshot, status(reconnecting), status(connected)".
+    if (wasDetached) this.supervisor?.resume();
+    this.sendStatus();
+  }
+
+  /** Release upstream resources and timers (failed start, shutdown, eviction). */
   dispose(): void {
+    clearTimeout(this.graceTimer);
+    clearTimeout(this.maxDurationTimer);
     this.summaryAbort.abort();
+    this.cancelDraft();
     this.queue.abortAll();
-    this.stream?.abort();
-    this.stream = null;
+    this.supervisor?.abort();
+    this.supervisor = null;
   }
 
   /* ------------------------------------------------------------------ */
@@ -279,6 +357,7 @@ export class Session {
         startMs: this.partial.startMs,
       });
       this.partial = null;
+      this.cancelDraft();
       return;
     }
     const segmentId = this.allocateSegmentId();
@@ -288,9 +367,57 @@ export class Session {
       revision: this.partialRevision,
       text,
       language: event.language,
-      startMs: event.startMs + this.streamOffsetMs,
+      startMs: event.startMs,
     };
     this.send({ type: 'transcript.partial', ...this.partial });
+    this.scheduleDraft();
+  }
+
+  /* ---- draft translations of open partials (TRANSLATE_PARTIALS, off by default) ---- */
+
+  private cancelDraft(): void {
+    clearTimeout(this.draftTimer);
+    this.draftTimer = undefined;
+    this.draftAbort.abort();
+    this.draftAbort = new AbortController();
+    this.draftInFlight = false;
+  }
+
+  private scheduleDraft(): void {
+    if (!this.config.translatePartials) return;
+    clearTimeout(this.draftTimer);
+    const partial = this.partial;
+    if (!partial || partial.text.split(/\s+/).length < DRAFT_MIN_WORDS) return;
+    this.draftTimer = setTimeout(() => void this.runDraft(partial.segmentId, partial.revision), this.deps.timeouts?.draftStableMs ?? DRAFT_STABLE_MS);
+    this.draftTimer.unref();
+  }
+
+  private async runDraft(segmentId: SegmentId, revision: number): Promise<void> {
+    const partial = this.partial;
+    if (this.draftInFlight || !partial || partial.segmentId !== segmentId || partial.revision !== revision) return;
+    const plan = planTranslation(partial.language, this.config);
+    if (!plan) return;
+    this.draftInFlight = true;
+    const signal = this.draftAbort.signal;
+    try {
+      const result = await this.deps.services.translator.translate(
+        {
+          segmentId,
+          text: partial.text,
+          sourceLanguage: plan.sourceLanguage,
+          targetLanguage: plan.targetLanguage,
+          context: this.segments.slice(-TRANSLATION_CONTEXT_LINES).map((s) => ({ text: s.text, language: s.language })),
+        },
+        { signal },
+      );
+      // Only useful while that segment is still open.
+      if (signal.aborted || this.partial?.segmentId !== segmentId) return;
+      this.send({ type: 'translation.draft', segmentId, revision, language: plan.targetLanguage, text: result.text });
+    } catch (err) {
+      this.log.debug('draft translation failed', { err });
+    } finally {
+      this.draftInFlight = false;
+    }
   }
 
   protected onSttFinal(event: SttFinalEvent): void {
@@ -305,6 +432,7 @@ export class Session {
     this.openSegmentId = null;
     this.partialRevision = 0;
     this.partial = null;
+    this.cancelDraft();
 
     const plan = planTranslation(event.language, this.config);
     const segment: TranscriptSegment = {
@@ -312,8 +440,8 @@ export class Session {
       index: this.segments.length,
       text,
       language: event.language,
-      startMs: event.startMs + this.streamOffsetMs,
-      endMs: event.endMs + this.streamOffsetMs,
+      startMs: event.startMs,
+      endMs: event.endMs,
       source: this.segmentSource(),
       translation: plan
         ? { status: 'pending', language: plan.targetLanguage, text: null }
@@ -326,14 +454,6 @@ export class Session {
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
 
     if (plan) this.enqueueTranslation(segment);
-  }
-
-  protected onSttClose(event: SttCloseEvent): void {
-    if (event.reason === 'completed') return;
-    // Reconnect policy arrives with the STT supervisor (B6); until then surface the failure.
-    this.sttStatus = 'down';
-    this.sendStatus();
-    this.send({ type: 'error', fatal: false, error: event.error ?? errorInfo('STT_STREAM_DROPPED', 'Speech stream closed.', true) });
   }
 
   private segmentSource(): SegmentSource {
@@ -504,6 +624,8 @@ export class Session {
   }
 
   private async doEnd(reason: EndReason): Promise<void> {
+    clearTimeout(this.graceTimer);
+    clearTimeout(this.maxDurationTimer);
     this.state = 'ending';
     this.endReason = reason;
     this.sendStatus();
@@ -521,6 +643,7 @@ export class Session {
       this.queue.abortAll();
     }
     this.partial = null;
+    this.cancelDraft();
 
     // 3. Persist transcript + record, then announce.
     this.endedAt = new Date();
@@ -546,24 +669,13 @@ export class Session {
   }
 
   private async closeStream(): Promise<void> {
-    const stream = this.stream;
-    if (!stream) return;
-    let timer: NodeJS.Timeout | undefined;
-    const timeout = new Promise<'timeout'>((resolve) => {
-      timer = setTimeout(() => resolve('timeout'), this.deps.timeouts?.sttEndMs ?? STT_END_TIMEOUT_MS);
-    });
+    const supervisor = this.supervisor;
+    if (!supervisor) return;
     try {
-      const result = await Promise.race([stream.end().then(() => 'done' as const), timeout]);
-      if (result === 'timeout') {
-        this.log.warn('stt stream did not end in time, aborting');
-        stream.abort();
-      }
+      await supervisor.end(this.deps.timeouts?.sttEndMs ?? STT_END_TIMEOUT_MS);
     } catch (err) {
       this.log.warn('stt stream end failed', { err });
-      stream.abort();
-    } finally {
-      clearTimeout(timer);
-      this.stream = null;
+      supervisor.abort();
     }
   }
 

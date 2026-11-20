@@ -10,6 +10,8 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     app.context.log.info('shutting down', { signal });
+    // Safety net: never hang on shutdown (sessions get up to ~10 s to drain and persist).
+    setTimeout(() => process.exit(1), 30_000).unref();
     app.close().then(
       () => process.exit(0),
       () => process.exit(1),

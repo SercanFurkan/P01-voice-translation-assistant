@@ -185,6 +185,7 @@ export async function openHarness(
     translator?: Translator;
     summarizer?: Summarizer;
     timeouts?: SessionDeps['timeouts'];
+    supervisor?: SessionDeps['supervisor'];
   } = {},
 ): Promise<Harness> {
   const stt = new FakeStt();
@@ -192,7 +193,7 @@ export async function openHarness(
   const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, modes: FAKE_MODES, ...(opts.summarizer ? { summarizer: opts.summarizer } : {}) });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new SessionStore(config.dataDir, silentLogger);
-  const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}) };
+  const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...opts.config },

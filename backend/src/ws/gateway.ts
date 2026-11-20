@@ -174,10 +174,18 @@ class Connection implements ClientSink {
         return;
       }
 
-      case 'session.resume':
-        // Implemented in B6.
-        this.sendError(errorInfo('SESSION_NOT_FOUND', 'Session not found.'), true);
+      case 'session.resume': {
+        if (this.session || this.starting) {
+          this.sendError(errorInfo('INVALID_STATE', 'A session is already running on this connection.'), false);
+          return;
+        }
+        try {
+          this.session = this.app.sessions.resume(msg.sessionId, msg.resumeToken, this);
+        } catch (err) {
+          this.sendError(toErrorInfo(err), true);
+        }
         return;
+      }
 
       case 'translation.retry': {
         if (!this.session) {
@@ -224,7 +232,7 @@ class Connection implements ClientSink {
 
   private onClose(): void {
     this.stopHeartbeat();
-    this.session?.detach();
+    this.session?.detach(this);
     this.onGone();
   }
 }
