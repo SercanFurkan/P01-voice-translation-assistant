@@ -242,7 +242,7 @@ export function useMeeting(services: MeetingServices): Meeting {
   const { phase, sessionId, connection, summaryStatus } = state;
   useEffect(() => {
     if (!sessionId || connection !== 'closed') return;
-    const waitingForEnd = phase === 'ending' || (phase === 'failed' && state.ended === null);
+    const waitingForEnd = phase === 'ending';
     const waitingForSummary = phase === 'ended' && (summaryStatus === 'pending' || summaryStatus === 'not_started');
     if (!waitingForEnd && !waitingForSummary) return;
 
@@ -266,7 +266,7 @@ export function useMeeting(services: MeetingServices): Meeting {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [services, sessionId, connection, phase, summaryStatus, state.ended]);
+  }, [services, sessionId, connection, phase, summaryStatus]);
 
   return {
     state,
