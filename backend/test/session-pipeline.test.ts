@@ -100,10 +100,10 @@ describe('partials and finals', () => {
     expect(h.session.partial).toBeNull();
   });
 
-  it('keeps going while no client is attached', async () => {
+  it('processes a trailing final while no client is attached', async () => {
     const h = await openHarness();
+    h.stt.current.onEndEmit = () => h.stt.current.final('Offline.', 'tr');
     h.session.detach();
-    h.stt.current.final('Offline.', 'tr');
     expect(h.session.segments).toHaveLength(1);
     expect(h.sink.messages).toEqual([]);
   });

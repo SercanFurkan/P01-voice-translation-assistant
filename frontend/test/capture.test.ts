@@ -9,6 +9,7 @@ import {
   type MixerLike,
   type WorkletNodeLike,
 } from '../src/audio/mixer';
+import { deferred } from './fixtures';
 
 /* ---------- fakes ---------- */
 
@@ -306,6 +307,71 @@ describe('AudioCapture.start', () => {
     expect(s.micStream.tracks[0]?.stopped).toBe(true);
     expect(s.mixer.disposed).toBe(true);
   });
+
+  it('releases a tab granted after Stop without opening the mic prompt', async () => {
+    const picker = deferred<FakeStream>();
+    s.md.getDisplayMedia.mockReturnValueOnce(picker.promise);
+    const result = expect(s.capture.start({ mic: true, tab: true })).rejects.toMatchObject({ name: 'AbortError' });
+
+    s.capture.stop();
+    picker.resolve(s.tabStream);
+    await result;
+
+    expect(s.md.getUserMedia).not.toHaveBeenCalled();
+    expect(s.tabStream.tracks.every((track) => track.stopped)).toBe(true);
+    expect(s.capture.active).toEqual({ mic: false, tab: false });
+    expect(s.ctx.closed).toBe(true);
+  });
+
+  it('releases a late mic grant without disturbing a newer capture', async () => {
+    const prompt = deferred<FakeStream>();
+    const lateMic = new FakeStream([new FakeTrack('audio')]);
+    s.md.getUserMedia.mockReturnValueOnce(prompt.promise);
+    const first = expect(s.capture.start({ mic: true, tab: false })).rejects.toMatchObject({ name: 'AbortError' });
+
+    s.capture.stop();
+    await s.capture.start({ mic: true, tab: false });
+    prompt.resolve(lateMic);
+    await first;
+
+    expect(lateMic.tracks.every((track) => track.stopped)).toBe(true);
+    expect(s.micStream.tracks.every((track) => track.stopped)).toBe(false);
+    expect(s.mixer.sources.get('mic')).toBe(s.micStream);
+    expect(s.capture.active).toEqual({ mic: true, tab: false });
+  });
+
+  it('skips mixer initialization when context resume finishes after Stop', async () => {
+    const resume = deferred<void>();
+    s.ctx.resume = () => resume.promise;
+    const result = expect(s.capture.start({ mic: true, tab: false })).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(s.capture.active.mic).toBe(true));
+
+    s.capture.stop();
+    resume.resolve();
+    await result;
+
+    expect(s.micStream.tracks.every((track) => track.stopped)).toBe(true);
+    expect(s.ctx.closed).toBe(true);
+    expect(s.mixer.initUrl).toBeNull();
+  });
+
+  it('cleans up a mixer that finishes initialization after Stop', async () => {
+    const loaded = deferred<void>();
+    const init = vi.spyOn(s.mixer, 'init').mockReturnValueOnce(loaded.promise);
+    const result = expect(s.capture.start({ mic: true, tab: true })).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.waitFor(() => expect(init).toHaveBeenCalled());
+
+    s.capture.stop();
+    s.mixer.emit?.(new ArrayBuffer(3200));
+    loaded.resolve();
+    await result;
+
+    expect(s.ctx.closed).toBe(true);
+    expect(s.mixer.disposed).toBe(true);
+    expect(s.mixer.sources.size).toBe(0);
+    expect(s.frames).toHaveLength(0);
+    expect([...s.tabStream.tracks, ...s.micStream.tracks].every((track) => track.stopped)).toBe(true);
+  });
 });
 
 describe('AudioCapture runtime', () => {
@@ -335,6 +401,25 @@ describe('AudioCapture runtime', () => {
     await s.capture.start({ mic: true, tab: false });
     s.md.getDisplayMedia.mockRejectedValueOnce(domError('NotAllowedError'));
     expect((await s.capture.reshareTab())?.code).toBe('TAB_AUDIO_NOT_SHARED');
+  });
+
+  it('shares one picker for concurrent re-share requests and releases its late grant after Stop', async () => {
+    const s = setup();
+    await s.capture.start({ mic: true, tab: false });
+    const picker = deferred<FakeStream>();
+    s.md.getDisplayMedia.mockReturnValueOnce(picker.promise);
+
+    const first = s.capture.reshareTab();
+    const second = s.capture.reshareTab();
+    expect(s.md.getDisplayMedia).toHaveBeenCalledTimes(1);
+    s.capture.stop();
+    picker.resolve(s.tabStream);
+    expect(await Promise.all([first, second])).toMatchObject([{ code: 'INVALID_STATE' }, { code: 'INVALID_STATE' }]);
+
+    expect(s.tabStream.tracks.every((track) => track.stopped)).toBe(true);
+    expect(s.tabStream.getAudioTracks()[0]?.listenerCount).toBe(0);
+    expect(s.mixer.sources.has('tab')).toBe(false);
+    expect(s.capture.active.tab).toBe(false);
   });
 
   it('mic toggle sets the mixer gain, frames keep flowing', async () => {
@@ -410,5 +495,21 @@ describe('AudioMixer graph', () => {
       throw new Error('unused');
     });
     expect(() => mixer.addSource('mic', {} as MediaStream)).toThrow();
+  });
+
+  it('skips building the worklet graph if stopped while loading the module', async () => {
+    const ctx = fakeContext();
+    const loaded = deferred<void>();
+    ctx.audioWorklet.addModule = () => loaded.promise;
+    const createNode = vi.fn(() => ({ ...fakeNode(), port: { onmessage: null } }));
+    const mixer = new AudioMixer(ctx, () => undefined, createNode);
+    const controller = new AbortController();
+    const result = expect(mixer.init('/w.js', controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+
+    controller.abort();
+    loaded.resolve();
+    await result;
+
+    expect(createNode).not.toHaveBeenCalled();
   });
 });

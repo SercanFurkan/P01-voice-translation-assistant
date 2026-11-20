@@ -69,6 +69,7 @@ export function sampleView(over: Partial<SessionView> = {}): SessionView {
     config: SAMPLE_CONFIG,
     startedAt: '2026-11-20T14:03:00.000Z',
     endedAt: '2026-11-20T14:45:10.000Z',
+    endReason: null,
     durationMs: 2_530_000,
     segments: structuredClone(SAMPLE_SEGMENTS),
     summaryStatus: 'not_started',

@@ -29,6 +29,23 @@ const hdr = (h: Record<string, string>) => new Headers(h);
 const apiErr = <T extends new (...a: never[]) => Error>(Cls: T, status: number, headers: Record<string, string> = {}) =>
   new (Cls as unknown as new (s: number, e: object, m: string, h: Headers) => Error)(status, { type: 'error' }, `boom ${status}`, hdr(headers));
 
+it('keeps the translation SDK silent when ANTHROPIC_LOG is debug', async () => {
+  vi.stubEnv('ANTHROPIC_LOG', 'debug');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('example provider error body', { status: 400 })));
+  const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+  try {
+    await expect(ClaudeTranslator.fromApiKey('test-key').translate(REQ)).rejects.toMatchObject({
+      code: 'TRANSLATION_FAILED',
+      message: expect.stringContaining('HTTP 400'),
+    });
+    expect(debug.mock.calls.length).toBe(0);
+  } finally {
+    debug.mockRestore();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
+
 describe('request parameters', () => {
   it('uses the configured model, thinking disabled, streaming, no assistant prefill, small max_tokens', async () => {
     const { translator, calls } = make([{ deltas: ['I will send the report by Friday.'] }], { model: 'claude-haiku-5-5' });

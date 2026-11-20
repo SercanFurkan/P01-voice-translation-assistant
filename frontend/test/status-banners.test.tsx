@@ -5,53 +5,53 @@ import { ERROR_CODES } from '@p01/shared';
 import { Banners } from '../src/ui/Banners';
 import { describeError, describeSummaryError, describeTranslationFailure } from '../src/ui/messages';
 import { FontSizeControl } from '../src/ui/FontSizeControl';
-import { StatusBar, mockServiceNames } from '../src/ui/StatusBar';
+import { ServiceModeBadge, StatusBar, mockServiceNames } from '../src/ui/StatusBar';
 import { mockServices, services } from './fixtures';
 
 const info = (code: ErrorCode, retryable = true): ErrorInfo => ({ code, message: `server says ${code}`, retryable });
 
 describe('StatusBar', () => {
   it('renders the three pills with readable text', () => {
-    render(<StatusBar connection="connected" stt="connected" translation="ok" services={services} />);
-    const text = screen.getByLabelText('Status').textContent ?? '';
-    expect(text).toContain('Connection: Connected');
-    expect(text).toContain('Speech: Listening');
-    expect(text).toContain('Translation: OK');
-    expect(screen.queryByText('MOCK')).toBeNull();
+    render(<StatusBar connection="connected" stt="connected" translation="ok" />);
+    const text = screen.getByLabelText('Oturum durumu').textContent ?? '';
+    expect(text).toContain('Bağlantı: Bağlı');
+    expect(text).toContain('Konuşma tanıma: Dinliyor');
+    expect(text).toContain('Çeviri: Hazır');
+
   });
 
   it('shows reconnecting / degraded states', () => {
-    render(<StatusBar connection="reconnecting" stt="reconnecting" translation="degraded" services={services} />);
-    const text = screen.getByLabelText('Status').textContent ?? '';
-    expect(text).toContain('Reconnecting…');
-    expect(text).toContain('Translation: Slow');
+    render(<StatusBar connection="reconnecting" stt="reconnecting" translation="degraded" />);
+    const text = screen.getByLabelText('Oturum durumu').textContent ?? '';
+    expect(text).toContain('Yeniden bağlanıyor…');
+    expect(text).toContain('Çeviri: Yavaş');
     expect(document.querySelectorAll('.pill--warn')).toHaveLength(3);
   });
 
   it('shows red pills for down services', () => {
-    render(<StatusBar connection="closed" stt="down" translation="down" services={services} />);
+    render(<StatusBar connection="closed" stt="down" translation="down" />);
     expect(document.querySelectorAll('.pill--bad')).toHaveLength(3);
   });
 
   it('shows the MOCK badge and says what is simulated', () => {
-    render(<StatusBar connection="connected" stt="connected" translation="ok" services={mockServices} />);
-    const badge = screen.getByText('MOCK');
-    expect(badge.getAttribute('title')).toMatch(/speech recognition, translation, summary/);
+    render(<ServiceModeBadge services={mockServices} />);
+    const badge = screen.getByText('Deneme modu');
+    expect(badge.getAttribute('title')).toMatch(/Konuşma tanıma, Çeviri, Toplantı özeti/);
   });
 
   it('mockServiceNames lists only mock services', () => {
-    expect(mockServiceNames({ ...services, translator: { model: 'mock', mode: 'mock' } })).toEqual(['translation']);
+    expect(mockServiceNames({ ...services, translator: { model: 'mock', mode: 'mock' } })).toEqual(['Çeviri']);
     expect(mockServiceNames(null)).toEqual([]);
   });
 
   it('puts the last pipeline latency in a tooltip', () => {
-    render(<StatusBar connection="connected" stt="connected" translation="ok" services={services} pipelineMs={1800} />);
-    expect(document.querySelector('[title*="1.8 s"]')).not.toBeNull();
+    render(<StatusBar connection="connected" stt="connected" translation="ok" pipelineMs={1800} />);
+    expect(document.querySelector('[title*="1,8 sn"]')).not.toBeNull();
   });
 
   it('shows placeholders before the first status message', () => {
-    render(<StatusBar connection="connecting" stt={null} translation={null} services={null} />);
-    expect(screen.getByLabelText('Status').textContent).toContain('Speech: —');
+    render(<StatusBar connection="connecting" stt={null} translation={null} />);
+    expect(screen.getByLabelText('Oturum durumu').textContent).toContain('Konuşma tanıma: Bekleniyor');
   });
 });
 
@@ -67,12 +67,12 @@ describe('describeError', () => {
   });
 
   it('uses the §8 wording for the key cases', () => {
-    expect(describeError(info('AUDIO_PERMISSION_DENIED')).body).toMatch(/Site settings/);
-    expect(describeError(info('TAB_AUDIO_NOT_SHARED')).body).toMatch(/Also share tab audio/);
-    expect(describeError(info('STT_AUTH_FAILED')).body).toMatch(/SONIOX_API_KEY/);
-    expect(describeError(info('LLM_AUTH_FAILED')).body).toMatch(/ANTHROPIC_API_KEY/);
-    expect(describeError(info('STORAGE_FAILED')).body).toMatch(/Download the transcript/);
-    expect(describeError(info('AUDIO_BUFFER_OVERFLOW')).title).toBe('Some audio was skipped');
+    expect(describeError(info('AUDIO_PERMISSION_DENIED')).body).toMatch(/site ayarlarından/);
+    expect(describeError(info('TAB_AUDIO_NOT_SHARED')).body).toMatch(/sekme sesini paylaşma/);
+    expect(describeError(info('STT_AUTH_FAILED')).body).toMatch(/hizmetinin erişim/);
+    expect(describeError(info('LLM_AUTH_FAILED')).body).toMatch(/hizmetinin erişim/);
+    expect(describeError(info('STORAGE_FAILED')).body).toMatch(/dökümü indirin/);
+    expect(describeError(info('AUDIO_BUFFER_OVERFLOW')).title).toBe('Sesin bir kısmı atlandı');
     expect(describeError(info('BROWSER_UNSUPPORTED')).severity).toBe('info');
     expect(describeError(info('SESSION_NOT_FOUND')).actions).toContain('new-session');
   });
@@ -84,18 +84,18 @@ describe('describeError', () => {
 
   it('inline translation failures', () => {
     expect(describeTranslationFailure(info('TRANSLATION_TIMEOUT'))).toEqual({
-      text: 'translation unavailable',
+      text: 'Çeviri kullanılamıyor',
       retryable: true,
     });
     expect(describeTranslationFailure(info('TRANSLATION_REFUSED', false))).toEqual({
-      text: '[translation not available for this segment]',
+      text: 'Bu bölüm için çeviri oluşturulamadı',
       retryable: false,
     });
   });
 
   it('summary errors', () => {
     expect(describeSummaryError(info('TRANSCRIPT_EMPTY', false))).toMatchObject({
-      title: 'Nothing was transcribed',
+      title: 'Özetlenecek konuşma yok',
       retryable: false,
     });
     expect(describeSummaryError(info('SUMMARY_TIMEOUT')).retryable).toBe(true);
@@ -120,27 +120,27 @@ describe('Banners', () => {
   it('shows action buttons only when a handler exists and calls it', () => {
     const reshare = vi.fn();
     render(<Banners notices={[notice('TAB_AUDIO_NOT_SHARED')]} onAction={{ reshare }} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Share tab audio' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Sekme sesini paylaş' }));
     expect(reshare).toHaveBeenCalled();
   });
 
   it('hides actions without handlers', () => {
     render(<Banners notices={[notice('AUDIO_PERMISSION_DENIED')]} />);
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Tekrar dene' })).toBeNull();
   });
 
   it('dismisses non-fatal notices; fatal ones cannot be dismissed', () => {
     const onDismiss = vi.fn();
     render(<Banners notices={[notice('STORAGE_FAILED'), notice('SESSION_NOT_FOUND', true)]} onDismiss={onDismiss} />);
-    expect(screen.getAllByRole('button', { name: /Dismiss/ })).toHaveLength(1);
-    fireEvent.click(screen.getByRole('button', { name: /Dismiss: Saving to disk failed/ }));
+    expect(screen.getAllByRole('button', { name: /bildirimini kapat/ })).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: /Döküm diske kaydedilemedi bildirimini kapat/ }));
     expect(onDismiss).toHaveBeenCalledWith('STORAGE_FAILED');
   });
 
   it('offers tab-only mode when no microphone exists', () => {
     const tabOnly = vi.fn();
     render(<Banners notices={[notice('AUDIO_DEVICE_NOT_FOUND')]} onAction={{ 'tab-only': tabOnly, retry: vi.fn() }} />);
-    fireEvent.click(screen.getByRole('button', { name: 'Use tab audio only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yalnızca sekme sesini kullan' }));
     expect(tabOnly).toHaveBeenCalled();
   });
 });
@@ -149,9 +149,9 @@ describe('FontSizeControl', () => {
   it('marks the active size and reports changes', () => {
     const onChange = vi.fn();
     render(<FontSizeControl value="large" onChange={onChange} />);
-    expect(screen.getByRole('button', { name: 'Text size A+' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Text size A' }).getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(screen.getByRole('button', { name: 'Text size A+++' }));
+    expect(screen.getByRole('button', { name: 'Yazı boyutu A+' }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: 'Yazı boyutu A' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Yazı boyutu A+++' }));
     expect(onChange).toHaveBeenCalledWith('xxlarge');
   });
 });

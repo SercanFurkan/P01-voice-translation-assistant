@@ -83,13 +83,16 @@ export function useMeeting(services: MeetingServices): Meeting {
   /* ---------------- teardown ---------------- */
 
   const teardown = useCallback(() => {
-    captureRef.current?.stop();
+    const capture = captureRef.current;
+    const client = clientRef.current;
     captureRef.current = null;
-    clientRef.current?.close();
     clientRef.current = null;
+    capture?.stop();
+    client?.close();
     setSources({ mic: false, tab: false, tabRequested: false });
     setMicMuted(false);
     setAudioLevel(0);
+    setStarting(false);
   }, []);
 
   useEffect(() => teardown, [teardown]);
@@ -97,8 +100,9 @@ export function useMeeting(services: MeetingServices): Meeting {
   // Capture is pointless once the session is over (user stop, server end, fatal error).
   useEffect(() => {
     if (state.phase === 'ended' || state.phase === 'failed') {
-      captureRef.current?.stop();
+      const capture = captureRef.current;
       captureRef.current = null;
+      capture?.stop();
       setAudioLevel(0);
     }
   }, [state.phase]);
@@ -118,17 +122,26 @@ export function useMeeting(services: MeetingServices): Meeting {
       const client = services.createClient({ resumeGraceMs: configRef.current?.limits.resumeGraceMs });
       clientRef.current = client;
       client.onMessage((message: ServerMessage) => {
+        if (clientRef.current !== client) return;
         if (message.type === 'error' && message.error.code === 'INVALID_MESSAGE') {
           console.error('[server] invalid message:', message.error.message);
         }
         dispatch(message);
       });
-      client.onConnection((event) => dispatch({ type: 'local/connection', event }));
-      client.onAudioGap((gap) => dispatch({ type: 'local/audio-gap', durationMs: gap.durationMs }));
-      client.onClientError(({ error, fatal }) => dispatch({ type: 'local/notice', error, fatal }));
+      client.onConnection((event) => {
+        if (clientRef.current === client) dispatch({ type: 'local/connection', event });
+      });
+      client.onAudioGap((gap) => {
+        if (clientRef.current === client) dispatch({ type: 'local/audio-gap', durationMs: gap.durationMs });
+      });
+      client.onClientError(({ error, fatal }) => {
+        if (clientRef.current === client) dispatch({ type: 'local/notice', error, fatal });
+      });
 
+      const isCurrentCapture = () => clientRef.current === client && captureRef.current === capture;
       const capture = services.createCapture({
         onFrame: (frame) => {
+          if (!isCurrentCapture()) return;
           client.sendAudio(frame);
           const now = Date.now();
           const level = peakLevel(new Int16Array(frame));
@@ -141,6 +154,7 @@ export function useMeeting(services: MeetingServices): Meeting {
           }
         },
         onIssue: (error) => {
+          if (!isCurrentCapture()) return;
           if (error.code === 'TAB_AUDIO_ENDED') setSources((s) => ({ ...s, tab: false }));
           dispatch({ type: 'local/notice', error, fatal: false });
         },
@@ -149,7 +163,7 @@ export function useMeeting(services: MeetingServices): Meeting {
 
       try {
         const result = await capture.start({ mic: wantMic, tab: wantTab });
-        if (captureRef.current !== capture) return; // superseded (user left meanwhile)
+        if (!isCurrentCapture()) return;
         setSources({ mic: result.active.mic, tab: result.active.tab, tabRequested: wantTab });
         for (const issue of result.issues) dispatch({ type: 'local/notice', error: issue, fatal: false });
         const audioSources: AudioSourceKind[] = [];
@@ -162,7 +176,7 @@ export function useMeeting(services: MeetingServices): Meeting {
           audioSources,
         });
       } catch (e) {
-        if (captureRef.current !== capture) return;
+        if (!isCurrentCapture()) return;
         teardown();
         dispatch({ type: 'local/reset' });
         dispatch({
@@ -174,19 +188,27 @@ export function useMeeting(services: MeetingServices): Meeting {
           fatal: false,
         });
       } finally {
-        setStarting(false);
+        if (clientRef.current === client) setStarting(false);
       }
     },
     [services, teardown],
   );
 
   const stop = useCallback(() => {
+    const client = clientRef.current;
+    if (!client || client.connectionState === 'idle') {
+      teardown();
+      dispatch({ type: 'local/reset' });
+      return;
+    }
+
     dispatch({ type: 'local/ending' });
-    clientRef.current?.end();
-    captureRef.current?.stop();
+    client.end();
+    const capture = captureRef.current;
     captureRef.current = null;
+    capture?.stop();
     setAudioLevel(0);
-  }, []);
+  }, [teardown]);
 
   const newSession = useCallback(() => {
     teardown();
@@ -204,8 +226,10 @@ export function useMeeting(services: MeetingServices): Meeting {
 
   const reshareTab = useCallback(async () => {
     const capture = captureRef.current;
+    const client = clientRef.current;
     if (!capture) return;
     const error = await capture.reshareTab();
+    if (captureRef.current !== capture || clientRef.current !== client) return;
     if (error) {
       dispatch({ type: 'local/notice', error, fatal: false });
     } else {
@@ -239,34 +263,49 @@ export function useMeeting(services: MeetingServices): Meeting {
 
   /* ---------------- REST fallback while the WebSocket is gone ---------------- */
 
-  const { phase, sessionId, connection, summaryStatus } = state;
+  const { phase, sessionId, connection, summary, summaryError } = state;
   useEffect(() => {
     if (!sessionId || connection !== 'closed') return;
     const waitingForEnd = phase === 'ending';
-    const waitingForSummary = phase === 'ended' && (summaryStatus === 'pending' || summaryStatus === 'not_started');
+    const waitingForSummary = phase === 'ended' && !summary && !summaryError;
     if (!waitingForEnd && !waitingForSummary) return;
 
-    let cancelled = false;
-    const tick = () => {
-      if (waitingForEnd) {
-        services.api
-          .getSession(sessionId)
-          .then((info) => !cancelled && dispatch({ type: 'local/session-info', info }))
-          .catch(() => undefined);
-      } else {
-        services.api
-          .getSummary(sessionId)
-          .then((response) => !cancelled && dispatch({ type: 'local/summary-polled', response }))
-          .catch(() => undefined);
+    let done = false;
+    let pending = false;
+    const tick = async () => {
+      if (done || pending) return;
+      pending = true;
+      try {
+        if (waitingForEnd) {
+          const info = await services.api.getSession(sessionId);
+          if (done) return;
+          done = info.state === 'ended' || info.state === 'failed';
+          dispatch({ type: 'local/session-info', info });
+        } else {
+          const response = await services.api.getSummary(sessionId);
+          if (done) return;
+          done = response.status === 'ready' || response.status === 'failed';
+          dispatch({ type: 'local/summary-polled', response });
+        }
+      } catch (e) {
+        if (done || !waitingForEnd || !(e instanceof ApiError) || e.status !== 404) return;
+        done = true;
+        dispatch({
+          type: 'local/notice',
+          error: { ...e.info, code: 'SESSION_NOT_FOUND' },
+          fatal: true,
+        });
+      } finally {
+        pending = false;
       }
     };
-    tick();
-    const timer = setInterval(tick, SUMMARY_POLL_INTERVAL_MS);
+    void tick();
+    const timer = setInterval(() => void tick(), SUMMARY_POLL_INTERVAL_MS);
     return () => {
-      cancelled = true;
+      done = true;
       clearInterval(timer);
     };
-  }, [services, sessionId, connection, phase, summaryStatus]);
+  }, [services, sessionId, connection, phase, summary, summaryError]);
 
   return {
     state,

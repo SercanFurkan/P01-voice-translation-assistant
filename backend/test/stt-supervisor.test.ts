@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ErrorInfo, SttFinalEvent, SttPartialEvent } from '@p01/shared';
 import { silentLogger } from '../src/log';
-import { SttSupervisor, type SupervisorOptions } from '../src/session/stt-supervisor';
-import { FakeStt, err } from './helpers/fakes';
+import { STT_OPEN_SHUTDOWN_WAIT_MS, SttSupervisor, type SupervisorOptions } from '../src/session/stt-supervisor';
+import { FakeStt, deferred, err } from './helpers/fakes';
 
 const pcm = (ms: number, fill = 1) => new Uint8Array(ms * 32).fill(fill);
 
@@ -258,6 +258,42 @@ describe('pause / resume (detached client)', () => {
     expect(t.finals.at(-1)).toMatchObject({ startMs: 1000, endMs: 1150 });
   });
 
+  it('immediate resume waits for the prior stream to flush before replaying new audio', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(1000, 1));
+    const prior = t.stt.current;
+    const finish = deferred<void>();
+    const end = prior.end.bind(prior);
+    prior.onEndEmit = () => prior.final('Tail.', 'tr', 0, 900);
+    vi.spyOn(prior, 'end').mockImplementation(async () => {
+      await finish.promise;
+      await end();
+    });
+
+    const pausing = t.sup.pause();
+    t.sup.resume();
+    t.sup.write(pcm(200, 2));
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.stt.streams).toHaveLength(1);
+    expect(prior.written.map((chunk) => chunk[0])).toEqual([1]);
+
+    finish.resolve();
+    await pausing;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.stt.streams).toHaveLength(2);
+    expect(total(t.stt.current.written)).toBe(200 * 32);
+    expect(t.stt.current.written.map((chunk) => chunk[0])).toEqual([2]);
+    prior.partial('Stale partial.');
+    prior.final('Stale final.');
+    t.stt.current.final('After.', 'en', 0, 150);
+    expect(t.partials).toEqual([]);
+    expect(t.finals.map(({ text, startMs, endMs }) => [text, startMs, endMs])).toEqual([
+      ['Tail.', 0, 900],
+      ['After.', 1000, 1150],
+    ]);
+  });
+
   it('pause with a hanging stream aborts it and replays from the last final on resume', async () => {
     const t = setup();
     await t.started();
@@ -309,14 +345,32 @@ describe('end / abort / rotation', () => {
     expect(t.stt.current.aborted).toBe(true);
   });
 
-  it('a stream opened while the session is ending is aborted', async () => {
+  it('ends without waiting for a pending reconnect and bounds the wait for its shutdown cleanup', async () => {
     const t = setup();
     await t.started();
-    t.stt.openError = null;
+    const finish = deferred<void>();
+    const open = t.stt.openStream.bind(t.stt);
+    vi.spyOn(t.stt, 'openStream').mockImplementationOnce(async (options, handlers) => {
+      const stream = await open(options, handlers);
+      await finish.promise;
+      return stream;
+    });
     t.stt.current.drop(true);
-    const pending = vi.advanceTimersByTimeAsync(100); // reconnect attempt starts
-    t.sup.abort();
-    await pending;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.stt.streams).toHaveLength(2);
+    await t.sup.end(1000);
+
+    const completed = vi.fn();
+    const cleanup = t.sup.abort();
+    void cleanup?.then(completed);
+    await vi.advanceTimersByTimeAsync(STT_OPEN_SHUTDOWN_WAIT_MS - 1);
+    expect(completed).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await cleanup;
+    expect(completed).toHaveBeenCalledOnce();
+
+    finish.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     expect(t.stt.streams.every((s) => s.aborted || s.closed)).toBe(true);
     expect(t.sup.status).toBe('reconnecting');
   });

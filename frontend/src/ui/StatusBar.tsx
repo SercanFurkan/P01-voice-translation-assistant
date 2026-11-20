@@ -1,74 +1,90 @@
 import type { ServiceHealth, ServiceModes, SttConnectionStatus } from '@p01/shared';
 import type { ConnectionState } from '../net/ws-client';
+import { copy } from './copy';
 
-export type Level = 'ok' | 'warn' | 'bad' | 'idle';
+type Level = 'ok' | 'warn' | 'bad' | 'idle';
+type Status = [Level, string];
 
 export interface StatusBarProps {
   connection: ConnectionState;
   stt: SttConnectionStatus | null;
   translation: ServiceHealth | null;
-  services: ServiceModes | null;
-  /** Last measured end-of-speech → translation time, shown as a tooltip. */
   pipelineMs?: number | null;
 }
 
-const CONNECTION: Record<ConnectionState, [Level, string]> = {
-  idle: ['idle', 'Not connected'],
-  connecting: ['warn', 'Connecting…'],
-  connected: ['ok', 'Connected'],
-  reconnecting: ['warn', 'Reconnecting…'],
-  closed: ['bad', 'Disconnected'],
+const CONNECTION: Record<ConnectionState, Status> = {
+  idle: ['idle', copy.status.connectionIdle],
+  connecting: ['warn', copy.status.connecting],
+  connected: ['ok', copy.status.connected],
+  reconnecting: ['warn', copy.status.reconnecting],
+  closed: ['bad', copy.status.disconnected],
 };
-const STT: Record<SttConnectionStatus, [Level, string]> = {
-  connecting: ['warn', 'Starting…'],
-  connected: ['ok', 'Listening'],
-  reconnecting: ['warn', 'Reconnecting…'],
-  down: ['bad', 'Down'],
+const STT: Record<SttConnectionStatus, Status> = {
+  connecting: ['warn', copy.status.speechStarting],
+  connected: ['ok', copy.status.listening],
+  reconnecting: ['warn', copy.status.reconnecting],
+  down: ['bad', copy.status.unavailable],
 };
-const TRANSLATION: Record<ServiceHealth, [Level, string]> = {
-  ok: ['ok', 'OK'],
-  degraded: ['warn', 'Slow'],
-  down: ['bad', 'Down'],
+const TRANSLATION: Record<ServiceHealth, Status> = {
+  ok: ['ok', copy.status.available],
+  degraded: ['warn', copy.status.slow],
+  down: ['bad', copy.status.unavailable],
 };
+
+const WAITING: Status = ['idle', copy.status.waiting];
 
 export function mockServiceNames(services: ServiceModes | null): string[] {
   if (!services) return [];
   const names: string[] = [];
-  if (services.stt.mode === 'mock') names.push('speech recognition');
-  if (services.translator.mode === 'mock') names.push('translation');
-  if (services.summarizer.mode === 'mock') names.push('summary');
+  if (services.stt.mode === 'mock') names.push(copy.status.speech);
+  if (services.translator.mode === 'mock') names.push(copy.status.translation);
+  if (services.summarizer.mode === 'mock') names.push(copy.summary.title);
   return names;
 }
 
-function Pill({ label, level, text, title }: { label: string; level: Level; text: string; title?: string }) {
+export function ServiceModeBadge({ services }: { services: ServiceModes | null }) {
+  const mocks = mockServiceNames(services);
+  if (mocks.length === 0) return null;
+  const allMocks = mocks.length === 3;
+  const explanation = allMocks ? copy.status.mockExplanation : copy.status.mixedExplanation;
+  const label = allMocks ? copy.status.mock : copy.status.mixed;
+  const description = explanation(mocks.join(', '));
+  return (
+    <span className="badge badge--mock" title={description}>
+      <span className="pill__dot" aria-hidden="true" />
+      {label}<span className="visually-hidden">. {description}</span>
+    </span>
+  );
+}
+
+function Pill({ label, status, title }: { label: string; status: Status; title?: string }) {
+  const [level, text] = status;
   return (
     <li className={`pill pill--${level}`} title={title}>
       <span className="pill__dot" aria-hidden="true" />
-      <span className="pill__label">{label}:</span> <span className="pill__text">{text}</span>
+      <span className="pill__label">{label}</span>
+      <span className="visually-hidden">: </span>
+      <span className="pill__text">{text}</span>
     </li>
   );
 }
 
-export function StatusBar({ connection, stt, translation, services, pipelineMs }: StatusBarProps) {
-  const [cLevel, cText] = CONNECTION[connection];
-  const [sLevel, sText] = stt ? STT[stt] : (['idle', '—'] as [Level, string]);
-  const [tLevel, tText] = translation ? TRANSLATION[translation] : (['idle', '—'] as [Level, string]);
-  const mocks = mockServiceNames(services);
+const secondsFormatter = new Intl.NumberFormat('tr', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
+export function StatusBar({ connection, stt, translation, pipelineMs }: StatusBarProps) {
+  const connectionStatus = CONNECTION[connection];
   return (
-    <ul className="status-bar" aria-label="Status">
-      <Pill label="Connection" level={cLevel} text={cText} />
-      <Pill label="Speech" level={sLevel} text={sText} />
-      <Pill
-        label="Translation"
-        level={tLevel}
-        text={tText}
-        title={pipelineMs != null ? `Last line: ${(pipelineMs / 1000).toFixed(1)} s from speech to translation` : undefined}
-      />
-      {mocks.length > 0 && (
-        <li className="badge badge--mock" title={`Simulated: ${mocks.join(', ')}. No real API is used.`}>
-          MOCK
-        </li>
-      )}
-    </ul>
+    <div className="session-status">
+      <p className="visually-hidden" role="status">{copy.status.connection} {connectionStatus[1]}</p>
+      <ul className="status-bar" aria-label={copy.status.label}>
+        <Pill label={copy.status.connection} status={connectionStatus} />
+        <Pill label={copy.status.speech} status={stt ? STT[stt] : WAITING} />
+        <Pill
+          label={copy.status.translation}
+          status={translation ? TRANSLATION[translation] : WAITING}
+          title={pipelineMs != null ? copy.status.latency(secondsFormatter.format(pipelineMs / 1000)) : undefined}
+        />
+      </ul>
+    </div>
   );
 }

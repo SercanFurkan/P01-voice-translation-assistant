@@ -12,10 +12,10 @@ const done = (text: string) => ({ status: 'done' as const, language: 'en' as con
 describe('TranscriptView', () => {
   it('shows a hint while empty', () => {
     render(<TranscriptView {...base} />);
-    expect(screen.getByText(/the first sentences will appear/)).toBeTruthy();
+    expect(screen.getByText(/İlk cümle yazıya döküldüğünde/)).toBeTruthy();
   });
 
-  it('renders original, then translation under it, with language tag and timestamp', () => {
+  it('pairs original and translation in one segment, with language tags and timestamp', () => {
     render(
       <TranscriptView
         {...base}
@@ -36,7 +36,7 @@ describe('TranscriptView', () => {
     expect(within(item).getAllByText('EN').length).toBeGreaterThan(0);
   });
 
-  it('partial text is visually distinct (faded italic class) and finals are not', () => {
+  it('partial text has a draft label and finals do not', () => {
     const partial: TranscriptPartial = { segmentId: 'seg-000009', revision: 1, text: 'yarım cümle', language: 'tr', startMs: 0 };
     render(<TranscriptView {...base} segments={[segment(0)]} partial={partial} />);
     const items = document.querySelectorAll('.segment');
@@ -56,13 +56,14 @@ describe('TranscriptView', () => {
         ]}
       />,
     );
-    expect(screen.getByLabelText('Translating')).toBeTruthy();
-    expect(document.querySelector('.translation--streaming')?.textContent).toContain('Hel');
+    expect(screen.getByText('Çevriliyor…')).toBeTruthy();
+    const streaming = screen.getByText('Hel').closest('.segment__cell');
+    expect(streaming?.textContent).toContain('Taslak');
   });
 
-  it('skipped translations show only the original', () => {
+  it('skipped translations explain why the original is shown without a translation', () => {
     render(<TranscriptView {...base} segments={[segment(0, { translation: { status: 'skipped', language: 'en', text: null } })]} />);
-    expect(document.querySelector('.translation')).toBeNull();
+    expect(screen.getByText('Zaten hedef dilde')).toBeTruthy();
   });
 
   it('failed translation: original stays, muted text, retry link calls back', () => {
@@ -85,8 +86,8 @@ describe('TranscriptView', () => {
       />,
     );
     expect(screen.getByText('Orijinal metin')).toBeTruthy();
-    expect(screen.getByText('translation unavailable')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(screen.getByText('Çeviri kullanılamıyor')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
     expect(onRetry).toHaveBeenCalledWith('seg-000001');
   });
 
@@ -107,11 +108,11 @@ describe('TranscriptView', () => {
         ]}
       />,
     );
-    expect(screen.getByText('[translation not available for this segment]')).toBeTruthy();
-    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(screen.getByText('Bu bölüm için çeviri oluşturulamadı')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Tekrar dene' })).toBeNull();
   });
 
-  it('shows a greyed draft translation under the open partial', () => {
+  it('shows the draft translation beside the open partial', () => {
     const partial: TranscriptPartial = { segmentId: 'seg-000001', revision: 2, text: 'Merhaba', language: 'tr', startMs: 0 };
     render(
       <TranscriptView
@@ -131,16 +132,17 @@ describe('TranscriptView', () => {
         gaps={[{ id: 'gap-1', afterSegmentId: 'seg-000001', durationMs: 12_000 }]}
       />,
     );
-    const gap = screen.getByRole('separator', { name: 'Audio gap' });
-    expect(gap.textContent).toContain('about 12 s');
+    const gap = screen.getByRole('separator', { name: /Ses kesintisi/ });
+    expect(gap.textContent).toContain('Yaklaşık 12 sn');
     const first = document.querySelector('[data-segment-id="seg-000001"]') as HTMLElement;
-    expect(first.contains(gap)).toBe(true);
+    expect(first.nextElementSibling).toBe(gap.closest('li'));
   });
 
   it('exposes a keyboard-focusable log region', () => {
     render(<TranscriptView {...base} />);
-    const log = screen.getByRole('log', { name: 'Live transcript' });
+    const log = screen.getByRole('log', { name: 'Canlı döküm' });
     expect(log.getAttribute('tabindex')).toBe('0');
+    expect(log.getAttribute('aria-live')).toBe('off');
   });
 });
 
@@ -165,7 +167,7 @@ describe('TranscriptView auto-scroll', () => {
     layout.scrollHeight = 1400;
     rerender(<TranscriptView {...base} segments={[segment(0), segment(1)]} />);
     expect(layout.scrollTop).toBe(1400);
-    expect(screen.queryByRole('button', { name: /Jump to live/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /En yeni satıra git/ })).toBeNull();
   });
 
   it('stops following when the reader scrolls up and offers "Jump to live"', () => {
@@ -175,15 +177,16 @@ describe('TranscriptView auto-scroll', () => {
 
     layout.scrollTop = 100; // reader scrolls up
     fireEvent.scroll(log);
-    const jump = screen.getByRole('button', { name: /Jump to live/ });
+    const jump = screen.getByRole('button', { name: /En yeni satıra git/ });
 
     layout.scrollHeight = 1400;
     rerender(<TranscriptView {...base} segments={[segment(0), segment(1)]} />);
     expect(layout.scrollTop).toBe(100); // not yanked away
 
     fireEvent.click(jump);
+    expect(document.activeElement).toBe(log);
     expect(layout.scrollTop).toBe(1400);
-    expect(screen.queryByRole('button', { name: /Jump to live/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /En yeni satıra git/ })).toBeNull();
 
     layout.scrollHeight = 1800; // following again
     rerender(<TranscriptView {...base} segments={[segment(0), segment(1), segment(2)]} />);
@@ -195,9 +198,9 @@ describe('TranscriptView auto-scroll', () => {
     const log = screen.getByRole('log');
     const layout = mockLayout(log, { scrollHeight: 1000, clientHeight: 300, scrollTop: 100 });
     fireEvent.scroll(log);
-    expect(screen.queryByRole('button', { name: /Jump to live/ })).not.toBeNull();
+    expect(screen.queryByRole('button', { name: /En yeni satıra git/ })).not.toBeNull();
     layout.scrollTop = 690; // within 48 px of the end
     fireEvent.scroll(log);
-    expect(screen.queryByRole('button', { name: /Jump to live/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /En yeni satıra git/ })).toBeNull();
   });
 });

@@ -78,7 +78,8 @@ export class ClaudeTranslator implements Translator {
 
   /** Build a translator on the real SDK client (no network until translate() is called). */
   static fromApiKey(apiKey: string, options: Omit<ClaudeTranslatorOptions, 'client' | 'secrets'> = {}): ClaudeTranslator {
-    const client = new Anthropic({ apiKey, maxRetries: 0 });
+    // The SDK's debug logs include request and error bodies.
+    const client = new Anthropic({ apiKey, maxRetries: 0, logLevel: 'off' });
     return new ClaudeTranslator({ ...options, client: client as unknown as TranslatorClient, secrets: [apiKey] });
   }
 

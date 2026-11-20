@@ -136,7 +136,7 @@ export class Session {
   private readonly pipelineSamples: number[] = [];
   private storageWarned = false;
   private restoredDurationMs: number | null = null;
-  private endReason: EndReason | null = null;
+  private endReason: string | null = null;
   private endPromise: Promise<void> | null = null;
   private summaryRun: Promise<void> | null = null;
   private readonly summaryAbort = new AbortController();
@@ -162,6 +162,7 @@ export class Session {
     if (restore) {
       this.state = restore.state;
       this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
+      this.endReason = restore.endReason;
       this.summaryStatus = restore.summaryStatus;
       this.summary = restore.summary;
       this.summaryError = restore.summaryError;
@@ -210,7 +211,6 @@ export class Session {
       ...this.deps.supervisor,
     });
     await this.supervisor.start();
-    this.sttStatus = 'connected';
     this.armMaxDuration();
     void this.deps.store.init(this.view());
     this.send({
@@ -294,15 +294,16 @@ export class Session {
     this.sendStatus();
   }
 
-  /** Release upstream resources and timers (failed start, shutdown, eviction). */
-  dispose(): void {
+  /** Release upstream resources and timers, and return any pending STT connection cleanup. */
+  dispose(): Promise<void> | undefined {
     clearTimeout(this.graceTimer);
     clearTimeout(this.maxDurationTimer);
     this.summaryAbort.abort();
     this.cancelDraft();
     this.queue.abortAll();
-    this.supervisor?.abort();
+    const closingStt = this.supervisor?.abort();
     this.supervisor = null;
+    return closingStt;
   }
 
   /* ------------------------------------------------------------------ */
@@ -581,6 +582,7 @@ export class Session {
       config: this.config,
       startedAt: this.startedAt.toISOString(),
       endedAt: this.endedAt ? this.endedAt.toISOString() : null,
+      endReason: this.endReason,
       durationMs,
       segments: structuredClone(this.segments),
       summaryStatus: this.summaryStatus,
@@ -650,7 +652,7 @@ export class Session {
     this.state = 'ended';
     const skipSummary = reason === 'server_shutdown';
     this.summaryStatus = skipSummary ? 'not_started' : 'pending';
-    await this.persistFinal(reason);
+    await this.persistFinal();
     this.logStats(reason);
     this.send({
       type: 'session.ended',
@@ -680,12 +682,13 @@ export class Session {
   }
 
   /** Write the segment log (if earlier writes failed), transcripts and session.json; waits for the disk. */
-  private async persistFinal(reason: EndReason | null): Promise<void> {
+  private async persistFinal(): Promise<void> {
     const store = this.deps.store;
     const view = this.view();
+    await store.flush(this.id);
     if (store.isDirty(this.id)) await store.rewriteSegments(this.id, view.segments);
     await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
-    await store.writeRecord(view, reason);
+    await store.writeRecord(view);
     await store.flush(this.id);
     if (store.isDirty(this.id)) this.notifyStorageFailure();
   }
@@ -742,12 +745,12 @@ export class Session {
       const store = this.deps.store;
       await store.writeSummary(this.id, outcome.summary, renderSummaryDocument(outcome.summary));
       await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
-      await store.writeRecord(view, this.endReason);
+      await store.writeRecord(view);
       this.send({ type: 'summary.ready', sessionId: this.id, summary: structuredClone(outcome.summary) });
     } else {
       this.summaryStatus = 'failed';
       this.summaryError = outcome.error;
-      await this.deps.store.writeRecord(this.view(), this.endReason);
+      await this.deps.store.writeRecord(this.view());
       this.log.warn('summary failed', { code: outcome.error.code });
       this.send({ type: 'summary.failed', sessionId: this.id, error: outcome.error });
     }

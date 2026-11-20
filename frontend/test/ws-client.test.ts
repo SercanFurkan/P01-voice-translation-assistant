@@ -211,10 +211,11 @@ describe('SessionClient: audio', () => {
   it('stops accepting audio after end()', () => {
     const { client } = startAndReady();
     client.end();
+    client.end();
     client.sendAudio(FRAME);
     const ws = FakeWebSocket.last;
     expect(ws.binarySent).toHaveLength(0);
-    expect(ws.jsonSent.at(-1)).toEqual({ type: 'session.end' });
+    expect(ws.jsonSent.map((m) => m.type)).toEqual(['session.start', 'session.end']);
   });
 });
 

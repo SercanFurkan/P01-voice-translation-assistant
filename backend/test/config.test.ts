@@ -28,6 +28,14 @@ describe('parseConfig', () => {
     expect(c.allowedOrigins.length).toBeGreaterThan(0);
   });
 
+  it('allows the served loopback origin for a configured port by default', () => {
+    expect(parseConfig({ PORT: '9173' }).allowedOrigins).toEqual(expect.arrayContaining([
+      'http://localhost:9173',
+      'http://127.0.0.1:9173',
+      'http://[::1]:9173',
+    ]));
+  });
+
   it('parses overrides, absolute DATA_DIR and origin lists', () => {
     const c = parseConfig({
       PORT: '0',

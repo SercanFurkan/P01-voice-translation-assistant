@@ -1,0 +1,16 @@
+{
+  "name": "@p01/tests",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@p01/backend": "*",
+    "@p01/shared": "*",
+    "@types/ws": "^8.18.2",
+    "ws": "^8.23.0"
+  }
+}

@@ -1,5 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SessionConfig, SummaryRequest, TranscriptSegment } from '@p01/shared';
 import { ClaudeSummarizer, FALLBACK_BETA, SUMMARY_MAX_TOKENS } from '../src/summary/claude-summarizer';
 import type { SummarizerClient, SummaryMessageLike, SummaryRequestBody } from '../src/summary/claude-summarizer';
@@ -104,6 +104,23 @@ function make(steps: Step[], opts: Partial<ConstructorParameters<typeof ClaudeSu
 
 const apiErr = (Cls: unknown, status: number, headers: Record<string, string> = {}) =>
   new (Cls as new (s: number, e: object, m: string, h: Headers) => Error)(status, {}, `boom ${status}`, new Headers(headers));
+
+it('keeps the summary SDK silent when ANTHROPIC_LOG is debug', async () => {
+  vi.stubEnv('ANTHROPIC_LOG', 'debug');
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('example provider error body', { status: 400 })));
+  const debug = vi.spyOn(console, 'debug').mockImplementation(() => undefined);
+  try {
+    await expect(ClaudeSummarizer.fromApiKey('test-key').summarize(REQUEST)).rejects.toMatchObject({
+      code: 'SUMMARY_FAILED',
+      message: expect.stringContaining('HTTP 400'),
+    });
+    expect(debug.mock.calls.length).toBe(0);
+  } finally {
+    debug.mockRestore();
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
+  }
+});
 
 describe('request parameters', () => {
   it('uses effort + JSON schema output, the fallback beta, no thinking/tool_choice/prefill, and streams', async () => {

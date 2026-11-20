@@ -1,10 +1,8 @@
-/**
- * User-facing texts per error code (docs/ARCHITECTURE.md §8). Keep wording calm and actionable.
- */
-import type { ErrorCode, ErrorInfo, LanguageCode, LanguageInfo } from '@p01/shared';
+import type { ErrorInfo, LanguageCode, LanguageInfo } from '@p01/shared';
+import { copy, languageNames } from './copy';
 
 export type Severity = 'info' | 'warning' | 'error';
-export type NoticeAction = 'retry' | 'reshare' | 'tab-only' | 'new-session';
+export type NoticeAction = Exclude<keyof typeof copy.actions, 'dismiss'>;
 
 export interface NoticeText {
   severity: Severity;
@@ -13,130 +11,71 @@ export interface NoticeText {
   actions: NoticeAction[];
 }
 
+function notice(severity: Severity, title: string, body: string, actions: NoticeAction[] = []): NoticeText {
+  return { severity, title, body, actions };
+}
+
 export function describeError(error: ErrorInfo, fatal = false): NoticeText {
-  const t = (severity: Severity, title: string, body: string, actions: NoticeAction[] = []): NoticeText => ({
-    severity,
-    title,
-    body,
-    actions,
-  });
   switch (error.code) {
     case 'AUDIO_PERMISSION_DENIED':
-      return t(
-        'error',
-        'Microphone access is blocked',
-        'Allow the microphone for this site: click the lock icon next to the address, open Site settings, set Microphone to Allow, then try again.',
-        ['retry'],
-      );
+      return notice('error', 'Mikrofon izni engellendi', 'Adres çubuğundaki site ayarlarından mikrofona izin verip tekrar deneyin. macOS kullanıyorsanız Sistem Ayarları › Gizlilik ve Güvenlik › Mikrofon bölümündeki izni de kontrol edin.', ['retry', 'tab-only']);
     case 'AUDIO_DEVICE_NOT_FOUND':
-      return t(
-        'error',
-        'No microphone found',
-        'Plug in or enable a microphone and try again, or continue with the meeting tab audio only.',
-        ['retry', 'tab-only'],
-      );
+      return notice('error', 'Mikrofon bulunamadı', 'Bir mikrofon bağlayıp tekrar deneyin veya sekme sesiyle devam edin.', ['retry', 'tab-only']);
     case 'AUDIO_CAPTURE_FAILED':
-      return t(
-        'error',
-        'Audio could not be captured',
-        'Another app may be using the microphone. Close it and try again.',
-        ['retry'],
-      );
+      return notice('error', 'Ses alınamadı', 'Ses kaynağınızı ve tarayıcı izinlerini kontrol edip tekrar deneyin.', ['retry']);
     case 'TAB_AUDIO_NOT_SHARED':
-      return t(
-        'warning',
-        'The meeting audio is not being captured',
-        'Only your microphone is used. To add the meeting, pick the Chrome tab and tick “Also share tab audio”.',
-        ['reshare'],
-      );
+      return notice('warning', 'Toplantı sekmesinden ses alınmıyor', copy.setup.tabInstruction, ['reshare']);
     case 'TAB_AUDIO_ENDED':
-      return t('warning', 'Tab sharing stopped', 'Only your microphone is captured now.', ['reshare']);
+      return notice('warning', 'Sekme paylaşımı durdu', 'Katılımcıları takip etmeye devam etmek için toplantı sekmesinin sesini tekrar paylaşın.', ['reshare']);
     case 'BROWSER_UNSUPPORTED':
-      return t(
-        'info',
-        'Tab audio needs Chrome or Edge',
-        'This browser can use the microphone only. To translate a meeting tab, open this page in Chrome or Edge on a computer.',
-      );
+      return notice('info', 'Sekme sesi bu tarayıcıda kullanılamıyor', copy.setup.browser);
     case 'CONNECTION_LOST':
       return fatal
-        ? t(
-            'error',
-            'Connection lost',
-            'We could not reconnect. What was transcribed so far can still be downloaded.',
-            ['new-session'],
-          )
-        : t('warning', 'Connection lost', 'Reconnecting… Your audio is buffered for a few seconds.');
+        ? notice('error', 'Bağlantı kesildi', 'Bağlantı yeniden kurulamadı. Oturum dökümünü kaydetmek için indirme seçeneklerini kullanın.', ['new-session'])
+        : notice('warning', 'Bağlantı kesildi', 'Yeniden bağlanılıyor. Ses kısa süreliğine tarayıcıda bekletiliyor.');
     case 'SESSION_NOT_FOUND':
     case 'RESUME_REJECTED':
-      return t(
-        'error',
-        'Session lost on the server',
-        'The transcript up to the interruption is available to download below.',
-        ['new-session'],
-      );
+      return notice('error', 'Sunucudaki oturuma ulaşılamadı', 'Ekranda kalan dökümü inceleyebilir ve indirme bağlantıları varsa dökümü kaydedebilirsiniz.', ['new-session']);
     case 'SESSION_ENDED':
-      return t('info', 'This session has already ended', 'Start a new session to continue.', ['new-session']);
+      return notice('info', 'Bu oturum zaten sona erdi', 'Devam etmek için yeni bir toplantı başlatın.', ['new-session']);
     case 'SESSION_LIMIT_REACHED':
-      return t('error', 'Too many meetings are running', 'Finish another session and try again.', ['retry']);
+      return notice('error', 'Etkin toplantı sınırına ulaşıldı', 'Başka bir oturumu bitirip tekrar deneyin.', ['retry']);
     case 'UNSUPPORTED_LANGUAGE':
-      return t('error', 'Language not supported', 'Pick a different language pair and start again.', ['retry']);
+      return notice('error', 'Dil desteklenmiyor', 'Başka bir dil çifti seçip tekrar deneyin.', ['retry']);
     case 'UNSUPPORTED_PROTOCOL_VERSION':
     case 'INVALID_AUDIO_FORMAT':
-      return t('error', 'The app and server do not match', 'Reload the page to get the latest version.');
+      return notice('error', 'Uygulama sunucuyla uyumlu değil', 'Güncel sürümü yüklemek için sayfayı yenileyin.');
     case 'STT_AUTH_FAILED':
-      return t(
-        'error',
-        'Speech service key is invalid',
-        'The speech service rejected the key. Check SONIOX_API_KEY in the server’s .env file. Your transcript so far can still be downloaded.',
-      );
+      return notice('error', 'Konuşma tanıma hizmetine erişilemedi', 'Sunucudaki konuşma tanıma hizmetinin erişim ayarlarını kontrol edin.');
     case 'STT_QUOTA_EXCEEDED':
-      return t(
-        'error',
-        'Speech service is out of credit',
-        'Check the balance of your Soniox account. Your transcript so far can still be downloaded.',
-      );
+      return notice('error', 'Konuşma tanıma kotası doldu', 'Konuşma tanıma sağlayıcısındaki hesabın kullanım durumunu kontrol edin.');
     case 'STT_UNAVAILABLE':
     case 'STT_STREAM_DROPPED':
     case 'STT_RATE_LIMITED':
-      return t(
-        'warning',
-        'Speech recognition is having trouble',
-        'Reconnecting to the speech service. Text may pause for a moment.',
-      );
+      return notice('warning', 'Konuşma tanıma geçici olarak kesildi', 'Hizmete yeniden bağlanılırken döküm bir süre güncellenmeyebilir.');
     case 'STT_BAD_REQUEST':
-      return t('error', 'Speech service refused the request', error.message);
+      return notice('error', 'Konuşma tanıma başlatılamadı', 'Ses kaynaklarını kontrol edip yeni bir toplantı başlatın.', ['retry', 'new-session']);
     case 'TRANSLATION_FAILED':
     case 'TRANSLATION_TIMEOUT':
     case 'TRANSLATION_RATE_LIMITED':
-      return t(
-        'warning',
-        'Translation is slow or failing',
-        'Originals are still shown. Failed lines have a retry link.',
-      );
+      return notice('warning', 'Bazı çeviriler gecikebilir', 'Orijinal metin görünmeye devam eder. Başarısız çevirileri satırdan yeniden deneyebilirsiniz.');
     case 'LLM_AUTH_FAILED':
-      return t(
-        'error',
-        'Translation key is invalid',
-        'Check ANTHROPIC_API_KEY in the server’s .env file. Transcription keeps working.',
-      );
+      return notice('error', 'Çeviri hizmetine erişilemedi', 'Dökümü takip edebilirsiniz. Çeviri hizmetinin erişim ayarlarını kontrol edin.');
     case 'AUDIO_BUFFER_OVERFLOW':
-      return t('warning', 'Some audio was skipped', 'The connection could not keep up, so a few seconds are missing.');
+      return notice('warning', 'Sesin bir kısmı atlandı', 'Bağlantı yavaşladığı için dökümde birkaç saniye eksik olabilir.');
     case 'STORAGE_FAILED':
-      return t('warning', 'Saving to disk failed', 'Download the transcript now so nothing is lost.');
+      return notice('warning', 'Döküm diske kaydedilemedi', 'Bir kopyasını saklamak için dökümü indirin.');
     case 'INVALID_STATE':
     case 'NOT_FOUND':
-      return t('warning', 'That did not work', error.message);
+      return notice('warning', 'İşlem tamamlanamadı', 'Oturumun durumunu kontrol edip tekrar deneyin.');
     default:
-      return t(fatal ? 'error' : 'warning', 'Something went wrong', error.message);
+      return notice(fatal ? 'error' : 'warning', 'İşlem tamamlanamadı', 'Bağlantınızı kontrol edip tekrar deneyin.', ['retry']);
   }
 }
 
-/** Inline text for a failed segment translation. */
 export function describeTranslationFailure(error: ErrorInfo | undefined): { text: string; retryable: boolean } {
-  if (error?.code === 'TRANSLATION_REFUSED') {
-    return { text: '[translation not available for this segment]', retryable: false };
-  }
-  return { text: 'translation unavailable', retryable: error?.retryable !== false };
+  if (error?.code === 'TRANSLATION_REFUSED') return { text: copy.transcript.refused, retryable: false };
+  return { text: copy.transcript.unavailable, retryable: error?.retryable !== false };
 }
 
 export interface SummaryErrorText {
@@ -145,34 +84,18 @@ export interface SummaryErrorText {
   retryable: boolean;
 }
 
-export function describeSummaryError(error: ErrorInfo): SummaryErrorText {
-  switch (error.code) {
+export function describeSummaryError(error: ErrorInfo | null): SummaryErrorText {
+  switch (error?.code) {
     case 'TRANSCRIPT_EMPTY':
-      return { title: 'Nothing was transcribed', body: 'There was no speech to summarize.', retryable: false };
+      return { title: 'Özetlenecek konuşma yok', body: 'Bu oturumda yazıya dökülen konuşma bulunamadı.', retryable: false };
     case 'SUMMARY_TIMEOUT':
-      return {
-        title: 'The summary took too long',
-        body: 'Try again. The transcript download is not affected.',
-        retryable: true,
-      };
+      return { title: 'Özet zamanında tamamlanamadı', body: 'Dökümü indirebilir veya özeti yeniden oluşturabilirsiniz.', retryable: true };
     case 'SUMMARY_REFUSED':
-      return {
-        title: 'A summary could not be written',
-        body: 'The model declined to summarize this transcript. The transcript download is not affected.',
-        retryable: false,
-      };
+      return { title: 'Bu döküm için özet oluşturulamadı', body: 'Toplantı dökümünü inceleyebilir veya indirebilirsiniz.', retryable: false };
     case 'LLM_AUTH_FAILED':
-      return {
-        title: 'Summary key is invalid',
-        body: 'Check ANTHROPIC_API_KEY in the server’s .env file, then retry.',
-        retryable: true,
-      };
+      return { title: 'Özet hizmetine erişilemedi', body: 'Özet hizmetinin erişim ayarlarını kontrol edip tekrar deneyin.', retryable: true };
     default:
-      return {
-        title: 'The summary could not be created',
-        body: 'The transcript download is not affected.',
-        retryable: error.retryable,
-      };
+      return { title: 'Özet oluşturulamadı', body: 'Toplantı dökümünü inceleyebilir veya indirebilirsiniz.', retryable: error?.retryable ?? false };
   }
 }
 
@@ -181,21 +104,19 @@ export function endReasonText(
 ): string | null {
   switch (reason) {
     case 'resume_timeout':
-      return 'The connection was gone for too long, so the session was ended automatically.';
+      return 'Bağlantı uzun süre kurulamadığı için toplantı otomatik olarak sona erdi.';
     case 'max_duration':
-      return 'The session reached the maximum length and was ended automatically.';
+      return 'Azami süreye ulaşıldığı için toplantı otomatik olarak sona erdi.';
     case 'server_shutdown':
-      return 'The server was stopped. The transcript was saved.';
+      return 'Sunucu durdurulduğu için toplantı sona erdi.';
     case 'error':
-      return 'The session ended because of an error. The transcript was saved.';
+      return 'Toplantı bir hata nedeniyle sona erdi.';
     default:
       return null;
   }
 }
 
-export function languageLabel(code: LanguageCode | null, languages: readonly LanguageInfo[] | undefined): string {
-  if (!code) return '??';
-  return languages?.find((l) => l.code === code)?.nativeName ?? code.toUpperCase();
+export function languageLabel(code: LanguageCode | null, languages?: readonly LanguageInfo[]): string {
+  if (!code) return copy.transcript.unknownLanguage;
+  return languageNames[code] ?? languages?.find((item) => item.code === code)?.nativeName ?? code.toUpperCase();
 }
-
-export type { ErrorCode };

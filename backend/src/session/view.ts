@@ -16,6 +16,7 @@ export interface SessionView {
   config: SessionConfig;
   startedAt: IsoDateString;
   endedAt: IsoDateString | null;
+  endReason: string | null;
   durationMs: number;
   segments: TranscriptSegment[];
   summaryStatus: SummaryStatus;

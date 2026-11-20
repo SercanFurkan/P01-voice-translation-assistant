@@ -1,19 +1,20 @@
+import { copy } from './copy';
 import { FONT_SIZES, type FontSize } from './settings';
 
-export function FontSizeControl({ value, onChange }: { value: FontSize; onChange: (v: FontSize) => void }) {
+export function FontSizeControl({ value, onChange }: { value: FontSize; onChange: (value: FontSize) => void }) {
   return (
-    <div className="font-control" role="group" aria-label="Subtitle text size">
-      {FONT_SIZES.map((f) => (
+    <div className="font-control" role="group" aria-label={copy.app.fontSize}>
+      {FONT_SIZES.map((size) => (
         <button
-          key={f.id}
+          key={size.id}
           type="button"
-          aria-pressed={value === f.id}
-          className={`btn btn--seg${value === f.id ? ' is-active' : ''}`}
-          title={`Text size ${f.label}`}
-          aria-label={`Text size ${f.label}`}
-          onClick={() => onChange(f.id)}
+          aria-pressed={value === size.id}
+          className="btn btn--seg"
+          title={copy.app.size(size.label)}
+          aria-label={copy.app.size(size.label)}
+          onClick={() => onChange(size.id)}
         >
-          {f.label}
+          {size.label}
         </button>
       ))}
     </div>

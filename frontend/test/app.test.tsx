@@ -8,7 +8,7 @@ import { ApiError } from '../src/net/api';
 import { SessionClient } from '../src/net/ws-client';
 import type { AudioCaptureLike, CaptureHandlers, MeetingServices } from '../src/state/services';
 import { FakeWebSocket } from './fake-websocket';
-import { configResponse, downloads, segment, services as realServices, startedMessage, summary } from './fixtures';
+import { configResponse, deferred, downloads, segment, services as realServices, startedMessage, summary } from './fixtures';
 
 const chromium: BrowserSupport = { chromium: true, canCaptureMic: true, canCaptureTab: true, secureContext: true };
 
@@ -62,7 +62,7 @@ function harness(over: { browser?: BrowserSupport; captureStart?: () => Promise<
 
 async function renderApp(h: Harness) {
   render(<App services={h.services} />);
-  await waitFor(() => expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(false));
+  await waitFor(() => expect((screen.getByRole('button', { name: 'Çeviriyi başlat' }) as HTMLButtonElement).disabled).toBe(false));
 }
 
 const ws = () => FakeWebSocket.last;
@@ -73,8 +73,20 @@ const serve = (...messages: (ServerMessage | { type: string })[]) =>
 
 async function startSession(h: Harness) {
   await renderApp(h);
-  fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
   await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+  act(() => ws().open());
+  serve(startedMessage);
+}
+
+async function startSessionWithFakeClock(h: Harness) {
+  vi.useFakeTimers();
+  await act(async () => {
+    render(<App services={h.services} />);
+  });
+  await act(async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+  });
   act(() => ws().open());
   serve(startedMessage);
 }
@@ -94,8 +106,8 @@ describe('App: setup → live', () => {
   it('starts capture first, then opens the session with the chosen languages', async () => {
     const h = harness();
     await renderApp(h);
-    fireEvent.change(screen.getByLabelText('Translate into'), { target: { value: 'de' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.change(screen.getByLabelText('Çeviri dili'), { target: { value: 'de' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
 
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     expect(h.capture.start).toHaveBeenCalledWith({ mic: true, tab: true });
@@ -104,6 +116,43 @@ describe('App: setup → live', () => {
       type: 'session.start',
       config: { sourceLanguage: 'tr', targetLanguage: 'de', bidirectional: true, audioSources: ['mic'] },
     });
+  });
+
+  it('Stop cancels audio permission and a late grant cannot start or interrupt a newer attempt', async () => {
+    const h = harness();
+    const first = deferred<unknown>();
+    const second = deferred<unknown>();
+    const granted = { active: { mic: true, tab: false }, issues: [] };
+    h.capture.start.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await renderApp(h);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    expect(screen.getByText('Ses erişimi bekleniyor…')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Başlatmayı iptal et' }));
+    expect(h.capture.stop).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await act(async () => first.resolve(granted));
+    expect(FakeWebSocket.instances).toHaveLength(0);
+    expect(screen.getByText('Ses erişimi bekleniyor…')).toBeTruthy();
+
+    await act(async () => second.resolve(granted));
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(screen.queryByText('Ses erişimi bekleniyor…')).toBeNull();
+  });
+
+  it('unmount cancels pending capture before it can open a socket', async () => {
+    const prompt = deferred<unknown>();
+    const h = harness({ captureStart: () => prompt.promise });
+    const { unmount } = render(<App services={h.services} />);
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Çeviriyi başlat' }) as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+
+    unmount();
+    await act(async () => prompt.resolve({ active: { mic: true, tab: false }, issues: [] }));
+
+    expect(h.capture.stop).toHaveBeenCalledTimes(1);
+    expect(FakeWebSocket.instances).toHaveLength(0);
   });
 
   it('forwards captured frames to the socket once the session is ready', async () => {
@@ -125,7 +174,7 @@ describe('App: setup → live', () => {
 
     serve(final(0, { text: 'Merhaba herkese.' }));
     expect(document.querySelector('.segment--partial')).toBeNull();
-    expect(screen.getByLabelText('Translating')).toBeTruthy();
+    expect(screen.getByText('Çevriliyor…')).toBeTruthy();
 
     serve(
       { type: 'translation.partial', segmentId: 'seg-000001', language: 'en', text: 'Hello' },
@@ -147,43 +196,43 @@ describe('App: setup → live', () => {
       translation: 'ok',
       services: { ...realServices, translator: { model: 'mock', mode: 'mock' } },
     });
-    const bar = screen.getByLabelText('Status').textContent ?? '';
-    expect(bar).toContain('Connection: Connected');
-    expect(bar).toContain('Speech: Listening');
-    expect(bar).toContain('MOCK');
+    const bar = screen.getByLabelText('Oturum durumu').textContent ?? '';
+    expect(bar).toContain('Bağlantı: Bağlı');
+    expect(bar).toContain('Konuşma tanıma: Dinliyor');
+    expect(screen.getByText('Karma mod')).toBeTruthy();
   });
 
   it('retry link on a failed translation sends translation.retry', async () => {
     const h = harness();
     await startSession(h);
     serve(final(0), { type: 'translation.failed', segmentId: 'seg-000001', error: err('TRANSLATION_TIMEOUT') });
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
     expect(ws().jsonSent.at(-1)).toEqual({ type: 'translation.retry', segmentId: 'seg-000001' });
-    expect(screen.getByLabelText('Translating')).toBeTruthy(); // optimistic
+    expect(screen.getByText('Çevriliyor…')).toBeTruthy(); // optimistic
   });
 
   it('the mic toggle mutes inside the capture pipeline', async () => {
     const h = harness();
     await startSession(h);
-    fireEvent.click(screen.getByRole('button', { name: /Microphone is on/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Mikrofon' }));
     expect(h.capture.setMicEnabled).toHaveBeenLastCalledWith(false);
-    expect(screen.getByRole('button', { name: /Microphone is off/ })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Microphone is off/ }));
+    expect(screen.getByRole('button', { name: 'Mikrofon' }).getAttribute('aria-pressed')).toBe('false');
+    fireEvent.click(screen.getByRole('button', { name: 'Mikrofon' }));
     expect(h.capture.setMicEnabled).toHaveBeenLastCalledWith(true);
   });
 
   it('downloads are available during the session', async () => {
     const h = harness();
     await startSession(h);
-    const links = screen.getAllByRole('link');
+    const links = screen.getAllByRole('link', { name: /Dökümü indir/ });
     expect(links.map((l) => l.getAttribute('href'))).toEqual([downloads.markdown, downloads.text]);
   });
 
   it('settings are remembered', async () => {
     const h = harness();
     await renderApp(h);
-    fireEvent.change(screen.getByLabelText('I speak'), { target: { value: 'fr' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Text size A++' }));
+    fireEvent.change(screen.getByLabelText('Konuşulan dil'), { target: { value: 'fr' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Yazı boyutu A++' }));
     expect(JSON.parse(localStorage.getItem('p01.settings.v1') ?? '{}')).toMatchObject({
       setup: { sourceLanguage: 'fr' },
       fontSize: 'xlarge',
@@ -201,14 +250,14 @@ describe('App: capture problems', () => {
       },
     });
     await renderApp(h);
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-    await screen.findByText('Microphone access is blocked');
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await screen.findByText('Mikrofon izni engellendi');
     expect(FakeWebSocket.instances).toHaveLength(0);
-    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy(); // setup visible
+    expect(screen.getByRole('button', { name: 'Çeviriyi başlat' })).toBeTruthy(); // setup visible
     expect(h.capture.stop).toHaveBeenCalled();
 
     h.capture.start.mockResolvedValueOnce({ active: { mic: true, tab: false }, issues: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
   });
 
@@ -219,10 +268,10 @@ describe('App: capture problems', () => {
       },
     });
     await renderApp(h);
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-    await screen.findByText('No microphone found');
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await screen.findByText('Mikrofon bulunamadı');
     h.capture.start.mockResolvedValueOnce({ active: { mic: false, tab: true }, issues: [] });
-    fireEvent.click(screen.getByRole('button', { name: 'Use tab audio only' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Yalnızca sekme sesini kullan' }));
     await waitFor(() => expect(h.capture.start).toHaveBeenLastCalledWith({ mic: false, tab: true }));
   });
 
@@ -234,21 +283,21 @@ describe('App: capture problems', () => {
       }),
     });
     await startSession(h);
-    expect(screen.getByText('The meeting audio is not being captured')).toBeTruthy();
-    const reshare = screen.getAllByRole('button', { name: 'Share tab audio' });
+    expect(screen.getByText('Toplantı sekmesinden ses alınmıyor')).toBeTruthy();
+    const reshare = screen.getAllByRole('button', { name: 'Sekme sesini paylaş' });
     expect(reshare.length).toBeGreaterThanOrEqual(1);
     fireEvent.click(reshare[0] as HTMLElement);
     await waitFor(() => expect(h.capture.reshareTab).toHaveBeenCalled());
-    await waitFor(() => expect(screen.queryByText('The meeting audio is not being captured')).toBeNull());
+    await waitFor(() => expect(screen.queryByText('Toplantı sekmesinden ses alınmıyor')).toBeNull());
   });
 
   it('tab sharing stopped mid-meeting: warning appears', async () => {
     const h = harness({ captureStart: async () => ({ active: { mic: true, tab: true }, issues: [] }) });
     await startSession(h);
-    expect(screen.getByText(/Use headphones/)).toBeTruthy();
+    expect(screen.getByText(/Yankıyı önlemek için kulaklık/)).toBeTruthy();
     act(() => h.handlers().onIssue({ code: 'TAB_AUDIO_ENDED', message: 'x', retryable: true }));
-    expect(screen.getByText('Tab sharing stopped')).toBeTruthy();
-    expect(screen.queryByText(/Use headphones/)).toBeNull();
+    expect(screen.getByText('Sekme paylaşımı durdu')).toBeTruthy();
+    expect(screen.queryByText(/Yankıyı önlemek için kulaklık/)).toBeNull();
   });
 
   it('re-share failure keeps the warning', async () => {
@@ -260,9 +309,9 @@ describe('App: capture problems', () => {
     });
     await startSession(h);
     h.capture.reshareTab.mockResolvedValueOnce({ code: 'TAB_AUDIO_NOT_SHARED', message: 'x', retryable: true });
-    fireEvent.click(screen.getAllByRole('button', { name: 'Share tab audio' })[0] as HTMLElement);
+    fireEvent.click(screen.getAllByRole('button', { name: 'Sekme sesini paylaş' })[0] as HTMLElement);
     await waitFor(() => expect(h.capture.reshareTab).toHaveBeenCalled());
-    expect(screen.getByText('The meeting audio is not being captured')).toBeTruthy();
+    expect(screen.getByText('Toplantı sekmesinden ses alınmıyor')).toBeTruthy();
   });
 });
 
@@ -270,13 +319,14 @@ describe('App: server and connection problems', () => {
   it('fatal STT_AUTH_FAILED at start: back to setup with the key hint', async () => {
     const h = harness();
     await renderApp(h);
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
     act(() => ws().open());
     serve({ type: 'error', fatal: true, error: err('STT_AUTH_FAILED', false) });
     act(() => ws().drop(1008));
-    expect(screen.getByRole('alert').textContent).toContain('SONIOX_API_KEY');
-    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toContain('Konuşma tanıma hizmetine erişilemedi');
+    expect(screen.getByRole('alert').textContent).not.toContain(err('STT_AUTH_FAILED', false).message);
+    expect(screen.getByRole('button', { name: 'Çeviriyi başlat' })).toBeTruthy();
     expect(h.capture.stop).toHaveBeenCalled();
   });
 
@@ -284,9 +334,9 @@ describe('App: server and connection problems', () => {
     const h = harness();
     await startSession(h);
     serve({ type: 'error', fatal: false, error: err('STORAGE_FAILED') });
-    expect(screen.getByText('Saving to disk failed')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: /Dismiss/ }));
-    expect(screen.queryByText('Saving to disk failed')).toBeNull();
+    expect(screen.getByText('Döküm diske kaydedilemedi')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /bildirimini kapat/ }));
+    expect(screen.queryByText('Döküm diske kaydedilemedi')).toBeNull();
   });
 
   it('connection drop: Reconnecting pill, then the snapshot restores the transcript and shows a gap if audio was dropped', async () => {
@@ -296,7 +346,7 @@ describe('App: server and connection problems', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -304,7 +354,7 @@ describe('App: server and connection problems', () => {
     serve(startedMessage, final(0));
 
     act(() => ws().drop());
-    expect(screen.getByLabelText('Status').textContent).toContain('Connection: Reconnecting…');
+    expect(screen.getByLabelText('Oturum durumu').textContent).toContain('Bağlantı: Yeniden bağlanıyor…');
 
     // 15 s of audio while offline: 5 s must be dropped
     act(() => {
@@ -327,9 +377,9 @@ describe('App: server and connection problems', () => {
       services: realServices,
       downloads,
     });
-    expect(screen.getByLabelText('Status').textContent).toContain('Connection: Connected');
+    expect(screen.getByLabelText('Oturum durumu').textContent).toContain('Bağlantı: Bağlı');
     expect(document.querySelectorAll('.segment')).toHaveLength(2);
-    expect(screen.getByRole('separator', { name: 'Audio gap' }).textContent).toContain('about 5 s');
+    expect(screen.getByRole('separator', { name: /Ses kesintisi/ }).textContent).toContain('Yaklaşık 5 sn');
   });
 
   it('server lost the session on resume: transcript stays, downloads and new-session offered', async () => {
@@ -339,7 +389,7 @@ describe('App: server and connection problems', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -353,10 +403,10 @@ describe('App: server and connection problems', () => {
     serve({ type: 'error', fatal: true, error: err('SESSION_NOT_FOUND', false) });
     act(() => ws().drop(1008));
 
-    expect(screen.getByText('Session lost on the server')).toBeTruthy();
+    expect(screen.getByText('Sunucudaki oturuma ulaşılamadı')).toBeTruthy();
     expect(screen.getByText('kept text')).toBeTruthy();
     expect(screen.getAllByRole('link').map((l) => l.getAttribute('href'))).toContain(downloads.markdown);
-    expect(screen.getAllByRole('button', { name: 'Start a new session' }).length).toBeGreaterThan(0);
+    expect(screen.getAllByRole('button', { name: 'Yeni toplantı' }).length).toBeGreaterThan(0);
   });
 });
 
@@ -376,15 +426,16 @@ describe('App: end flow', () => {
     const h = harness();
     await startSession(h);
     serve(final(0));
-    fireEvent.click(screen.getByRole('button', { name: /Stop and summarize/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Bitir ve özetle' }));
     expect(ws().jsonSent.at(-1)).toEqual({ type: 'session.end' });
     expect(h.capture.stop).toHaveBeenCalled();
-    expect((screen.getByRole('button', { name: 'Stopping…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Bitiriliyor…' }) as HTMLButtonElement).disabled).toBe(true);
 
     serve(ended);
-    expect(screen.getByRole('heading', { name: 'Meeting ended' })).toBeTruthy();
-    expect(screen.getByText(/01:05 long · 1 sentence/)).toBeTruthy();
-    expect(screen.getByText(/Writing the summary/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
+    expect(screen.getByText('01:05')).toBeTruthy();
+    expect(screen.getByText('1')).toBeTruthy();
+    expect(screen.getByText(/Özet hazırlanıyor/)).toBeTruthy();
     expect(screen.getByText('sentence 0')).toBeTruthy(); // transcript stays visible
 
     serve({ type: 'summary.ready', sessionId: 's1', summary });
@@ -392,13 +443,79 @@ describe('App: end flow', () => {
     expect(within(screen.getByRole('table')).getByText('Ayşe')).toBeTruthy();
   });
 
+  it('keeps stopping while waiting for session.started when Stop is pressed during socket setup', async () => {
+    const h = harness();
+    await renderApp(h);
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Başlatmayı iptal et' }));
+    act(() => ws().open());
+    serve(startedMessage);
+
+    expect(ws().jsonSent.map((m) => m.type)).toEqual(['session.start', 'session.end']);
+    expect((screen.getByRole('button', { name: 'Bitiriliyor…' }) as HTMLButtonElement).disabled).toBe(true);
+    serve(ended);
+    expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
+  });
+
+  it('ignores a re-share result that arrives after a newer meeting starts', async () => {
+    const h = harness();
+    const picker = deferred<null>();
+    h.capture.reshareTab.mockReturnValueOnce(picker.promise);
+    await startSession(h);
+    fireEvent.click(screen.getByRole('button', { name: 'Sekme sesini paylaş' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Bitir ve özetle' }));
+    serve(ended);
+    fireEvent.click(screen.getByRole('button', { name: 'Yeni toplantı' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2));
+    act(() => ws().open());
+    serve(startedMessage);
+    await act(async () => picker.resolve(null));
+
+    expect(screen.queryByText(/Yankıyı önlemek için kulaklık/)).toBeNull();
+    expect(screen.getByRole('button', { name: 'Sekme sesini paylaş' })).toBeTruthy();
+  });
+
+  it('resends Stop after a drop and keeps the UI stopping after an active snapshot', async () => {
+    const h = harness();
+    await startSessionWithFakeClock(h);
+    fireEvent.click(screen.getByRole('button', { name: 'Bitir ve özetle' }));
+    expect(ws().jsonSent.at(-1)).toEqual({ type: 'session.end' });
+
+    act(() => ws().drop());
+    act(() => vi.advanceTimersByTime(500));
+    act(() => ws().open());
+    expect(ws().jsonSent.map((m) => m.type)).toEqual(['session.resume']);
+    serve({
+      type: 'session.snapshot',
+      sessionId: 's1',
+      state: 'active',
+      config: startedMessage.config,
+      startedAt: startedMessage.startedAt,
+      segments: [],
+      partial: null,
+      summaryStatus: 'not_started',
+      services: realServices,
+      downloads,
+    });
+
+    expect(ws().jsonSent.map((m) => m.type)).toEqual(['session.resume', 'session.end']);
+    expect((screen.getByRole('button', { name: 'Bitiriliyor…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(h.api.getSession).not.toHaveBeenCalled();
+    serve(ended);
+    expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
+  });
+
   it('summary failure → Retry summary → POST → result over WebSocket', async () => {
     const h = harness();
     await startSession(h);
     serve(final(0), ended, { type: 'summary.failed', sessionId: 's1', error: err('SUMMARY_TIMEOUT') });
-    fireEvent.click(screen.getByRole('button', { name: 'Retry summary' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Özeti tekrar oluştur' }));
     expect(h.api.requestSummary).toHaveBeenCalledWith('s1');
-    expect(screen.getByText(/Writing the summary/)).toBeTruthy();
+    expect(screen.getByText(/Özet hazırlanıyor/)).toBeTruthy();
     serve({ type: 'summary.ready', sessionId: 's1', summary });
     expect(screen.getByText('Launch on Dec 1')).toBeTruthy();
   });
@@ -410,24 +527,24 @@ describe('App: end flow', () => {
     h.api.requestSummary.mockRejectedValueOnce(
       new ApiError({ code: 'CONNECTION_LOST', message: 'Cannot reach the server.', retryable: true }, 0),
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Retry summary' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Retry summary' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Özeti tekrar oluştur' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Özeti tekrar oluştur' })).toBeTruthy());
   });
 
   it('empty meeting', async () => {
     const h = harness();
     await startSession(h);
     serve({ ...ended, segmentCount: 0 }, { type: 'summary.failed', sessionId: 's1', error: err('TRANSCRIPT_EMPTY', false) });
-    expect(screen.getAllByText('Nothing was transcribed').length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: 'Retry summary' })).toBeNull();
+    expect(screen.getAllByText('Özetlenecek konuşma yok').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Özeti tekrar oluştur' })).toBeNull();
   });
 
   it('"Start a new session" returns to the setup screen and closes the socket', async () => {
     const h = harness();
     await startSession(h);
     serve(final(0), ended);
-    fireEvent.click(screen.getByRole('button', { name: 'Start a new session' }));
-    expect(screen.getByRole('button', { name: 'Start' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Yeni toplantı' }));
+    expect(screen.getByRole('button', { name: 'Çeviriyi başlat' })).toBeTruthy();
     expect(ws().closedWith).not.toBeNull();
     expect(screen.queryByText('sentence 0')).toBeNull();
   });
@@ -439,7 +556,7 @@ describe('App: end flow', () => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
@@ -464,31 +581,61 @@ describe('App: end flow', () => {
     expect(h.api.getSummary).toHaveBeenCalledTimes(2); // stopped polling when ready
   });
 
-  it('WebSocket lost while ending: asks REST whether the session ended', async () => {
-    vi.useFakeTimers();
+  it.each(['SESSION_ENDED', 'SESSION_NOT_FOUND', 'grace expired'])(
+    'polls REST for the final session and summary when Stop cannot resume: %s',
+    async (resumeOutcome) => {
+      const h = harness();
+      if (resumeOutcome === 'grace expired') {
+        h.api.getConfig.mockResolvedValueOnce({ ...configResponse, limits: { ...configResponse.limits, resumeGraceMs: 0 } });
+      }
+      await startSessionWithFakeClock(h);
+      serve(final(0));
+      fireEvent.click(screen.getByRole('button', { name: 'Bitir ve özetle' }));
+      const info = {
+        sessionId: 's1', state: 'ended', config: startedMessage.config, startedAt: 'a', endedAt: 'b',
+        durationMs: 5000, segmentCount: 1, summaryStatus: 'ready', downloads,
+      };
+      h.api.getSession
+        .mockResolvedValueOnce({ ...info, state: 'ending', endedAt: null, summaryStatus: 'not_started' })
+        .mockResolvedValue(info);
+      h.api.getSummary.mockResolvedValue({ status: 'ready', summary });
+      act(() => ws().drop());
+      if (resumeOutcome !== 'grace expired') {
+        act(() => vi.advanceTimersByTime(500));
+        act(() => ws().open());
+        serve({ type: 'error', fatal: true, error: err(resumeOutcome, false) });
+        act(() => ws().drop(1008));
+      }
+
+      await act(async () => vi.advanceTimersByTimeAsync(0));
+      expect(h.api.getSession).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('button', { name: 'Bitiriliyor…' })).toBeTruthy();
+
+      await act(async () => vi.advanceTimersByTimeAsync(3000));
+      expect(h.api.getSession).toHaveBeenCalledTimes(2);
+      expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
+      expect(h.api.getSummary).toHaveBeenCalledWith('s1');
+      expect(screen.getByText('The team agreed on the launch date.')).toBeTruthy();
+    },
+  );
+
+  it('offers a new session if REST confirms that a stopped meeting was lost', async () => {
     const h = harness();
-    render(<App services={h.services} />);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(0);
-    });
-    act(() => ws().open());
-    serve(startedMessage, final(0));
-    fireEvent.click(screen.getByRole('button', { name: /Stop and summarize/ }));
-    h.api.getSession.mockResolvedValue({
-      sessionId: 's1', state: 'ended', config: startedMessage.config, startedAt: 'a', endedAt: 'b',
-      durationMs: 5000, segmentCount: 1, summaryStatus: 'ready', downloads,
-    });
-    h.api.getSummary.mockResolvedValue({ status: 'ready', summary });
+    await startSessionWithFakeClock(h);
+    serve(final(0));
+    fireEvent.click(screen.getByRole('button', { name: 'Bitir ve özetle' }));
+    h.api.getSession.mockRejectedValue(new ApiError(err('NOT_FOUND', false), 404));
     act(() => ws().drop());
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
-    });
-    expect(h.api.getSession).toHaveBeenCalled();
-    expect(screen.getByRole('heading', { name: 'Meeting ended' })).toBeTruthy();
+    act(() => vi.advanceTimersByTime(500));
+    act(() => ws().open());
+    serve({ type: 'error', fatal: true, error: err('SESSION_NOT_FOUND', false) });
+    act(() => ws().drop(1008));
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+
+    expect(h.api.getSession).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('Sunucudaki oturuma ulaşılamadı')).toBeTruthy();
+    expect(screen.getByText('sentence 0')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: 'Yeni toplantı' }).length).toBeGreaterThan(0);
   });
 });
 
@@ -499,15 +646,15 @@ describe('App: config', () => {
       new ApiError({ code: 'CONNECTION_LOST', message: 'Cannot reach the server.', retryable: true }, 0),
     );
     render(<App services={h.services} />);
-    await screen.findByText('Cannot reach the server.');
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
-    await waitFor(() => expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(false));
+    await screen.findByText('Sunucuya ulaşılamadı');
+    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
+    await waitFor(() => expect((screen.getByRole('button', { name: 'Çeviriyi başlat' }) as HTMLButtonElement).disabled).toBe(false));
   });
 
   it('non-Chromium browsers can start mic-only', async () => {
     const h = harness({ browser: { chromium: false, canCaptureMic: true, canCaptureTab: false, secureContext: true } });
     await renderApp(h);
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     await waitFor(() => expect(h.capture.start).toHaveBeenCalledWith({ mic: true, tab: false }));
   });
 });

@@ -1,6 +1,8 @@
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
-import type { LanguageInfo, TranscriptPartial, TranscriptSegment } from '@p01/shared';
+import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import type { LanguageCode, LanguageInfo, TranscriptPartial, TranscriptSegment } from '@p01/shared';
 import { canRetryTranslation, formatClock, type AudioGapMarker, type TranslationDraft } from '../state/session-store';
+import { copy } from './copy';
+import { Icon } from './Icon';
 import { describeTranslationFailure, languageLabel } from './messages';
 
 export interface TranscriptViewProps {
@@ -9,65 +11,92 @@ export interface TranscriptViewProps {
   draft: TranslationDraft | null;
   gaps: readonly AudioGapMarker[];
   languages?: readonly LanguageInfo[];
+  mode?: 'preparing' | 'live' | 'ending' | 'finished';
   onRetryTranslation?: (segmentId: string) => void;
-  /** Shown when there is nothing to display yet. */
-  emptyHint?: string;
 }
 
-/** Distance (px) from the bottom within which the view keeps following new text. */
 const FOLLOW_THRESHOLD_PX = 48;
 
-function LangTag({ code, languages }: { code: string | null; languages?: readonly LanguageInfo[] }) {
+function SegmentColumn({ kind, code, languages, state, children }: {
+  kind: 'original' | 'translation';
+  code?: LanguageCode | null;
+  languages?: readonly LanguageInfo[];
+  state?: string;
+  children: ReactNode;
+}) {
   return (
-    <span className="lang-tag" title={languageLabel(code as never, languages)}>
-      {code ? code.toUpperCase() : '??'}
-    </span>
+    <div className={`segment__cell segment__cell--${kind}`}>
+      <div className="segment__details">
+        <span className="segment__mobile-label">{copy.transcript[kind]}</span>
+        {code !== undefined && (
+          <span className="lang-tag" title={languageLabel(code, languages)}>
+            <span aria-hidden="true">{code ? code.toUpperCase() : '—'}</span>
+            <span className="visually-hidden">{languageLabel(code, languages)}</span>
+          </span>
+        )}
+        {state && <span className="segment__draft-label">{state}</span>}
+      </div>
+      {children}
+    </div>
   );
 }
 
-function Translation({
-  segment,
-  languages,
-  onRetry,
-}: {
+function SegmentTime({ startMs }: { startMs: number }) {
+  return <time className="segment__time" dateTime={`PT${startMs / 1000}S`}>{formatClock(startMs)}</time>;
+}
+
+function Translation({ segment, languages, finished, onRetry }: {
   segment: TranscriptSegment;
+  finished: boolean;
   languages?: readonly LanguageInfo[];
   onRetry?: (id: string) => void;
 }) {
-  const t = segment.translation;
-  if (!t || t.status === 'skipped') return null;
-  const lang = t.language;
-  if (t.status === 'failed') {
-    const failure = describeTranslationFailure(t.error);
-    return (
-      <p className="translation translation--failed">
-        <LangTag code={lang} languages={languages} />
-        <span className="muted">{failure.text}</span>
+  const translation = segment.translation;
+  let message: ReactNode;
+  let state: string | undefined;
+
+  if (translation?.status === 'skipped') {
+    message = <p className="translation translation--status">{copy.transcript.skipped}</p>;
+  } else if (translation?.status === 'failed') {
+    const failure = describeTranslationFailure(translation.error);
+    message = (
+      <div className="translation translation--status translation--failed">
+        <p>{failure.text}</p>
         {failure.retryable && canRetryTranslation(segment) && onRetry && (
-          <button type="button" className="link-btn" onClick={() => onRetry(segment.id)}>
-            Retry
-          </button>
+          <button type="button" className="link-btn" onClick={() => onRetry(segment.id)}>{copy.actions.retry}</button>
         )}
+      </div>
+    );
+  } else if (!translation || translation.status === 'pending' || translation.text === null) {
+    message = finished ? (
+      <p className="translation translation--status">{copy.transcript.incomplete}</p>
+    ) : (
+      <p className="translation translation--status translation--pending">
+        <span className="spinner" aria-hidden="true" />
+        <span>{copy.transcript.translating}</span>
       </p>
     );
+  } else {
+    if (translation.status === 'streaming') state = finished ? copy.transcript.incomplete : copy.transcript.interim;
+    message = <p className="translation" lang={translation.language} dir="auto">{translation.text}</p>;
   }
-  if (t.status === 'pending' || t.text === null) {
-    return (
-      <p className="translation translation--pending" aria-label="Translating">
-        <LangTag code={lang} languages={languages} />
-        <span className="dots" aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
-      </p>
-    );
-  }
+
   return (
-    <p className={`translation${t.status === 'streaming' ? ' translation--streaming' : ''}`} lang={lang}>
-      <LangTag code={lang} languages={languages} />
-      <span>{t.text}</span>
-    </p>
+    <SegmentColumn kind="translation" code={translation?.language} languages={languages} state={state}>
+      {message}
+    </SegmentColumn>
+  );
+}
+
+function Gap({ gap }: { gap: AudioGapMarker }) {
+  const hint = copy.transcript.gapHint(Math.max(1, Math.round(gap.durationMs / 1000)));
+  return (
+    <li className="gap">
+      <div role="separator" aria-label={`${copy.transcript.audioGap}. ${hint}`}>
+        <Icon name="warning" />
+        <span>{hint}</span>
+      </div>
+    </li>
   );
 }
 
@@ -77,100 +106,123 @@ export function TranscriptView({
   draft,
   gaps,
   languages,
+  mode = 'live',
   onRetryTranslation,
-  emptyHint = 'Listening… the first sentences will appear here.',
 }: TranscriptViewProps) {
   const scroller = useRef<HTMLDivElement>(null);
+  const jumpButton = useRef<HTMLButtonElement>(null);
   const following = useRef(true);
   const [showJump, setShowJump] = useState(false);
+  const finished = mode === 'finished';
+
+  const gapsBySegment = useMemo(() => {
+    const bySegment = new Map<string | null, AudioGapMarker[]>();
+    for (const gap of gaps) {
+      const entries = bySegment.get(gap.afterSegmentId);
+      if (entries) entries.push(gap);
+      else bySegment.set(gap.afterSegmentId, [gap]);
+    }
+    return bySegment;
+  }, [gaps]);
 
   const scrollToEnd = useCallback(() => {
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
+    const element = scroller.current;
+    if (element) element.scrollTop = element.scrollHeight;
   }, []);
 
-  const onScroll = () => {
-    const el = scroller.current;
-    if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight <= FOLLOW_THRESHOLD_PX;
-    following.current = atBottom;
-    setShowJump(!atBottom);
-  };
-
-  // Follow live text unless the reader scrolled up.
   useLayoutEffect(() => {
-    if (following.current) scrollToEnd();
-  }, [segments, partial, draft, gaps, scrollToEnd]);
+    if (finished && scroller.current) scroller.current.scrollTop = 0;
+  }, [finished]);
 
-  const jumpToLive = () => {
+  // Follow incoming text only while the reader is at the latest segment.
+  useLayoutEffect(() => {
+    if (!finished && following.current) scrollToEnd();
+  }, [finished, segments, partial, draft, gaps, scrollToEnd]);
+
+  function onScroll() {
+    const element = scroller.current;
+    if (!element || finished) return;
+    const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight <= FOLLOW_THRESHOLD_PX;
+    following.current = atBottom;
+    if (atBottom && jumpButton.current === document.activeElement) element.focus({ preventScroll: true });
+    setShowJump(!atBottom);
+  }
+
+  function jumpToLive() {
     following.current = true;
+    scroller.current?.focus({ preventScroll: true });
     setShowJump(false);
     scrollToEnd();
-  };
-
-  const gapsAfter = (id: string | null) => gaps.filter((g) => g.afterSegmentId === id);
-  const renderGap = (g: AudioGapMarker) => (
-    <li key={g.id} className="gap" role="separator" aria-label="Audio gap">
-      <span>
-        ⏸ Audio gap (about {Math.max(1, Math.round(g.durationMs / 1000))} s). Some speech may be missing.
-      </span>
-    </li>
-  );
+  }
 
   const empty = segments.length === 0 && !partial && gaps.length === 0;
+  const emptyTitle = finished
+    ? copy.transcript.emptyEnded
+    : mode === 'preparing' ? copy.transcript.emptyStarting : copy.transcript.emptyLive;
+  const emptyHint = finished
+    ? copy.transcript.emptyEndedHint
+    : mode === 'preparing' ? copy.transcript.emptyStartingHint : copy.transcript.emptyLiveHint;
 
   return (
-    <div className="transcript-wrap">
+    <div className={`transcript-wrap${finished ? ' transcript-wrap--finished' : ''}`}>
       <div
         ref={scroller}
         className="transcript"
-        role="log"
-        aria-label="Live transcript"
+        role={finished ? 'region' : 'log'}
+        aria-label={finished ? copy.transcript.title : copy.transcript.log}
         aria-live="off"
         tabIndex={0}
         onScroll={onScroll}
       >
+        <div className="transcript__columns" aria-hidden="true">
+          <span>{copy.transcript.time}</span>
+          <span>{copy.transcript.original}</span>
+          <span>{copy.transcript.translation}</span>
+        </div>
         {empty ? (
-          <p className="muted transcript__empty">{emptyHint}</p>
+          <div className="transcript__empty">
+            <span className="transcript__empty-icon"><Icon name="wave" /></span>
+            <p><strong>{emptyTitle}</strong></p>
+            <p>{emptyHint}</p>
+          </div>
         ) : (
           <ol className="segments">
-            {gapsAfter(null).map(renderGap)}
-            {segments.map((seg) => (
-              <li key={seg.id} className="segment" data-segment-id={seg.id}>
-                <div className="segment__meta">
-                  <time>{formatClock(seg.startMs)}</time>
-                  <LangTag code={seg.language} languages={languages} />
-                </div>
-                <p className="original" lang={seg.language ?? undefined}>
-                  {seg.text}
-                </p>
-                <Translation segment={seg} languages={languages} onRetry={onRetryTranslation} />
-                {gapsAfter(seg.id).map(renderGap)}
-              </li>
+            {gapsBySegment.get(null)?.map((gap) => <Gap key={gap.id} gap={gap} />)}
+            {segments.map((segment) => (
+              <Fragment key={segment.id}>
+                <li className="segment" data-segment-id={segment.id}>
+                  <SegmentTime startMs={segment.startMs} />
+                  <SegmentColumn kind="original" code={segment.language} languages={languages}>
+                    <p className="original" lang={segment.language ?? undefined} dir="auto">{segment.text}</p>
+                  </SegmentColumn>
+                  <Translation segment={segment} languages={languages} finished={finished} onRetry={onRetryTranslation} />
+                </li>
+                {gapsBySegment.get(segment.id)?.map((gap) => <Gap key={gap.id} gap={gap} />)}
+              </Fragment>
             ))}
             {partial && (
               <li className="segment segment--partial" data-segment-id={partial.segmentId}>
-                <div className="segment__meta">
-                  <time>{formatClock(partial.startMs)}</time>
-                  <LangTag code={partial.language} languages={languages} />
-                </div>
-                <p className="original" lang={partial.language ?? undefined}>
-                  {partial.text}
-                </p>
-                {draft && draft.segmentId === partial.segmentId && (
-                  <p className="translation translation--draft" lang={draft.language}>
-                    <LangTag code={draft.language} languages={languages} />
-                    <span>{draft.text}</span>
-                  </p>
+                <SegmentTime startMs={partial.startMs} />
+                <SegmentColumn kind="original" code={partial.language} languages={languages} state={finished ? copy.transcript.incompletePartial : copy.transcript.interim}>
+                  <p className="original" lang={partial.language ?? undefined} dir="auto">{partial.text}</p>
+                </SegmentColumn>
+                {draft?.segmentId === partial.segmentId ? (
+                  <SegmentColumn kind="translation" code={draft.language} languages={languages} state={finished ? copy.transcript.incomplete : copy.transcript.interim}>
+                    <p className="translation translation--draft" lang={draft.language} dir="auto">{draft.text}</p>
+                  </SegmentColumn>
+                ) : (
+                  <SegmentColumn kind="translation">
+                    <p className="translation translation--status">{finished ? copy.transcript.incomplete : copy.transcript.awaitingSegment}</p>
+                  </SegmentColumn>
                 )}
               </li>
             )}
           </ol>
         )}
       </div>
-      {showJump && (
-        <button type="button" className="btn btn--primary jump-live" onClick={jumpToLive}>
-          Jump to live ↓
+      {showJump && !finished && (
+        <button ref={jumpButton} type="button" className="btn btn--primary jump-live" onClick={jumpToLive}>
+          {copy.transcript.jump}<Icon name="down" />
         </button>
       )}
     </div>

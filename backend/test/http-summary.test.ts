@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSpeechServices } from '@p01/speech';
 import type { ApiErrorResponse, MeetingSummary, SpeechServices, Summarizer, SummaryResponse } from '@p01/shared';
 import type { RunningApp } from '../src/app';
 import { startTestApp } from './helpers/app';
-import { deferred, err } from './helpers/fakes';
+import { FakeStt, deferred, err } from './helpers/fakes';
+import { sampleView } from './helpers/sample';
 import { makeTmpDir } from './helpers/tmp';
 import { TestClient, startMessage } from './helpers/ws-client';
 
@@ -216,13 +217,90 @@ describe('POST /api/sessions/:id/summary', () => {
     expect(((await (await getSummary(second, id)).json()) as SummaryResponse)).toMatchObject({ status: 'ready' });
     // regenerate it
     expect((await postSummary(second, id)).status).toBe(202);
-    await new Promise((r) => setTimeout(r, 150));
+    await second.context.sessions.get(id)?.settled();
     expect(((await (await getSummary(second, id)).json()) as SummaryResponse)).toMatchObject({ status: 'ready' });
     expect(second.context.sessions.get(id)).toBeDefined(); // restored into memory
+    expect((await second.context.store.load(id))?.endReason).toBe('user');
   });
 });
 
 describe('server shutdown', () => {
+  it('waits for the pending STT reconnect to close after a user ends the meeting', async () => {
+    const stt = new FakeStt();
+    const app = await boot({}, (services) => ({ ...services, stt }));
+    const { c, id } = await meeting(app, 0);
+    const reconnecting = deferred<void>();
+    const finishReconnect = deferred<void>();
+    const open = stt.openStream.bind(stt);
+    vi.spyOn(stt, 'openStream').mockImplementationOnce(async (options, handlers) => {
+      const stream = await open(options, handlers);
+      reconnecting.resolve();
+      await finishReconnect.promise;
+      return stream;
+    });
+    stt.current.drop(true);
+    let closedAfterAbort: Promise<boolean> | undefined;
+    try {
+      await reconnecting.promise;
+      c.send({ type: 'session.end' });
+      expect(await c.waitFor('session.ended')).toMatchObject({ sessionId: id, reason: 'user' });
+      await app.context.sessions.get(id)!.settled();
+      closedAfterAbort = app.close().then(() => stt.current.aborted);
+      c.send({ type: 'ping', t: 42 });
+      expect(await c.waitFor('pong')).toMatchObject({ t: 42 });
+    } finally {
+      finishReconnect.resolve();
+      await closedAfterAbort;
+    }
+    expect(await closedAfterAbort).toBe(true);
+    expect((await c.waitClosed()).code).toBe(1001);
+  });
+
+  it('rejects new summary requests and an in-flight restore while draining active sessions', async () => {
+    const stt = new FakeStt();
+    const summarize = vi.fn<Summarizer['summarize']>();
+    const app = await boot({}, (services) => ({ ...services, stt, summarizer: { model: 'fake', summarize } }));
+    const { c, id } = await meeting(app, 0);
+    const stream = stt.current;
+    const finishDrain = deferred<void>();
+    const end = stream.end.bind(stream);
+    vi.spyOn(stream, 'end').mockImplementation(async () => {
+      await finishDrain.promise;
+      await end();
+    });
+
+    const view = sampleView();
+    const restoring = deferred<void>();
+    const finishRestore = deferred<void>();
+    const load = vi.spyOn(app.context.store, 'load').mockImplementationOnce(async () => {
+      restoring.resolve();
+      await finishRestore.promise;
+      return view;
+    });
+    const admittedRequest = postSummary(app, view.sessionId);
+    await restoring.promise;
+    const closing = app.close();
+    try {
+      const newResponse = await postSummary(app, view.sessionId);
+      expect(newResponse.status).toBe(409);
+      expect(await newResponse.json()).toMatchObject({ error: { code: 'INVALID_STATE', retryable: true } });
+      expect(load).toHaveBeenCalledTimes(1);
+
+      finishRestore.resolve();
+      const response = await admittedRequest;
+      expect(response.status).toBe(409);
+      expect(await response.json()).toMatchObject({ error: { code: 'INVALID_STATE', retryable: true } });
+      expect(app.context.sessions.get(view.sessionId)).toBeUndefined();
+      expect(summarize).not.toHaveBeenCalled();
+    } finally {
+      finishRestore.resolve();
+      finishDrain.resolve();
+      await closing;
+    }
+    expect(await c.waitFor('session.ended')).toMatchObject({ sessionId: id, reason: 'server_shutdown' });
+    expect((await c.waitClosed()).code).toBe(1001);
+  });
+
   it('ends running sessions with reason server_shutdown, persists them and closes sockets with 1001', async () => {
     const dataDir = makeTmpDir('p01-data-');
     const app = await boot({ DATA_DIR: dataDir });

@@ -164,7 +164,9 @@ class Connection implements ClientSink {
         }
         this.starting = true;
         try {
-          this.session = await this.app.sessions.start(msg.config, this);
+          const session = await this.app.sessions.start(msg.config, this);
+          if (this.ws.readyState === this.ws.OPEN) this.session = session;
+          else session.detach(this);
         } catch (err) {
           this.app.log.warn('session start failed', { err });
           this.sendError(toErrorInfo(err), true);

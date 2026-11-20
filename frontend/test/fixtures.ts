@@ -10,6 +10,14 @@ import type {
 } from '@p01/shared';
 import { LANGUAGES } from '@p01/shared';
 
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+
 export const services: ServiceModes = {
   stt: { provider: 'soniox', mode: 'real' },
   translator: { model: 'claude-haiku-5-5', mode: 'real' },

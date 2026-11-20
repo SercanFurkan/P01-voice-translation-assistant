@@ -79,17 +79,17 @@ export class SessionStore {
     await this.chains.get(id);
   }
 
-  async init(view: SessionView, endReason: string | null = null): Promise<boolean> {
+  async init(view: SessionView): Promise<boolean> {
     return this.enqueue(view.sessionId, async () => {
       await mkdir(this.sessionDir(view.sessionId), { recursive: true });
-      await this.writeAtomic(join(this.sessionDir(view.sessionId), 'session.json'), JSON.stringify(toRecord(view, endReason), null, 2));
+      await this.writeAtomic(join(this.sessionDir(view.sessionId), 'session.json'), JSON.stringify(toRecord(view), null, 2));
     });
   }
 
-  writeRecord(view: SessionView, endReason: string | null = null): Promise<boolean> {
+  writeRecord(view: SessionView): Promise<boolean> {
     return this.enqueue(view.sessionId, async () => {
       await mkdir(this.sessionDir(view.sessionId), { recursive: true });
-      await this.writeAtomic(join(this.sessionDir(view.sessionId), 'session.json'), JSON.stringify(toRecord(view, endReason), null, 2));
+      await this.writeAtomic(join(this.sessionDir(view.sessionId), 'session.json'), JSON.stringify(toRecord(view), null, 2));
     });
   }
 
@@ -162,6 +162,7 @@ export class SessionStore {
       config: record.config,
       startedAt: record.startedAt,
       endedAt: record.endedAt,
+      endReason: record.endReason ?? null,
       durationMs,
       segments,
       summaryStatus,
@@ -257,7 +258,7 @@ export class SessionStore {
   }
 }
 
-function toRecord(view: SessionView, endReason: string | null): SessionRecord {
+function toRecord(view: SessionView): SessionRecord {
   return {
     version: 1,
     sessionId: view.sessionId,
@@ -265,7 +266,7 @@ function toRecord(view: SessionView, endReason: string | null): SessionRecord {
     config: view.config,
     startedAt: view.startedAt,
     endedAt: view.endedAt,
-    endReason,
+    endReason: view.endReason,
     segmentCount: view.segments.length,
     durationMs: view.durationMs,
     summaryStatus: view.summaryStatus,

@@ -22,10 +22,14 @@ export interface SessionManagerDeps {
 
 export const ENDED_SESSION_RETENTION_MS = 3_600_000;
 
+type SummaryRequestResult = ReturnType<Session['startSummary']> | 'not_found' | 'shutting_down';
+
 export class SessionManager {
   private readonly sessions = new Map<SessionId, Session>();
+  private readonly opening = new Map<SessionId, Promise<void>>();
   private readonly restoring = new Map<SessionId, Promise<Session | null>>();
   private readonly evictionTimers = new Map<SessionId, NodeJS.Timeout>();
+  private shuttingDown = false;
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
@@ -46,6 +50,7 @@ export class SessionManager {
    * SESSION_ENDED if the session is over.
    */
   resume(sessionId: SessionId, resumeToken: string, sink: ClientSink): Session {
+    this.requireRunning();
     const session = this.sessions.get(sessionId);
     if (!session) throw new AppError('SESSION_NOT_FOUND', 'Session not found. It may have been lost when the server restarted.');
     const a = Buffer.from(resumeToken);
@@ -59,18 +64,25 @@ export class SessionManager {
     return session;
   }
 
+  async requestSummary(id: SessionId): Promise<SummaryRequestResult> {
+    if (this.shuttingDown) return 'shutting_down';
+    const session = await this.getOrRestore(id);
+    if (this.shuttingDown) return 'shutting_down';
+    return session ? session.startSummary() : 'not_found';
+  }
+
   /**
    * The live session, or one rebuilt read-only from disk (ended / interrupted sessions) and kept in memory
    * like any ended session. Null if unknown or still running in another process.
    */
-  async getOrRestore(id: SessionId): Promise<Session | null> {
+  private async getOrRestore(id: SessionId): Promise<Session | null> {
     const live = this.sessions.get(id);
     if (live) return live;
     const pending = this.restoring.get(id);
     if (pending) return pending;
     const job = (async () => {
       const view = await this.deps.store.load(id);
-      if (!view) return null;
+      if (!view || this.shuttingDown) return null;
       const again = this.sessions.get(id);
       if (again) return again;
       const session = Session.restore(view, this.deps);
@@ -103,10 +115,19 @@ export class SessionManager {
 
   /** End every running session (server shutdown), wait for the disk, release everything. */
   async shutdown(): Promise<void> {
+    this.shuttingDown = true;
     const all = [...this.sessions.values()];
-    await Promise.all(all.filter((s) => !s.hasEnded).map((s) => s.end('server_shutdown')));
-    for (const s of all) s.dispose(); // cancels summaries that are still running
-    await Promise.all(all.map((s) => s.settled()));
+    await Promise.all(all.map(async (session) => {
+      const opening = this.opening.get(session.id);
+      try {
+        if (opening) await opening;
+      } catch {
+        return; // start() already disposes the failed session
+      }
+      await session.end('server_shutdown');
+    }));
+    const disposals = all.map((s) => s.dispose()); // cancels summaries that are still running
+    await Promise.all([...disposals, ...all.map((s) => s.settled())]);
     for (const t of this.evictionTimers.values()) clearTimeout(t);
     this.evictionTimers.clear();
     await Promise.all(all.map((s) => this.deps.store.flush(s.id)));
@@ -121,18 +142,23 @@ export class SessionManager {
 
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
   async start(input: SessionConfigInput, sink: ClientSink): Promise<Session> {
+    this.requireRunning();
     if (this.runningCount() >= MAX_CONCURRENT_SESSIONS) {
       throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
     }
     const session = new Session(input, sink, this.deps);
     session.onTerminal = (s) => this.scheduleEviction(s);
     this.sessions.set(session.id, session);
+    const opening = session.open();
+    this.opening.set(session.id, opening);
     try {
-      await session.open();
+      await opening;
     } catch (err) {
       this.sessions.delete(session.id);
       session.dispose();
       throw err;
+    } finally {
+      this.opening.delete(session.id);
     }
     session.log.info('session started', {
       source: session.config.sourceLanguage,
@@ -140,5 +166,9 @@ export class SessionManager {
       bidirectional: session.config.bidirectional,
     });
     return session;
+  }
+
+  private requireRunning(): void {
+    if (this.shuttingDown) throw new AppError('INVALID_STATE', 'The server is shutting down.', true);
   }
 }

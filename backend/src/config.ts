@@ -53,6 +53,20 @@ function blank(v: string | undefined): v is undefined {
   return v === undefined || v.trim() === '';
 }
 
+export function defaultAllowedOrigins(port: number): string[] {
+  const origins = [
+    'http://localhost:5173',
+    'http://127.0.0.1:5173',
+    'http://localhost:8787',
+    'http://127.0.0.1:8787',
+  ];
+  if (port !== 0) {
+    const suffix = port === 80 ? '' : `:${port}`;
+    origins.push(`http://localhost${suffix}`, `http://127.0.0.1${suffix}`, `http://[::1]${suffix}`);
+  }
+  return [...new Set(origins)];
+}
+
 /** Parse and validate env into an AppConfig. Works with an empty env (all defaults). */
 export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppConfig {
   const root = opts.projectRoot ?? PROJECT_ROOT;
@@ -81,14 +95,8 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
   const port = int('PORT', 8787, 0, 65535);
   const host = blank(env.HOST) ? '127.0.0.1' : env.HOST!.trim();
 
-  const defaultOrigins = [
-    'http://localhost:5173',
-    'http://127.0.0.1:5173',
-    'http://localhost:8787',
-    'http://127.0.0.1:8787',
-  ];
   const allowedOrigins = blank(env.ALLOWED_ORIGINS)
-    ? defaultOrigins
+    ? defaultAllowedOrigins(port)
     : env.ALLOWED_ORIGINS!
         .split(',')
         .map((o) => o.trim().replace(/\/+$/, ''))

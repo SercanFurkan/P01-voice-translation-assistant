@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSpeechServices } from '@p01/speech';
 import type { RunningApp } from '../src/app';
 import { startTestApp } from './helpers/app';
+import { createFakeServices } from './helpers/fake-services';
+import { FakeStt, deferred } from './helpers/fakes';
 import { TestClient, startMessage } from './helpers/ws-client';
 
 let app: RunningApp | undefined;
@@ -16,6 +18,20 @@ async function connect(options = {}) {
   const c = await TestClient.connect(app!.url, options);
   clients.push(c);
   return c;
+}
+
+function delayProviderOpen() {
+  const stt = new FakeStt();
+  const entered = deferred<void>();
+  const finish = deferred<void>();
+  const openStream = stt.openStream.bind(stt);
+  vi.spyOn(stt, 'openStream').mockImplementationOnce(async (options, handlers) => {
+    const stream = await openStream(options, handlers);
+    entered.resolve();
+    await finish.promise;
+    return stream;
+  });
+  return { stt, entered, finish };
 }
 
 afterEach(async () => {
@@ -37,9 +53,16 @@ describe('upgrade checks', () => {
     expect(await TestClient.rejectedStatus(app!.url, { headers: { Origin: 'http://evil.example' } })).toBe(403);
   });
 
+  it('allows the served loopback origin when the backend chooses an ephemeral port', async () => {
+    const running = await boot();
+    await connect({ headers: { Origin: running.url } });
+    await connect({ headers: { Origin: `http://localhost:${running.port}` } });
+  });
+
   it('honours ALLOWED_ORIGINS from env', async () => {
-    await boot({ ALLOWED_ORIGINS: 'http://my.app' });
+    const running = await boot({ ALLOWED_ORIGINS: 'http://my.app' });
     expect(await TestClient.rejectedStatus(app!.url, { headers: { Origin: 'http://localhost:5173' } })).toBe(403);
+    expect(await TestClient.rejectedStatus(running.url, { headers: { Origin: running.url } })).toBe(403);
     await connect({ headers: { Origin: 'http://my.app' } });
   });
 
@@ -61,6 +84,51 @@ describe('ping / pong', () => {
 });
 
 describe('session.start', () => {
+  it('detaches and drains the provider if the socket closes during startup', async () => {
+    const { stt, entered, finish } = delayProviderOpen();
+    const running = await startTestApp({}, createFakeServices({ stt }));
+    app = running;
+    const c = await connect();
+    c.send(startMessage());
+    try {
+      await entered.promise;
+      c.close();
+      await c.waitClosed();
+      await vi.waitFor(() => expect(running.gateway.connectionCount).toBe(0));
+    } finally {
+      finish.resolve();
+    }
+    await vi.waitFor(() => expect(stt.current.ended).toBe(true));
+    const id = stt.openOptions[0]!.clientReferenceId!;
+    expect(running.context.sessions.get(id)?.state).toBe('detached');
+    expect(c.ofType('session.started')).toHaveLength(0);
+  });
+
+  it('drains an admitted startup in order and rejects a new start once shutdown begins', async () => {
+    const { stt, entered, finish } = delayProviderOpen();
+    const running = await startTestApp({}, createFakeServices({ stt }));
+    app = running;
+    const accepted = await connect();
+    const rejected = await connect();
+    accepted.send(startMessage());
+    try {
+      await entered.promise;
+      void running.close();
+      rejected.send(startMessage());
+      expect(await rejected.waitFor('error')).toMatchObject({ fatal: true, error: { code: 'INVALID_STATE', retryable: true } });
+      expect(stt.streams).toHaveLength(1);
+      expect(accepted.ofType('session.ended')).toHaveLength(0);
+    } finally {
+      finish.resolve();
+    }
+
+    const started = await accepted.waitFor('session.started');
+    expect(await accepted.waitFor('session.ended')).toMatchObject({ sessionId: started.sessionId, reason: 'server_shutdown' });
+    expect((await accepted.waitClosed()).code).toBe(1001);
+    expect(stt.current.ended).toBe(true);
+    expect(await running.context.store.load(started.sessionId)).toMatchObject({ state: 'ended', endReason: 'server_shutdown' });
+  });
+
   it('replies session.started then status, using mock services', async () => {
     await boot();
     const c = await connect();

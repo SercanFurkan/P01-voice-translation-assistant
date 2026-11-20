@@ -1,46 +1,71 @@
 # Proje Durumu — P01 Voice Translation Meeting Assistant
 
-Son güncelleme: 2026-11-20 (lider). Kullanım limiti nedeniyle duraklatıldı; buradan devam edilecek.
+Son güncelleme 2026-11-20. Codex geçişi ve yerel mock MVP teslimi tamamlandı.
 
 ## Özet
-- Faz 0 (kurulum) ✅ · Faz 1 (mimari) ✅ · Faz 2 (geliştirme) ✅ · **Faz 3 (doğrulama) ⏳ başlamadı** · Faz 4 (teslim) ⏳
-- Kök `npm test`: **41 dosya, 630 test geçiyor** (mock modda, `.env` ve ağ olmadan).
-- Kök `npm run typecheck`: **kırmızı**. Yalnızca `shared/` paketi kırık (aşağıda K1).
-- Çalışma ağacı temiz; her şey commit'li (20 commit, push yok).
-- Aktif takım üyesi: **yok** (hepsi kapatıldı).
+
+- Claude devrindeki **41 dosya, 630 test** yeniden çalıştırıldı ve geçti. Son birleşik koşuda **42 dosya, 661 test** geçti. Yerel soket testleri onaylanan izinle çalıştırıldı.
+- `npm run typecheck` beş workspace’te, `npm run build` production derlemesinde ve `git diff --check` değişikliklerde geçti. Doğrulama Node.js 20.20.1 ve npm 10.8.2 ile yapıldı.
+- Codex CLI 0.171.0 proje katmanını ve üç alt ajan sınırını yükledi. Liderin `gpt-6.2-sol` / `high` ayarı etkin turn kaydından doğrulandı. Altı uzman rolü proje TOML dosyalarında tanımlı. Bu oturumda gerçek görevler yerleşik spawn ve mesaj araçları üzerinden, görev bazlı model ve effort ile yürütüldü.
+- Chrome dev ve production başlangıçlarında sentetik mikrofon gerçek AudioWorklet’e bağlandı. Her iki modda 3.200 baytlık PCM kareleri yaklaşık 100 ms aralıkla gönderildi. Tarayıcıda mock altyazı ve özet görüntülendi, REST üzerinden indirmeler alındı.
 
 ## Kullanıcı kararları
 - STT servisi: **Soniox** (`stt-rt-v6`) onaylandı. Kullanıcı bakiye yükleyecek.
 - `.env.example` lider tarafından `docs/env.example`'dan kopyalandı (kullanıcı onayıyla); izin kuralı değişmedi.
-- Gerekli anahtarlar: `SONIOX_API_KEY` (console.soniox.com → API Keys), `ANTHROPIC_API_KEY` (platform.claude.com → Settings → API keys). Henüz `.env` yok.
+- Kullanıcı `SONIOX_API_KEY` ve `ANTHROPIC_API_KEY` değerlerini yerel `.env` dosyasına girdi. Uygulama yükleyicisi ikisini de okudu. Dosya `600` izinli ve Git tarafından yok sayılıyor. `MOCK_MODE=true`.
 
-## Bitenler
-| Alan | Görevler | Testler | Not |
-|---|---|---|---|
-| Mimari | ARCHITECTURE.md, DECISIONS.md, shared/src/protocol.ts, .env.example | — | |
-| speech | S1–S5 + S6 betikleri (çalıştırılmadı) | 180 | Gerçek Soniox/Claude yolu sadece sahte sunucu/istemciyle test edildi |
-| backend | B1–B6 (+ `translation.draft`) | 218 | `npm run dev`, `npm start`, `createApp` hazır |
-| frontend | F1–F6 | 232 | Gerçek Chrome'da hiç denenmedi |
+## Tamamlanan görevler
+
+| Sahip | Sonuç | Doğrulama |
+|---|---|---|
+| Architect | K1 için `shared/tsconfig.json` kütüphanelerine `DOM` eklendi | Typecheck geçti |
+| QA Engineer | Q1/Q2, `tests/` üzerinden gerçek yerel HTTP/WS ve mock sağlayıcılar. PCM, altyazı, çeviri, özet, indirme, replay, hata, retry, resume ve grace expiry | 6 entegrasyon testi. Mock `pipelineMs` < 3 s |
+| Code Reviewer | Sözleşme, hata yönetimi, kaynak yaşam döngüsü ve Git geçmişinde olası anahtar sızıntısı incelendi | İşaretlenen eşleşmeler test fixture’larındaydı. Uygulama bulguları ilgili uzmanlara verildi |
+| Backend Developer | Başlangıçta kopan soket, shutdown kabulü ve STT bağlantı temizliği, eşzamanlı pause/resume/end, başarısız yazım onarımı, kapanış nedeni ve özel portta loopback origin | 227 test |
+| Frontend Developer | Geciken izinlerde capture temizliği, eşzamanlı sekme paylaşımı, başlangıç iptali ve bağlantı kopunca Stop isteğinin yeniden iletilmesi | 246 test |
+| Speech Engineer | Anthropic SDK debug loglaması iki adaptörde kapatıldı | 182 test, iki sentetik HTTP hata regresyonu |
+| Lead Orchestrator | [README](../README.md), workspace lockfile ve kilitli Vite/Vitest sürümlerine göre Node çalışma zamanı koşulu | Birleşik test, typecheck, build ve Chrome smoke geçti |
 
 ## Devam edenler
-- Yok.
 
-## Kalan görevler (öncelik sırasıyla)
-1. **K1 – shared typecheck düzeltmesi (mekanik, haiku):** `shared/tsconfig.json` içinde `AbortSignal` bulunamıyor
-   (`protocol.ts` 676, 705). Çözüm: `compilerOptions.lib`'e `"DOM"` eklemek (veya `"types": ["node"]`). Sahibi: architect.
-   Kabul: kökte `npm run typecheck` yeşil.
-2. **Faz 3 – QA (qa-engineer, sonnet):** `tests/` workspace + Q1 happy-path entegrasyon testi
-   (createApp, MOCK_MODE, PORT=0, geçici DATA_DIR; start → partial → final → translation.final `pipelineMs < 3000` → end → dosyalar → summary.ready → REST indirme)
-   ve Q2 hata senaryoları (MOCK_FAULTS ile STT kopması/replay, çeviri hata/red + retry, özet hatası + POST retry, resume snapshot, grace süresi).
-   Q3 (Playwright) kullanıcı/lider onayı olmadan yok.
-3. **Faz 3 – Kod incelemesi (code-reviewer, opus):** anahtar sızıntısı (`git log -p` dahil), sözleşmeye uyum, kaynak sızıntısı
-   (ses akışı, soket, zamanlayıcı), hata yönetimi. Bulgular dosya:satır + önem derecesi ile.
-4. Bulunan hatalar ilgili geliştiriciye geri görev (backend/speech/frontend, sonnet). Testler yeşil + kritik bulgu yok olana kadar döngü.
-5. **Tarayıcıda elle kontrol (frontend raporundan):** Meet sekmesi + mikrofon 100 ms/3200 B kare üretiyor mu; video track durdurulunca ses kesiliyor mu;
-   worklet dev/build'de yükleniyor mu; izin sırası (önce getDisplayMedia); macOS pencere paylaşımında `TAB_AUDIO_NOT_SHARED`; açık/koyu tema görünümü.
-6. **Gerçek anahtarla doğrulama (anahtarlar gelince):** `speech/scripts/stt-smoke.ts` ve `translate-eval.ts` → gerçek gecikme ölçümü (hedef ≤ 3 sn);
-   Haiku 5.5 `thinking: disabled` çağrısının 400 vermediğini teyit; Soniox `<end>/<fin>` zaman alanları.
-7. **Faz 4:** README.md (backend sahibi; kurulum, `.env`, çalıştırma), final Türkçe rapor, tüm üyeleri kapat.
+- Kullanıcı isteğiyle yerel sunucular kapatıldı. Yeniden başlatmak için [README](../README.md) içindeki yerel çalıştırma adımlarını kullanın. Aktif alt ajan görevi yok.
+
+## Arayüz yenilemesi
+
+- UI-01 Frontend Developer, UI-02 QA Engineer ve UI-03 Code Reviewer görevleri tamamlandı. Lider, ajan kullanım sınırı sonrasında son build ve tarayıcı doğrulamasını tamamladı.
+- Başlangıçta Türkçe kurulum, konuşulan dil ve çeviri dili, iki yönlü çeviri, ses kaynakları ve seçime bağlı izin açıklamaları sunuluyor. Canlı dökümde orijinal ve çeviri masaüstünde yan yana, küçük ekranda aynı satır içinde alt alta. Oturum sonunda döküm, özet, kararlar ve takip işleri ayrıldı.
+- Açık/koyu temalar, belirgin klavye odağı, ekran okuyucu durum bildirimleri ve sağdan sola metin desteği gözden geçirildi. İnceleme sonrası kontrol kenarlığı kontrastı, 320 px genişlikte dil adları, kesilmiş çeviri durumu ve kapanış sırasında geçersiz yeniden deneme eylemi düzeltildi. Tarayıcı simgesi eklendi ve BV-01 favicon 404 kapandı.
+- Frontend **246 test**, tam paket **42 dosyada 661 test**, beş workspace typecheck ve production build geçti. Backend ve ortak protokol diff’leri yenileme öncesiyle aynı.
+- Chrome 157’de son production build, yerel mock backend ile 1440 px masaüstü ve 390 px mobil genişlikte açık ve koyu temada geçti. 320 px kurulumda yatay taşma yok ve en uzun dil adları sığıyor. Klavye odağı, dil değiştirme, iki yönlü altyazı, mikrofon mute ile PCM farkı, sentetik sekme sesi, izin reddi ve yeniden paylaşım, geciken izin iptali, özet, indirme ve yeni oturum doğrulandı. Tarayıcı konsolunda hata yok.
+- Kurulum, canlı çeviri, mobil koyu tema ve özet ekran görüntüleri yerel `data/ui-review/` klasöründe.
+
+## Canlı API ön kontrolü
+
+- Etkin lider `gpt-6.2-sol` / `high`. Sağlayıcı fabrikası ağ çağrısı olmadan Soniox STT v6, Haiku 5.5 ve Opus 5.5 canlı adaptörlerini seçebildi. Çalışan yerel uygulamada üç sağlayıcı da mock.
+- Kullanıcının eklediği iki anahtarın birebir eşleşmesi için 191 çalışma dosyası ve 222 Git blob’u tarandı. Eşleşme, takip edilen özel `.env` dosyası veya Git geçmişinde özel `.env` yolu bulunmadı. Değerler çıktıya verilmedi.
+- Ön kontrolün ardından `npm test` 42 dosya, 661 test geçti. Typecheck ve build başarılı.
+- Kullanıcı tek ücretli oturumu 0,06 USD tahmini bütçe ve belirtilen çağrı sınırlarıyla onayladı. Sonuç aşağıda.
+
+## Canlı API doğrulaması
+
+20 Kasım 2026’da izole bir localhost oturumunda production build ve gerçek Chrome AudioWorklet kullanıldı. Ses kaynağı tek sentetik cümleydi. Tarayıcıdan 4,50 saniye PCM gönderildi.
+
+| Sağlayıcı | Gerçek kullanım | Liste fiyatı tahmini |
+|---|---|---|
+| Soniox STT v6 | 1 WebSocket bağlantısı, açılış denemesi dahil 5,00 s, 1 final transkript | ≈ 0,00017 USD, süre üzerinden |
+| Claude Haiku 5.5 | 1 HTTP 200, 148 giriş ve 31 çıkış tokenı | ≈ 0,00003 USD |
+| Claude Opus 5.5 | 1 HTTP 200, 1.070 giriş ve 221 çıkış tokenı, 2.048 çıkış sınırı | ≈ 0,00870 USD |
+
+- Tahmini toplam 0,00890 USD. Anthropic hesabı yanıtların bildirdiği token kullanımından, Soniox hesabı bağlantı süresi ve yaklaşık tarife üzerinden hesaplandı. Kesin hesap bakiyesi farkı ölçülmedi. Ücretli istek tekrarına veya model fallback’ine izin verilmedi. [Soniox fiyatları](https://soniox.com/pricing) · [Anthropic fiyatları](https://platform.claude.com/docs/en/about-claude/pricing)
+- Transkript “We agreed to review the draft on Friday.” Çeviri “Taslağı cuma günü gözden geçirmeyi kararlaştırdık.” Opus özeti cuma günü taslağın incelenmesi kararını ve aksiyonunu içerdi, sorumlu kişi belirtilmedi. Yapılandırılmış özet tarayıcıda görüntülendi. Oturum tamamlandı ve Markdown/TXT transkriptleri ile Markdown özetinin indirmeleri HTTP 200 döndürdü.
+- Tarayıcıda son sesli PCM bloğu ile çevirinin ilk görünümü arası yaklaşık **1,62 s**, tamamlanmış çeviri için **1,97 s**. Bu örnekte **≤ 3 s** hedefi karşılandı. Zaman damgaları AudioWorklet PCM blokları ve tarayıcıdaki görünür metnin çizim karelerinden alındı. Backend ayrı olarak 2,25 s pipeline gecikmesi raporladı.
+- Canlı koşuda sağlayıcı, uygulama veya WebSocket hatası oluşmadı. Başlangıçta önceden bilinen favicon 404 görüldü. Timeout, rate limit, bağlantı kopması ve yeniden bağlanma canlıda tetiklenmedi. Bunların kapsamı mock testleridir.
+- Canlı koşu sonrasında 42 dosyada 661 mock test, beş workspace’te typecheck ve production build geçti. Normal localhost uygulaması mock modda çalışıyor.
+
+## Kalan doğrulamalar
+
+1. Fiziksel mikrofon, gerçek Meet sekmesinin sesi ve macOS paylaşım seçicisi manuel doğrulama bekliyor. Chrome smoke testinde sentetik ses ve emüle mobil görünüm kullanıldı.
+2. Canlı akış ve gecikme tek sentetik örnekle doğrulandı. Gerçek toplantı sesinde, farklı dillerde ve uzun oturumlarda gecikme ölçülmedi.
 
 ## Bilinen küçük notlar (hata değil)
 - Mock STT yeniden bağlanınca senaryo metni baştan başlıyor (zaman çizelgesi doğru).
@@ -48,8 +73,6 @@ Son güncelleme: 2026-11-20 (lider). Kullanım limiti nedeniyle duraklatıldı; 
 - UI metinleri İngilizce; Türkçe istenirse `frontend/src/ui/messages.ts` tek nokta.
 - Özet zaman aşımı otomatik denenmiyor; kullanıcı "Retry summary" ile tekrarlar.
 
-## Sıradaki adım (devam ederken)
-1. architect'i **haiku** ile başlat → K1.
-2. Aynı anda qa-engineer (**sonnet**, isim `qa`) ve code-reviewer (**opus**, isim `reviewer`) başlat → Faz 3.
-3. Kurallar: install mutex (`until mkdir .npm-install.lock ...; rmdir .npm-install.lock`), commit'ler yalnız kendi yollarıyla
-   (`git commit -m "..." -- <yollar>`), `.env` okunmaz.
+## Çalışma kuralları
+
+Codex görev atamaları ve dosya sahipliği için [AGENTS.md](../AGENTS.md). Kök workspace bağımlılık değişikliklerini lider sıraya alır. Yerel `.env` içeriğine erişilmez.

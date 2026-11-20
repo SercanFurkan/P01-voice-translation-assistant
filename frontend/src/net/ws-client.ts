@@ -137,8 +137,8 @@ export class SessionClient {
   /** True after session.started / session.snapshot on the current socket. */
   private ready = false;
   private acceptingAudio = true;
+  /** A successful send does not confirm delivery. Keep the intent across reconnects. */
   private endRequested = false;
-  private pendingEnd = false;
   private sessionEnded = false;
   private fatalReceived = false;
   private userClosed = false;
@@ -264,14 +264,12 @@ export class SessionClient {
 
   /** User pressed Stop. If offline, the request is sent once the session is resumed. */
   end(): void {
+    if (this.endRequested || this.sessionEnded) return;
+    this.endRequested = true;
     this.acceptingAudio = false;
     this.audioBuffer = [];
     this.bufferedBytes = 0;
-    if (this.ready && this.trySend({ type: 'session.end' })) {
-      this.endRequested = true;
-    } else {
-      this.pendingEnd = true;
-    }
+    if (this.ready) this.trySend({ type: 'session.end' });
   }
 
   /** Ask the server to re-run a failed translation. Returns false if the socket is not open. */
@@ -344,8 +342,13 @@ export class SessionClient {
       case 'session.snapshot':
         this.attempt = 0;
         this.disconnectedAt = null;
-        if (message.state === 'ended' || message.state === 'failed') this.sessionEnded = true;
-        this.becomeReady();
+        if (message.state === 'active' || message.state === 'detached') {
+          this.becomeReady();
+        } else {
+          this.ready = false;
+          this.acceptingAudio = false;
+          this.sessionEnded = message.state === 'ended' || message.state === 'failed';
+        }
         break;
       case 'pong':
         this.clearPongTimer();
@@ -370,10 +373,7 @@ export class SessionClient {
   private becomeReady(): void {
     this.ready = true;
     this.flushAudio();
-    if (this.pendingEnd && this.trySend({ type: 'session.end' })) {
-      this.pendingEnd = false;
-      this.endRequested = true;
-    }
+    if (this.endRequested) this.trySend({ type: 'session.end' });
   }
 
   private flushAudio(): void {
@@ -400,7 +400,7 @@ export class SessionClient {
       this.setConnection('closed');
       return;
     }
-    if (this.fatalReceived || this.endRequested || this.sessionEnded) {
+    if (this.fatalReceived || this.sessionEnded) {
       // The session is over (or the server refused it): nothing to resume.
       this.setConnection('closed');
       return;

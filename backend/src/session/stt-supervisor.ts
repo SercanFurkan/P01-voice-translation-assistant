@@ -1,5 +1,6 @@
 import type {
   ErrorInfo,
+  SttCloseEvent,
   SttConnectionStatus,
   SttFinalEvent,
   SttPartialEvent,
@@ -18,6 +19,8 @@ export const DEFAULT_DOWN_AFTER_MS = 30_000;
 /** Soniox streams are capped at 300 min; rotate before that. */
 export const DEFAULT_ROTATE_AFTER_MS = 280 * 60_000;
 export const DEFAULT_RING_MS = 10_000;
+/** Allow the provider's 10 s handshake and 250 ms configuration window to finish during shutdown. */
+export const STT_OPEN_SHUTDOWN_WAIT_MS = 12_000;
 /** Gaps shorter than this (ms) between the resume point and the oldest buffered audio are not worth a warning. */
 const GAP_WARN_MS = 100;
 
@@ -49,7 +52,7 @@ interface Wrapper {
   /** Session-timeline ms of stream time 0. */
   offsetMs: number;
   accepting: boolean;
-  closed: boolean;
+  closed?: SttCloseEvent;
 }
 
 /**
@@ -66,7 +69,8 @@ export class SttSupervisor {
 
   private mode: Mode = 'running';
   private current: Wrapper | null = null;
-  private opening = false;
+  private draining: { wrapper: Wrapper; done: Promise<void> } | null = null;
+  private opening: Promise<void> | null = null;
   private _status: SttConnectionStatus = 'connecting';
   /** Session ms from which audio must be replayed into the next stream. */
   private resumePointMs = 0;
@@ -103,7 +107,7 @@ export class SttSupervisor {
   /** Initial connect. Rejects (nothing retried) if the stream cannot be opened. */
   async start(): Promise<void> {
     await this.openStream();
-    this.setStatus('connected');
+    if (this.current) this.setStatus('connected');
   }
 
   /** Audio from the client. Always buffered; forwarded while a stream is connected. */
@@ -118,7 +122,7 @@ export class SttSupervisor {
     if (this.mode !== 'running') return;
     this.mode = 'paused';
     this.clearTimers();
-    await this.detachCurrent(true);
+    await this.detachCurrent();
   }
 
   /** The client is back: reopen the stream and replay what is still buffered. */
@@ -134,21 +138,32 @@ export class SttSupervisor {
 
   /** Final flush for the end of the meeting. */
   async end(timeoutMs: number): Promise<void> {
-    if (this.mode === 'stopped') return;
     this.mode = 'stopped';
     this.clearTimers();
-    await this.detachCurrent(true, timeoutMs);
+    await this.detachCurrent(timeoutMs);
   }
 
-  abort(): void {
+  /** Stop immediately and return a bounded wait for any in-flight connection. */
+  abort(): Promise<void> | undefined {
     this.mode = 'stopped';
     this.clearTimers();
-    const w = this.current;
+    const w = this.current ?? this.draining?.wrapper;
     this.current = null;
-    if (w) {
+    if (w?.accepting) {
       w.accepting = false;
       w.stream.abort();
     }
+    const opening = this.opening;
+    if (!opening) return;
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        this.opts.log.warn('timed out waiting for speech connection shutdown');
+        resolve();
+      }, STT_OPEN_SHUTDOWN_WAIT_MS);
+      timer.unref();
+    });
+    return Promise.race([opening.catch(() => {}), timeout]).finally(() => clearTimeout(timer));
   }
 
   /* ------------------------------------------------------------------ */
@@ -167,43 +182,45 @@ export class SttSupervisor {
   }
 
   /**
-   * Stop forwarding audio to the current stream and close it. `flush` ends it gracefully so the last finals are
-   * delivered (events keep flowing until it is closed); otherwise it is aborted. The resume point becomes the
+   * Stop forwarding audio to the current stream and close it gracefully while its final events are delivered.
+   * Pause, rotation and end share the same drain when they overlap. The resume point becomes the
    * position where forwarding stopped when the flush completed, or the last final when it had to be aborted.
    */
-  private async detachCurrent(flush: boolean, timeoutMs = 3000): Promise<void> {
+  private detachCurrent(timeoutMs = 3000): Promise<void> | undefined {
+    if (this.draining) return this.draining.done;
     const w = this.current;
-    this.current = null;
-    const cutMs = this.totalMs;
     if (!w) return;
+    this.current = null;
+    const done = this.drainStream(w, this.totalMs, timeoutMs).finally(() => {
+      this.draining = null;
+    });
+    this.draining = { wrapper: w, done };
+    return done;
+  }
+
+  private async drainStream(w: Wrapper, cutMs: number, timeoutMs: number): Promise<void> {
     let flushed = false;
-    if (flush) {
-      let timer: NodeJS.Timeout | undefined;
-      const timeout = new Promise<'timeout'>((resolve) => {
-        timer = setTimeout(() => resolve('timeout'), timeoutMs);
-      });
-      try {
-        flushed = (await Promise.race([w.stream.end().then(() => 'done' as const), timeout])) === 'done';
-      } catch {
-        flushed = false;
-      } finally {
-        clearTimeout(timer);
-      }
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<false>((resolve) => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+    });
+    try {
+      flushed = await Promise.race([w.stream.end().then(() => w.closed?.reason !== 'error'), timeout]);
+    } catch {
+      /* Rejected ends use the same replay point as timed-out ones. */
+    } finally {
+      clearTimeout(timer);
     }
-    if (!flushed) w.stream.abort();
     w.accepting = false;
+    if (!flushed && !w.closed) w.stream.abort();
     this.resumePointMs = flushed ? cutMs : this.lastFinalEndMs;
   }
 
   /** Open a stream positioned at the resume point and replay buffered audio into it. Throws if the open fails. */
-  private async openStream(): Promise<void> {
-    if (this.opening) return;
-    this.opening = true;
-    try {
-      const oldest = this.ring.startMs;
-      const replayFrom = Math.max(this.resumePointMs, oldest);
-      const gapMs = replayFrom - this.resumePointMs;
-      const wrapper: Wrapper = { stream: undefined as unknown as SttStream, offsetMs: replayFrom, accepting: true, closed: false };
+  private openStream(): Promise<void> {
+    if (this.opening) return this.opening;
+    this.opening = (async () => {
+      const wrapper: Wrapper = { stream: undefined as unknown as SttStream, offsetMs: 0, accepting: false };
       const ev = this.opts.events;
       const stream = await this.opts.provider.openStream(this.opts.streamOptions, {
         onPartial: (e) => {
@@ -216,10 +233,10 @@ export class SttSupervisor {
           ev.onFinal(final);
         },
         onClose: (e) => {
-          wrapper.closed = true;
+          wrapper.closed = e;
+          wrapper.accepting = false;
           if (this.current !== wrapper) return; // closed by us (pause/end/rotate) or superseded
           this.current = null;
-          wrapper.accepting = false;
           if (e.reason === 'error') this.handleDrop(e.error ?? errorInfo('STT_STREAM_DROPPED', 'Speech stream closed.', true));
           else this.handleDrop(errorInfo('STT_STREAM_DROPPED', 'Speech stream closed unexpectedly.', true));
         },
@@ -231,15 +248,23 @@ export class SttSupervisor {
         stream.abort();
         return;
       }
+      if (wrapper.closed) {
+        throw wrapper.closed.error ?? errorInfo('STT_STREAM_DROPPED', 'Speech stream closed unexpectedly.', true);
+      }
+      const replayFrom = Math.max(this.resumePointMs, this.ring.startMs);
+      const gapMs = replayFrom - this.resumePointMs;
       if (gapMs > GAP_WARN_MS) {
         this.opts.events.onWarning(errorInfo('AUDIO_BUFFER_OVERFLOW', 'Some audio was skipped while the speech service was unavailable.'));
       }
+      wrapper.offsetMs = replayFrom;
+      wrapper.accepting = true;
       this.current = wrapper;
       for (const chunk of this.ring.sliceFrom(replayFrom)) stream.write(chunk);
       this.armRotation();
-    } finally {
-      this.opening = false;
-    }
+    })().finally(() => {
+      this.opening = null;
+    });
+    return this.opening;
   }
 
   private handleDrop(error: ErrorInfo): void {
@@ -291,7 +316,8 @@ export class SttSupervisor {
 
   private async tryReconnect(): Promise<void> {
     this.retryTimer = undefined;
-    if (this.mode !== 'running' || this.current) return;
+    if (this.draining) await this.draining.done;
+    if (this.mode !== 'running' || this.current || this.opening) return;
     try {
       await this.openStream();
       if (this.mode !== 'running' || !this.current) return;
@@ -326,7 +352,7 @@ export class SttSupervisor {
     this.rotateTimer = undefined;
     if (this.mode !== 'running' || !this.current) return;
     this.opts.log.info('rotating stt stream');
-    await this.detachCurrent(true);
+    await this.detachCurrent();
     if (this.mode !== 'running') return;
     this.attempt = 0;
     this.schedule(0);

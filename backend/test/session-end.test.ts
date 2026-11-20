@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { MeetingSummary, Summarizer, SummaryRequest } from '@p01/shared';
@@ -35,6 +35,32 @@ function scriptedSummarizer() {
 const dirOf = (h: Awaited<ReturnType<typeof openHarness>>) => join(h.deps.config.dataDir, 'sessions', h.session.id);
 
 describe('end flow: drain order', () => {
+  it('waits for an active detach drain before persisting a trailing final', async () => {
+    const h = await openHarness({ config: { bidirectional: false } });
+    const stream = h.stt.current;
+    const finish = deferred<void>();
+    const end = stream.end.bind(stream);
+    stream.onEndEmit = () => stream.final('Trailing final.', 'en', 0, 100);
+    const endStream = vi.spyOn(stream, 'end').mockImplementation(async () => {
+      await finish.promise;
+      await end();
+    });
+    h.session.detach();
+    h.session.attach(h.sink);
+    const ending = h.session.end('server_shutdown');
+    try {
+      await tick();
+      expect(h.sink.ofType('session.ended')).toHaveLength(0);
+    } finally {
+      finish.resolve();
+      await ending;
+    }
+    expect(endStream).toHaveBeenCalledTimes(1);
+    expect(h.stt.streams).toHaveLength(1);
+    expect(h.sink.ofType('session.ended')[0]).toMatchObject({ segmentCount: 1 });
+    expect((await h.store.load(h.session.id))?.segments.map((segment) => segment.text)).toEqual(['Trailing final.']);
+  });
+
   it('flushes trailing STT finals, waits for translations, then sends session.ended (and only then the summary)', async () => {
     const { summarizer, calls } = scriptedSummarizer();
     const h = await openHarness({ summarizer });
@@ -137,6 +163,26 @@ describe('end flow: drain order', () => {
 });
 
 describe('end flow: persistence', () => {
+  it('repairs a pending segment append that fails during the end flow', async () => {
+    const h = await openHarness({ config: { bidirectional: false } });
+    await h.store.flush(h.session.id);
+    const segmentsPath = join(dirOf(h), 'segments.jsonl');
+    mkdirSync(segmentsPath); // The append fails while this path is a directory.
+    const appendSegment = h.store.appendSegment.bind(h.store);
+    const append = vi.spyOn(h.store, 'appendSegment').mockImplementationOnce(async (id, segment) => {
+      const written = await appendSegment(id, segment);
+      rmdirSync(segmentsPath);
+      return written;
+    });
+    h.stt.current.onEndEmit = () => h.stt.current.final('Preserved final.', 'en', 0, 100);
+
+    await h.session.end('server_shutdown');
+
+    await expect(append.mock.results[0]?.value).resolves.toBe(false);
+    expect(h.store.isDirty(h.session.id)).toBe(false);
+    expect((await h.store.load(h.session.id))?.segments.map((segment) => segment.text)).toEqual(['Preserved final.']);
+  });
+
   it('has transcript.md/.txt and session.json on disk when session.ended is sent', async () => {
     const h = await openHarness();
     h.stt.current.final('Merhaba dünya.', 'tr', 0, 2000);

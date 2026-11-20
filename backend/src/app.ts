@@ -1,7 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { SpeechServices } from '@p01/shared';
-import { parseConfig, type AppConfig, type Env } from './config';
+import { defaultAllowedOrigins, parseConfig, type AppConfig, type Env } from './config';
 import type { AppContext } from './context';
 import { createStaticHandler } from './http/static';
 import { Router } from './http/router';
@@ -77,6 +77,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   });
 
   const port = (server.address() as AddressInfo).port;
+  if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
   const host = config.host.includes(':') ? `[${config.host}]` : config.host;
   const url = `http://${host}:${port}`;
   log.info('server listening', {

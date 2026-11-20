@@ -36,7 +36,7 @@ export interface AudioContextLike {
 }
 
 export interface MixerLike {
-  init(workletUrl: string): Promise<void>;
+  init(workletUrl: string, signal?: AbortSignal): Promise<void>;
   addSource(kind: AudioSourceKind, stream: MediaStream): void;
   removeSource(kind: AudioSourceKind): void;
   setGain(kind: AudioSourceKind, value: number): void;
@@ -73,8 +73,9 @@ export class AudioMixer implements MixerLike {
     private readonly createNode: WorkletNodeFactory = createBrowserWorkletNode,
   ) {}
 
-  async init(workletUrl: string): Promise<void> {
+  async init(workletUrl: string, signal?: AbortSignal): Promise<void> {
     await this.ctx.audioWorklet.addModule(workletUrl);
+    signal?.throwIfAborted();
     const node = this.createNode(this.ctx);
     node.port.onmessage = (event) => {
       if (event.data instanceof ArrayBuffer) this.onFrame(event.data);

@@ -224,8 +224,9 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
     case 'local/notice': {
       const fatal = action.fatal ?? false;
       const notices = addNotice(state.notices, action.error, fatal);
+      const waitingForEnd = state.phase === 'ending' && state.sessionId !== null && action.error.code === 'CONNECTION_LOST';
       const phase =
-        fatal && state.phase !== 'ended' && state.phase !== 'idle' ? ('failed' as const) : state.phase;
+        fatal && !waitingForEnd && state.phase !== 'ended' && state.phase !== 'idle' ? ('failed' as const) : state.phase;
       return { ...state, notices, phase };
     }
 
@@ -266,7 +267,11 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         ...state,
         downloads: info.downloads,
         summaryStatus: info.summaryStatus,
+        serverState: info.state,
         phase: finished ? (info.state === 'failed' ? 'failed' : 'ended') : state.phase,
+        partial: finished ? null : state.partial,
+        draft: finished ? null : state.draft,
+        notices: finished ? withoutCodes(state.notices, ['CONNECTION_LOST']) : state.notices,
         ended: finished
           ? {
               endedAt: info.endedAt,
@@ -282,7 +287,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
     case 'session.started':
       return {
         ...initialSessionState,
-        phase: 'live',
+        phase: state.phase === 'ending' ? 'ending' : 'live',
         connection: state.connection === 'idle' ? 'connected' : state.connection,
         sessionId: action.sessionId,
         config: action.config,
@@ -294,10 +299,11 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         gaps: state.gaps,
       };
 
-    case 'session.snapshot':
+    case 'session.snapshot': {
+      const nextPhase = phaseForServerState(action.state);
       return {
         ...state,
-        phase: phaseForServerState(action.state),
+        phase: state.phase === 'ending' && nextPhase === 'live' ? 'ending' : nextPhase,
         sessionId: action.sessionId,
         config: action.config,
         startedAt: action.startedAt,
@@ -313,6 +319,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         summaryStatus: action.summaryStatus,
         notices: withoutCodes(state.notices, ['CONNECTION_LOST']),
       };
+    }
 
     case 'status': {
       let notices = state.notices;
@@ -403,6 +410,11 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
 
     case 'error': {
       if (action.error.code === 'INVALID_MESSAGE') return state; // dev-only, logged by the caller
+      // A resume rejection can arrive while the server is draining or after it persisted the session.
+      if (
+        action.fatal && state.phase === 'ending' && state.sessionId !== null &&
+        (action.error.code === 'SESSION_ENDED' || action.error.code === 'SESSION_NOT_FOUND')
+      ) return state;
       const phase =
         action.fatal && state.phase !== 'ended' && state.phase !== 'idle' ? ('failed' as const) : state.phase;
       return { ...state, notices: addNotice(state.notices, action.error, action.fatal), phase };

@@ -82,7 +82,8 @@ export class ClaudeSummarizer implements Summarizer {
 
   static fromApiKey(apiKey: string, options: Omit<ClaudeSummarizerOptions, 'client' | 'secrets'> = {}): ClaudeSummarizer {
     // maxRetries 0: we own retry timing. The SDK's own timeout is replaced by ours (long streams).
-    const client = new Anthropic({ apiKey, maxRetries: 0 });
+    // The SDK's debug logs include request and error bodies.
+    const client = new Anthropic({ apiKey, maxRetries: 0, logLevel: 'off' });
     return new ClaudeSummarizer({ ...options, client: client as unknown as SummarizerClient, secrets: [apiKey] });
   }
 

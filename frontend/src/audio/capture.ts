@@ -115,15 +115,22 @@ function stopStream(stream: MediaStream | null): void {
   stream?.getTracks().forEach((t) => t.stop());
 }
 
+const CAPTURE_NOT_RUNNING: ErrorInfo = {
+  code: 'INVALID_STATE',
+  message: 'Capture is not running.',
+  retryable: false,
+};
+
 export class AudioCapture {
+  private controller: AbortController | null = null;
   private ctx: AudioContextLike | null = null;
   private mixer: MixerLike | null = null;
   private micStream: MediaStream | null = null;
   private tabStream: MediaStream | null = null;
+  private tabRequest: Promise<ErrorInfo | null> | null = null;
   private tabEndedListener: (() => void) | null = null;
   private tabEndedTrack: MediaStreamTrack | null = null;
   private micEnabled = true;
-  private stopped = false;
 
   constructor(private readonly deps: AudioCaptureDeps) {}
 
@@ -143,17 +150,23 @@ export class AudioCapture {
         retryable: false,
       });
     }
-    this.stopped = false;
+    this.stop();
+    const controller = new AbortController();
+    this.controller = controller;
+    const { signal } = controller;
     const issues: ErrorInfo[] = [];
 
-    // 1. Synchronously, inside the click gesture.
-    this.ctx = this.deps.createContext();
-    const resumed = this.ctx.resume().catch(() => undefined);
-
     try {
+      // 1. Synchronously, inside the click gesture.
+      const ctx = this.deps.createContext();
+      this.ctx = ctx;
+      const resumed = ctx.resume().catch(() => undefined);
+
       // 2. Tab first: the picker needs transient user activation, a mic prompt could eat it.
       if (options.tab) {
         const tab = await this.acquireTab();
+        if (signal.aborted) stopStream(tab.stream);
+        signal.throwIfAborted();
         if (tab.stream) {
           this.attachTab(tab.stream);
         } else if (tab.error) {
@@ -164,35 +177,48 @@ export class AudioCapture {
 
       // 3. Mic. Failing here aborts the start (§8), except that tab-only never reaches this.
       if (options.mic) {
+        let stream: MediaStream;
         try {
           const getUserMedia = this.deps.mediaDevices.getUserMedia;
           if (typeof getUserMedia !== 'function') throw new Error('getUserMedia unavailable');
-          this.micStream = await getUserMedia.call(this.deps.mediaDevices, MIC_CONSTRAINTS);
+          stream = await getUserMedia.call(this.deps.mediaDevices, MIC_CONSTRAINTS);
         } catch (e) {
+          signal.throwIfAborted();
           throw new CaptureError(mapCaptureError(e, 'mic'));
         }
+        if (signal.aborted) stopStream(stream);
+        signal.throwIfAborted();
+        this.micStream = stream;
       }
 
       // 4. Graph.
       await resumed;
+      signal.throwIfAborted();
       const createMixer =
         this.deps.createMixer ?? ((ctx, onFrame) => new AudioMixer(ctx, onFrame));
-      this.mixer = createMixer(this.ctx, (frame) => {
-        if (!this.stopped) this.deps.onFrame(frame);
+      const mixer = createMixer(ctx, (frame) => {
+        if (!signal.aborted) this.deps.onFrame(frame);
       });
       try {
-        await this.mixer.init(this.deps.workletUrl);
+        await mixer.init(this.deps.workletUrl, signal);
+        signal.throwIfAborted();
       } catch {
+        mixer.dispose();
+        signal.throwIfAborted();
         throw new CaptureError({
           code: 'AUDIO_CAPTURE_FAILED',
           message: 'The audio processor could not be loaded.',
           retryable: true,
         });
       }
-      if (this.micStream) this.mixer.addSource('mic', this.micStream);
-      if (this.tabStream) this.mixer.addSource('tab', this.tabStream);
+      this.mixer = mixer;
+      if (this.micStream) {
+        mixer.setGain('mic', this.micEnabled ? 1 : 0);
+        mixer.addSource('mic', this.micStream);
+      }
+      if (this.tabStream) mixer.addSource('tab', this.tabStream);
     } catch (e) {
-      this.stop();
+      if (!signal.aborted) this.stop();
       throw e;
     }
     return { active: this.active, issues };
@@ -206,19 +232,39 @@ export class AudioCapture {
 
   /** Ask for tab audio again (after TAB_AUDIO_NOT_SHARED / TAB_AUDIO_ENDED). Needs a user gesture. */
   async reshareTab(): Promise<ErrorInfo | null> {
-    if (!this.mixer) {
-      return { code: 'INVALID_STATE', message: 'Capture is not running.', retryable: false };
-    }
+    const mixer = this.mixer;
+    const signal = this.controller?.signal;
+    if (!mixer || !signal) return CAPTURE_NOT_RUNNING;
+    if (this.tabRequest) return this.tabRequest;
     this.detachTab();
-    const tab = await this.acquireTab();
-    if (!tab.stream) return tab.error;
-    this.attachTab(tab.stream);
-    this.mixer.addSource('tab', tab.stream);
-    return null;
+    mixer.removeSource('tab');
+    const request = this.acquireTab()
+      .then((tab) => {
+        if (signal.aborted) {
+          stopStream(tab.stream);
+          return CAPTURE_NOT_RUNNING;
+        }
+        if (!tab.stream) return tab.error;
+        try {
+          mixer.addSource('tab', tab.stream);
+        } catch (e) {
+          stopStream(tab.stream);
+          return mapCaptureError(e, 'tab');
+        }
+        this.attachTab(tab.stream);
+        return null;
+      })
+      .finally(() => {
+        if (this.tabRequest === request) this.tabRequest = null;
+      });
+    this.tabRequest = request;
+    return request;
   }
 
   stop(): void {
-    this.stopped = true;
+    this.controller?.abort();
+    this.controller = null;
+    this.tabRequest = null;
     this.detachTab();
     stopStream(this.micStream);
     this.micStream = null;
@@ -277,7 +323,7 @@ export class AudioCapture {
     const track = stream.getAudioTracks()[0];
     if (!track) return;
     const listener = () => {
-      if (this.stopped || this.tabStream !== stream) return;
+      if (this.tabStream !== stream) return;
       this.detachTab();
       this.mixer?.removeSource('tab');
       this.deps.onIssue({

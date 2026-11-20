@@ -50,12 +50,15 @@ export function registerSummaryRoutes(router: Router): void {
 
   router.post('/api/sessions/:id/summary', async (ctx) => {
     const id = ctx.params.id ?? '';
-    const session = isValidSessionId(id) ? await ctx.app.sessions.getOrRestore(id) : null;
-    if (!session) {
+    const result = isValidSessionId(id) ? await ctx.app.sessions.requestSummary(id) : 'not_found';
+    if (result === 'not_found') {
       sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
       return;
     }
-    const result = session.startSummary();
+    if (result === 'shutting_down') {
+      sendApiError(ctx.res, 409, 'INVALID_STATE', 'The server is shutting down.', true);
+      return;
+    }
     if (result === 'invalid_state') {
       sendApiError(ctx.res, 409, 'INVALID_STATE', 'The session has not ended yet.');
       return;

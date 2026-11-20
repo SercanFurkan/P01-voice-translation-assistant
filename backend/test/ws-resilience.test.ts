@@ -151,9 +151,8 @@ describe('STT drop with mock faults', () => {
       [3000, 6000],
       [6000, 9000],
     ]);
-    const statuses = c.ofType('status').map((s) => s.stt);
-    expect(statuses).toEqual(expect.arrayContaining(['reconnecting', 'connected']));
-    expect(statuses.indexOf('reconnecting')).toBeLessThan(statuses.lastIndexOf('connected'));
+    const reconnecting = await c.waitFor('status', (message) => message.stt === 'reconnecting');
+    await c.waitFor('status', (message) => message.stt === 'connected' && c.messages.indexOf(message) > c.messages.indexOf(reconnecting));
     expect(c.ofType('error')).toEqual([]);
     // the open partial of the dropped stream was cleared before the replay
     const partials = c.ofType('transcript.partial');

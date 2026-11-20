@@ -28,53 +28,53 @@ function setup(over: Partial<SetupPanelProps> = {}) {
 describe('SetupPanel', () => {
   it('shows languages from /api/config with Turkish → English defaults', () => {
     setup();
-    const src = screen.getByLabelText('I speak') as HTMLSelectElement;
-    const tgt = screen.getByLabelText('Translate into') as HTMLSelectElement;
+    const src = screen.getByLabelText('Konuşulan dil') as HTMLSelectElement;
+    const tgt = screen.getByLabelText('Çeviri dili') as HTMLSelectElement;
     expect(src.value).toBe('tr');
     expect(tgt.value).toBe('en');
     expect(src.options).toHaveLength(configResponse.languages.length);
-    expect(Array.from(src.options).some((o) => o.textContent === 'Türkçe (Turkish)')).toBe(true);
+    expect(Array.from(src.options).some((o) => o.textContent === 'Türkçe')).toBe(true);
   });
 
   it('reports changes and swaps languages', () => {
     const props = setup();
-    fireEvent.change(screen.getByLabelText('Translate into'), { target: { value: 'de' } });
+    fireEvent.change(screen.getByLabelText('Çeviri dili'), { target: { value: 'de' } });
     expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, targetLanguage: 'de' });
-    fireEvent.click(screen.getByRole('button', { name: 'Swap languages' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dillerin yerini değiştir' }));
     expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, sourceLanguage: 'en', targetLanguage: 'tr' });
   });
 
   it('toggles bidirectional and the audio sources', () => {
     const props = setup();
-    fireEvent.click(screen.getByLabelText(/Translate both ways/));
+    fireEvent.click(screen.getByLabelText(/İki yönlü çeviri/));
     expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, bidirectional: false });
-    fireEvent.click(screen.getByLabelText(/Microphone/));
+    fireEvent.click(screen.getByLabelText(/Mikrofon/));
     expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, mic: false });
-    fireEvent.click(screen.getByLabelText(/Meeting tab audio/));
+    fireEvent.click(screen.getByLabelText(/Toplantı sekmesi/));
     expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, tab: false });
   });
 
   it('starts with the current values', () => {
     const props = setup();
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     expect(props.onStart).toHaveBeenCalledWith(defaults);
   });
 
   it('shows the tab-sharing how-to and the headphones hint when tab audio is on', () => {
     setup();
-    expect(screen.getByText(/Also share tab audio/)).toBeTruthy();
-    expect(screen.getByText(/Use headphones/)).toBeTruthy();
+    expect(screen.getByText(/sekme sesini paylaşma seçeneğini açın/)).toBeTruthy();
+    expect(screen.getByText(/Yankıyı önlemek için kulaklık/)).toBeTruthy();
   });
 
   it('hides tab hints when tab audio is off', () => {
     setup({ values: { ...defaults, tab: false } });
-    expect(screen.queryByText(/Use headphones/)).toBeNull();
+    expect(screen.queryByText(/Yankıyı önlemek için kulaklık/)).toBeNull();
   });
 
   it('blocks Start for identical languages', () => {
     const props = setup({ values: { ...defaults, targetLanguage: 'tr' } });
-    expect(screen.getByText('Choose two different languages.')).toBeTruthy();
-    const start = screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement;
+    expect(screen.getByText('İki farklı dil seçin.')).toBeTruthy();
+    const start = screen.getByRole('button', { name: 'Çeviriyi başlat' }) as HTMLButtonElement;
     expect(start.disabled).toBe(true);
     fireEvent.submit(start.closest('form') as HTMLFormElement);
     expect(props.onStart).not.toHaveBeenCalled();
@@ -82,39 +82,40 @@ describe('SetupPanel', () => {
 
   it('blocks Start without any audio source', () => {
     setup({ values: { ...defaults, mic: false, tab: false } });
-    expect(screen.getByText('Turn on at least one audio source.')).toBeTruthy();
-    expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText('En az bir ses kaynağını açın.')).toBeTruthy();
+    expect((screen.getByRole('button', { name: 'Çeviriyi başlat' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('non-Chromium browsers: tab option disabled with an explanation, mic-only start works', () => {
     const props = setup({ browser: firefox, values: { ...defaults, tab: true } });
-    const tab = screen.getByLabelText(/Meeting tab audio/) as HTMLInputElement;
+    const tab = screen.getByLabelText(/Toplantı sekmesi/) as HTMLInputElement;
     expect(tab.disabled).toBe(true);
     expect(tab.checked).toBe(false);
-    expect(screen.getByText(/microphone only/)).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    expect(screen.getByText(/bilgisayarda Chrome veya Edge/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     expect(props.onStart).toHaveBeenCalled();
   });
 
   it('warns on insecure pages', () => {
     setup({ browser: { ...chromium, secureContext: false } });
-    expect(screen.getByText(/secure page/)).toBeTruthy();
+    expect(screen.getByText(/localhost veya HTTPS/)).toBeTruthy();
   });
 
   it('disables Start while loading config or starting', () => {
     setup({ config: null });
-    expect((screen.getByRole('button', { name: 'Start' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Çeviriyi başlat' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('busy state', () => {
     setup({ busy: true });
-    expect((screen.getByRole('button', { name: 'Starting…' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole('button', { name: 'Başlatılıyor…' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it('shows a retryable error when /api/config fails', () => {
     const props = setup({ config: null, configError: 'Cannot reach the server.' });
-    expect(screen.getByRole('alert').textContent).toContain('Cannot reach the server.');
-    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByRole('alert').textContent).toContain('Sunucuya ulaşılamadı');
+    expect(screen.getByRole('alert').textContent).not.toContain('Cannot reach the server.');
+    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
     expect(props.onRetryConfig).toHaveBeenCalled();
   });
 });
