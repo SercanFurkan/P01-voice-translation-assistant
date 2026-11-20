@@ -7,7 +7,7 @@ import type {
 } from '@p01/shared';
 import { SpeechError } from '../errors';
 import { DEFAULTS } from '../env';
-import { sanitizeMessage } from '../stt/soniox/errors';
+import { abortedError, mapAnthropicError } from '../llm-errors';
 import { buildSystemPrompt, buildUserMessage, cleanTranslation } from './prompt';
 
 /* ------------------------------------------------------------------ */
@@ -93,7 +93,7 @@ export class ClaudeTranslator implements Translator {
     let lastError: SpeechError | undefined;
 
     for (let attempt = 1; attempt <= 2; attempt++) {
-      if (signal?.aborted) throw abortedError();
+      if (signal?.aborted) throw abortedError('translation');
       try {
         const text = await this.attempt(request, options);
         return {
@@ -190,76 +190,21 @@ export class ClaudeTranslator implements Translator {
     }
   }
 
-  /** Map SDK / network errors to ProviderError (ARCHITECTURE §6.3). */
   private mapError(e: unknown, timedOut: boolean, callerSignal: AbortSignal | undefined): SpeechError {
-    if (callerSignal?.aborted && !timedOut) return abortedError();
-    if (timedOut) {
-      return new SpeechError('TRANSLATION_TIMEOUT', `Translation timed out after ${this.timeoutMs} ms`, {
-        retryable: true,
-        cause: e,
-      });
-    }
-    const detail = (): string => sanitizeMessage(e instanceof Error ? e.message : String(e), this.secrets);
-
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
-      return new SpeechError('LLM_AUTH_FAILED', `Claude API rejected the API key (HTTP ${e.status}). Check ANTHROPIC_API_KEY`, {
-        retryable: false,
-        cause: e,
-      });
-    }
-    if (e instanceof Anthropic.PaymentRequiredError) {
-      return new SpeechError('LLM_AUTH_FAILED', 'Claude API reports a billing problem (HTTP 402). Check the account balance', {
-        retryable: false,
-        cause: e,
-      });
-    }
-    if (e instanceof Anthropic.RateLimitError || e instanceof Anthropic.OverloadedError) {
-      const retryAfterMs = retryAfterFromHeaders(e.headers);
-      return new SpeechError('TRANSLATION_RATE_LIMITED', `Claude API is rate limited or overloaded (HTTP ${e.status})`, {
-        retryable: true,
-        ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
-        cause: e,
-      });
-    }
-    if (e instanceof Anthropic.APIUserAbortError) {
-      return abortedError();
-    }
-    if (e instanceof Anthropic.APIConnectionTimeoutError) {
-      return new SpeechError('TRANSLATION_TIMEOUT', 'Claude API connection timed out', { retryable: true, cause: e });
-    }
-    if (e instanceof Anthropic.APIConnectionError) {
-      return new SpeechError('TRANSLATION_FAILED', `Cannot reach the Claude API: ${detail()}`, { retryable: true, cause: e });
-    }
-    if (e instanceof Anthropic.APIError) {
-      const status = e.status;
-      const retryable = status === undefined || status >= 500 || status === 408 || status === 409;
-      return new SpeechError('TRANSLATION_FAILED', `Claude API error (HTTP ${status ?? '?'}): ${detail()}`, {
-        retryable,
-        cause: e,
-      });
-    }
-    return new SpeechError('TRANSLATION_FAILED', `Translation failed: ${detail()}`, { retryable: false, cause: e });
+    return mapAnthropicError(e, {
+      use: 'translation',
+      timedOut,
+      timeoutMs: this.timeoutMs,
+      callerSignal,
+      secrets: this.secrets,
+    });
   }
-}
-
-function abortedError(): SpeechError {
-  return new SpeechError('TRANSLATION_FAILED', 'Translation aborted', { retryable: false });
-}
-
-/** `retry-after-ms` (ms) or `retry-after` (seconds); undefined if absent/invalid. */
-export function retryAfterFromHeaders(headers: Headers | undefined): number | undefined {
-  if (!headers) return undefined;
-  const ms = Number(headers.get('retry-after-ms'));
-  if (headers.get('retry-after-ms') && Number.isFinite(ms) && ms >= 0) return Math.round(ms);
-  const s = Number(headers.get('retry-after'));
-  if (headers.get('retry-after') && Number.isFinite(s) && s >= 0) return Math.round(s * 1000);
-  return undefined;
 }
 
 function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
   return new Promise<void>((resolve, reject) => {
     if (signal?.aborted) {
-      reject(abortedError());
+      reject(abortedError('translation'));
       return;
     }
     const timer = setTimeout(() => {
@@ -268,7 +213,7 @@ function sleep(ms: number, signal: AbortSignal | undefined): Promise<void> {
     }, ms);
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(abortedError());
+      reject(abortedError('translation'));
     };
     signal?.addEventListener('abort', onAbort, { once: true });
   });

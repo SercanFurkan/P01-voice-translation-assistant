@@ -6,7 +6,7 @@ import { MockSttProvider, MockSummarizer, MockTranslator, createSpeechServices, 
 describe('package exports', () => {
   it('exports exactly the documented public API', () => {
     expect(Object.keys(speech).sort()).toEqual(
-      ['MockSttProvider', 'MockSummarizer', 'MockTranslator', 'SpeechError', 'createSpeechServices', 'isProviderError'].sort(),
+      ['MockSttProvider', 'MockSummarizer', 'MockTranslator', 'createSpeechServices', 'isProviderError'].sort(),
     );
     expect(typeof isProviderError).toBe('function');
   });
@@ -58,5 +58,34 @@ describe('createSpeechServices selection', () => {
 
   it('invalid MOCK_FAULTS fails loudly', () => {
     expect(() => createSpeechServices({ MOCK_FAULTS: '{bad' })).toThrow(/MOCK_FAULTS/);
+  });
+});
+
+describe('createSpeechServices with real LLM services', () => {
+  it('ANTHROPIC_API_KEY (no network at construction) -> real translator + summarizer with env models', async () => {
+    const { ClaudeTranslator } = await import('../src/translate/claude-translator');
+    const { ClaudeSummarizer } = await import('../src/summary/claude-summarizer');
+    const s = createSpeechServices({
+      ANTHROPIC_API_KEY: 'sk-anthropic-test',
+      ANTHROPIC_TRANSLATION_MODEL: 'haiku-x',
+      ANTHROPIC_SUMMARY_MODEL: 'opus-x',
+    });
+    expect(s.translator).toBeInstanceOf(ClaudeTranslator);
+    expect(s.summarizer).toBeInstanceOf(ClaudeSummarizer);
+    expect(s.modes).toEqual({
+      stt: { provider: 'mock', mode: 'mock' },
+      translator: { model: 'haiku-x', mode: 'real' },
+      summarizer: { model: 'opus-x', mode: 'real' },
+    });
+    expect(JSON.stringify(s.modes)).not.toContain('sk-anthropic-test');
+  });
+
+  it('both keys -> everything real; MOCK_MODE=true overrides', () => {
+    const real = createSpeechServices({ SONIOX_API_KEY: 'a', ANTHROPIC_API_KEY: 'b' });
+    expect(real.modes.stt.mode).toBe('real');
+    expect(real.modes.translator.mode).toBe('real');
+    expect(real.modes.summarizer.mode).toBe('real');
+    const mock = createSpeechServices({ SONIOX_API_KEY: 'a', ANTHROPIC_API_KEY: 'b', MOCK_MODE: 'true' });
+    expect(mock.modes.stt.mode).toBe('mock');
   });
 });

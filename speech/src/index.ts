@@ -4,10 +4,11 @@ import type { EnvMap, SpeechEnv } from './env';
 import { MockSttProvider } from './stt/mock/mock-stt-provider';
 import { MockTranslator } from './translate/mock-translator';
 import { MockSummarizer } from './summary/mock-summarizer';
-import { SpeechError } from './errors';
+import { ClaudeSummarizer } from './summary/claude-summarizer';
+import { ClaudeTranslator } from './translate/claude-translator';
 import { SonioxSttProvider } from './stt/soniox/provider';
 
-export { isProviderError, SpeechError } from './errors';
+export { isProviderError } from './errors';
 export { MockSttProvider } from './stt/mock/mock-stt-provider';
 export { MockTranslator } from './translate/mock-translator';
 export { MockSummarizer } from './summary/mock-summarizer';
@@ -24,12 +25,17 @@ function createRealStt(env: SpeechEnv): SpeechServices['stt'] {
   });
 }
 function createRealTranslator(env: SpeechEnv): SpeechServices['translator'] {
-  void env;
-  throw new SpeechError('INTERNAL_ERROR', 'Real Claude translator is not implemented yet', { retryable: false });
+  return ClaudeTranslator.fromApiKey(env.anthropicApiKey as string, {
+    model: env.translationModel,
+    timeoutMs: env.translationTimeoutMs,
+  });
 }
 function createRealSummarizer(env: SpeechEnv): SpeechServices['summarizer'] {
-  void env;
-  throw new SpeechError('INTERNAL_ERROR', 'Real Claude summarizer is not implemented yet', { retryable: false });
+  return ClaudeSummarizer.fromApiKey(env.anthropicApiKey as string, {
+    model: env.summaryModel,
+    effort: env.summaryEffort,
+    timeoutMs: env.summaryTimeoutMs,
+  });
 }
 
 /**

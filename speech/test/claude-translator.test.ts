@@ -1,7 +1,8 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { describe, expect, it, vi } from 'vitest';
 import type { TranslationRequest } from '@p01/shared';
-import { ClaudeTranslator, retryAfterFromHeaders } from '../src/translate/claude-translator';
+import { ClaudeTranslator } from '../src/translate/claude-translator';
+import { retryAfterFromHeaders } from '../src/llm-errors';
 import { buildSystemPrompt, buildUserMessage, cleanTranslation } from '../src/translate/prompt';
 import { isProviderError } from '../src/errors';
 import { createFakeClient } from './helpers/fake-anthropic';
