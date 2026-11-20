@@ -1,0 +1,31 @@
+{
+  "name": "TR/EN code-switch inside one sentence, finished by <end>",
+  "messages": [
+    { "tokens": [
+      { "text": "Yarın", "start_ms": 100, "end_ms": 400, "confidence": 0.97, "is_final": false, "language": "tr" }
+    ] },
+    { "tokens": [
+      { "text": "Yarın", "start_ms": 100, "end_ms": 400, "confidence": 0.97, "is_final": true, "language": "tr" },
+      { "text": " deadline", "start_ms": 420, "end_ms": 900, "confidence": 0.9, "is_final": false, "language": "en" }
+    ] },
+    { "tokens": [
+      { "text": " deadline", "start_ms": 420, "end_ms": 900, "confidence": 0.9, "is_final": true, "language": "en" },
+      { "text": "'ı", "start_ms": 900, "end_ms": 1000, "confidence": 0.8, "is_final": true, "language": "tr" },
+      { "text": " cuma", "start_ms": 1050, "end_ms": 1400, "confidence": 0.96, "is_final": false, "language": "tr" }
+    ] },
+    { "tokens": [
+      { "text": " cuma", "start_ms": 1050, "end_ms": 1400, "confidence": 0.96, "is_final": true, "language": "tr" },
+      { "text": " gününe", "start_ms": 1400, "end_ms": 1800, "confidence": 0.95, "is_final": true, "language": "tr" },
+      { "text": " kadar", "start_ms": 1800, "end_ms": 2100, "confidence": 0.98, "is_final": true, "language": "tr" },
+      { "text": " merge", "start_ms": 2150, "end_ms": 2500, "confidence": 0.85, "is_final": true, "language": "en" },
+      { "text": " edelim", "start_ms": 2500, "end_ms": 2900, "confidence": 0.94, "is_final": true, "language": "tr" },
+      { "text": "<end>", "is_final": true }
+    ] }
+  ],
+  "expected": [
+    { "type": "partial", "event": { "text": "Yarın", "language": "tr", "startMs": 100 } },
+    { "type": "partial", "event": { "text": "Yarın deadline", "language": "en", "startMs": 100 } },
+    { "type": "partial", "event": { "text": "Yarın deadline'ı cuma", "language": "tr", "startMs": 100 } },
+    { "type": "final", "event": { "text": "Yarın deadline'ı cuma gününe kadar merge edelim", "language": "tr", "startMs": 100, "endMs": 2900, "confidence": 0.9188 } }
+  ]
+}

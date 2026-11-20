@@ -1,0 +1,23 @@
+{
+  "name": "two English sentences in one message batch; punctuation splits without waiting for <end>; <end> then adds nothing",
+  "messages": [
+    { "tokens": [
+      { "text": "Let's", "start_ms": 0, "end_ms": 300, "confidence": 0.99, "is_final": true, "language": "en" },
+      { "text": " begin", "start_ms": 300, "end_ms": 700, "confidence": 0.99, "is_final": true, "language": "en" },
+      { "text": ".", "start_ms": 700, "end_ms": 750, "confidence": 0.99, "is_final": true, "language": "en" },
+      { "text": " Any", "start_ms": 900, "end_ms": 1100, "confidence": 0.9, "is_final": true, "language": "en" },
+      { "text": " questions", "start_ms": 1100, "end_ms": 1600, "confidence": 0.9, "is_final": true, "language": "en" },
+      { "text": "?", "start_ms": 1600, "end_ms": 1650, "confidence": 0.9, "is_final": true, "language": "en" },
+      { "text": " No", "start_ms": 2000, "end_ms": 2200, "confidence": 0.8, "is_final": false, "language": "en" }
+    ] },
+    { "tokens": [
+      { "text": "<end>", "is_final": true }
+    ] }
+  ],
+  "expected": [
+    { "type": "final", "event": { "text": "Let's begin.", "language": "en", "startMs": 0, "endMs": 750, "confidence": 0.99 } },
+    { "type": "final", "event": { "text": "Any questions?", "language": "en", "startMs": 900, "endMs": 1650, "confidence": 0.9 } },
+    { "type": "partial", "event": { "text": "No", "language": "en", "startMs": 2000 } },
+    { "type": "partial", "event": { "text": "", "language": null, "startMs": 1650 } }
+  ]
+}

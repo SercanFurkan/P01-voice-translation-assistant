@@ -1,0 +1,18 @@
+{
+  "name": "manual finalize: finals then <fin>; the unfinished words are closed as a segment",
+  "messages": [
+    { "tokens": [
+      { "text": "Bütçe", "start_ms": 0, "end_ms": 400, "confidence": 0.95, "is_final": false, "language": "tr" },
+      { "text": " onaylandı", "start_ms": 400, "end_ms": 1000, "confidence": 0.9, "is_final": false, "language": "tr" }
+    ] },
+    { "tokens": [
+      { "text": "Bütçe", "start_ms": 0, "end_ms": 400, "confidence": 0.95, "is_final": true, "language": "tr" },
+      { "text": " onaylandı", "start_ms": 400, "end_ms": 1000, "confidence": 0.9, "is_final": true, "language": "tr" },
+      { "text": "<fin>", "is_final": true }
+    ] }
+  ],
+  "expected": [
+    { "type": "partial", "event": { "text": "Bütçe onaylandı", "language": "tr", "startMs": 0 } },
+    { "type": "final", "event": { "text": "Bütçe onaylandı", "language": "tr", "startMs": 0, "endMs": 1000, "confidence": 0.925 } }
+  ]
+}
