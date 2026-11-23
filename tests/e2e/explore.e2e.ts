@@ -188,6 +188,59 @@ async function noGarbage(page: Page, label: string) {
   if (/undefined|\[object|NaN/.test(body)) await bug(page, `garbage-${label}`, 'rendered text contains undefined/NaN/[object]');
 }
 
+
+const overlaps = (a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }) =>
+  a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+
+/** UB-08: at 390x844 the sticky Start button must not cover the notes-language control (checked after scrolling it into view). */
+async function assertSetupCtaClear(page: Page, label: string) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const group = page.getByRole('radiogroup', { name: T.notesLanguage });
+  await group.scrollIntoViewIfNeeded();
+  await sleep(300);
+  const g = await group.boundingBox(); const c = await startButton(page).boundingBox();
+  const bad = !!(g && c && overlaps(g, c));
+  ok(`UB-08 notes language not under sticky CTA (${label})`, bad ? 'BUG' : 'OK');
+  if (bad) await bug(page, 'UB-08-cta-covers-notes-language', `sticky start button ${JSON.stringify(c)} overlaps notes-language control ${JSON.stringify(g)} at 390x844`);
+  // Also with the control at the bottom of the viewport as the user scrolls down.
+  await group.evaluate((e) => e.scrollIntoView({ block: 'end' }));
+  await sleep(300);
+  const g2 = await group.boundingBox(); const c2 = await startButton(page).boundingBox();
+  if (g2 && c2 && overlaps(g2, c2)) await bug(page, 'UB-08-cta-covers-notes-language-bottom', `overlap when scrolled to block:end: ${JSON.stringify(g2)} vs ${JSON.stringify(c2)}`);
+}
+
+/** UB-10: focusing the skip link must overlay the page, not push the header down. */
+async function assertSkipLinkOverlays(page: Page) {
+  const header = page.locator('header').first();
+  const before = (await header.boundingBox())?.y ?? 0;
+  await page.keyboard.press('Tab');
+  const after = (await header.boundingBox())?.y ?? 0;
+  ok('UB-10 skip link overlays (no layout shift)', Math.abs(after - before) < 1 ? 'OK' : `BUG header moved ${after - before}px`);
+  if (Math.abs(after - before) >= 1) await bug(page, 'UB-10-skip-link-layout-shift', `header moved ${after - before}px when the skip link got focus`);
+}
+
+/** UB-07: the floating dock must not cover the newest transcript line once scrolled to the end. */
+async function assertDockClear(page: Page, label: string) {
+  const log_ = page.getByRole('log', { name: T.transcriptLive });
+  await log_.evaluate((e) => { e.scrollTop = e.scrollHeight; }).catch(() => undefined);
+  // No window scroll: the user follows the live transcript in the viewport where the dock floats.
+  await sleep(400);
+  const last = await segments(page).last().boundingBox();
+  const dock = await page.getByRole('group', { name: 'Oturum kontrolleri' }).boundingBox();
+  const bad = !!(last && dock && overlaps(last, dock));
+  ok(`UB-07 dock does not cover last transcript line (${label})`, bad ? 'BUG' : 'OK');
+  if (bad) await bug(page, 'UB-07-dock-covers-transcript', `dock ${JSON.stringify(dock)} overlaps last line ${JSON.stringify(last)}`);
+}
+
+/** UB-09: the "İş" (task) column of the action table must keep a readable width in the two-column view. */
+async function assertTaskColumnWide(page: Page) {
+  const th = page.getByRole('columnheader', { name: 'İş' }).first();
+  if (!(await th.count())) return;
+  const w = (await th.boundingBox())?.width ?? 0;
+  ok('UB-09 action table task column width', w >= 140 ? `OK (${Math.round(w)}px)` : `BUG ${Math.round(w)}px`);
+  if (w < 140) await bug(page, 'UB-09-task-column-squeezed', `"İş" column is only ${Math.round(w)}px wide in the 1440 "both" view`);
+}
+
 /* ---------------------------------------------------------------- scenarios */
 
 /** Setup screen: 1440/390/320 × light/dark audit, theme switch, every control. */
@@ -275,6 +328,8 @@ async function scenarioMain(browser: Browser, url: string) {
     ok(`mic toggle via visible label @${vw}`, (await mic.isChecked()) === false ? 'OK' : 'BUG');
     await page.getByText(T.mic, { exact: true }).first().click();
     await shot(page, `baseline/setup-ready-${vw}.png`);
+    if (vw === 390) { await assertSetupCtaClear(page, 'setup'); await shot(page, 'baseline/setup-390-cta-check.png'); }
+    if (vw === 1440) { await page.reload(); await page.waitForSelector('h1'); await assertSkipLinkOverlays(page); }
     await ctx.close();
   }
 }
@@ -316,6 +371,7 @@ async function scenarioNotes(browser: Browser, url: string) {
       await shot(page, `baseline/live-notes-toggled-${vw}-${scheme}.png`);
       if (after === 'false') await liveBtn.click();
     }
+    if (vw === 390) await assertDockClear(page, `${scheme}`);
     await audit(page, `live-${vw}`);
 
     // mute / unmute
@@ -372,6 +428,7 @@ async function scenarioNotes(browser: Browser, url: string) {
     for (const h of [T.keyPoints, T.decisions, T.actions, T.questions]) {
       if (!(await page.getByRole('heading', { name: h }).count())) await bug(page, `missing-section-${h}`, `notes section "${h}" missing`);
     }
+    if (vw === 1440) await assertTaskColumnWide(page);
     await shot(page, `baseline/ended-${vw}-${scheme}.png`);
     await audit(page, `ended-${vw}`);
 
