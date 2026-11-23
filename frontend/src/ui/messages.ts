@@ -44,7 +44,7 @@ export function describeError(error: ErrorInfo, fatal = false): NoticeText {
       return notice('error', 'Dil desteklenmiyor', 'Başka bir dil çifti seçip tekrar deneyin.', ['retry']);
     case 'UNSUPPORTED_PROTOCOL_VERSION':
     case 'INVALID_AUDIO_FORMAT':
-      return notice('error', 'Uygulama sunucuyla uyumlu değil', 'Güncel sürümü yüklemek için sayfayı yenileyin.');
+      return notice('error', 'Uygulama sunucuyla uyumlu değil', 'Güncel sürümü yüklemek için sayfayı yenileyin.', ['reload']);
     case 'STT_AUTH_FAILED':
       return notice('error', 'Konuşma tanıma hizmetine erişilemedi', 'Sunucudaki konuşma tanıma hizmetinin erişim ayarlarını kontrol edin.');
     case 'STT_QUOTA_EXCEEDED':
@@ -78,24 +78,30 @@ export function describeTranslationFailure(error: ErrorInfo | undefined): { text
   return { text: copy.transcript.unavailable, retryable: error?.retryable !== false };
 }
 
-export interface SummaryErrorText {
+export interface NotesErrorText {
   title: string;
   body: string;
   retryable: boolean;
 }
 
-export function describeSummaryError(error: ErrorInfo | null): SummaryErrorText {
+export function describeNotesError(error: ErrorInfo | null, languageName?: string): NotesErrorText {
   switch (error?.code) {
     case 'TRANSCRIPT_EMPTY':
-      return { title: 'Özetlenecek konuşma yok', body: 'Bu oturumda yazıya dökülen konuşma bulunamadı.', retryable: false };
-    case 'SUMMARY_TIMEOUT':
-      return { title: 'Özet zamanında tamamlanamadı', body: 'Dökümü indirebilir veya özeti yeniden oluşturabilirsiniz.', retryable: true };
-    case 'SUMMARY_REFUSED':
-      return { title: 'Bu döküm için özet oluşturulamadı', body: 'Toplantı dökümünü inceleyebilir veya indirebilirsiniz.', retryable: false };
+      return { title: 'Not çıkarılacak konuşma yok', body: 'Bu oturumda yazıya dökülen konuşma bulunamadı.', retryable: false };
+    case 'NOTES_TIMEOUT':
+      return { title: 'Notlar zamanında tamamlanamadı', body: 'Dökümü indirebilir veya notları yeniden oluşturabilirsiniz.', retryable: true };
+    case 'NOTES_REFUSED':
+      return { title: 'Bu döküm için not oluşturulamadı', body: 'Toplantı dökümünü inceleyebilir veya indirebilirsiniz.', retryable: false };
+    case 'NOTES_TRANSLATION_FAILED':
+      return {
+        title: languageName ? `${languageName} notlar hazırlanamadı` : 'Notlar çevrilemedi',
+        body: 'Diğer dildeki notlar etkilenmedi. Tekrar deneyebilirsiniz.',
+        retryable: true,
+      };
     case 'LLM_AUTH_FAILED':
-      return { title: 'Özet hizmetine erişilemedi', body: 'Özet hizmetinin erişim ayarlarını kontrol edip tekrar deneyin.', retryable: true };
+      return { title: 'Not hizmetine erişilemedi', body: 'Hizmetin erişim ayarlarını kontrol edip tekrar deneyin.', retryable: true };
     default:
-      return { title: 'Özet oluşturulamadı', body: 'Toplantı dökümünü inceleyebilir veya indirebilirsiniz.', retryable: error?.retryable ?? false };
+      return { title: 'Notlar oluşturulamadı', body: 'Toplantı dökümünü inceleyebilir veya indirebilirsiniz.', retryable: error?.retryable ?? false };
   }
 }
 

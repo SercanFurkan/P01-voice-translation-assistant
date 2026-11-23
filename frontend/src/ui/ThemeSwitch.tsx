@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { copy } from './copy';
 import { Icon, type IconName } from './Icon';
+import { Segmented } from './Segmented';
 import { THEME_PREFERENCES, type ThemePreference } from './theme';
 
 const OPTION_ICON: Record<ThemePreference, IconName> = { system: 'monitor', light: 'sun', dark: 'moon' };
@@ -15,7 +16,6 @@ export function ThemeSwitch({ value, onChange }: ThemeSwitchProps) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
-  const name = useId();
   const popoverId = useId();
 
   useEffect(() => {
@@ -53,23 +53,20 @@ export function ThemeSwitch({ value, onChange }: ThemeSwitchProps) {
       </button>
       {open && (
         <div className="theme-switch__popover" id={popoverId}>
-          <div className="segmented" role="radiogroup" aria-label={copy.theme.label}>
-            {THEME_PREFERENCES.map((option) => (
-              <label key={option} className="segmented__option">
-                <input
-                  type="radio"
-                  name={name}
-                  value={option}
-                  checked={value === option}
-                  onChange={() => onChange(option)}
-                />
-                <span className="segmented__label">
+          <Segmented
+            label={copy.theme.label}
+            value={value}
+            onChange={onChange}
+            options={THEME_PREFERENCES.map((option) => ({
+              value: option,
+              label: (
+                <>
                   <Icon name={OPTION_ICON[option]} />
                   {copy.theme[option]}
-                </span>
-              </label>
-            ))}
-          </div>
+                </>
+              ),
+            }))}
+          />
         </div>
       )}
     </div>

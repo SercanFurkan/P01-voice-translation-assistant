@@ -1,10 +1,12 @@
 import type { TranscriptDownloads } from '@p01/shared';
 import { copy } from './copy';
-import { DownloadLinks } from './EndPanel';
+import { DownloadMenu } from './DownloadMenu';
 import { Icon } from './Icon';
 
 export interface SessionToolbarProps {
   stage: 'starting' | 'live' | 'ending';
+  /** Short text shown in the dock while starting / ending. */
+  progress?: string;
   micAvailable: boolean;
   micMuted: boolean;
   tabActive: boolean;
@@ -12,13 +14,17 @@ export interface SessionToolbarProps {
   canReshareTab: boolean;
   downloads: TranscriptDownloads | null;
   audioLevel: number;
+  /** Shown as a toggle when the live notes panel exists. */
+  liveNotes?: { open: boolean; onToggle: () => void } | null;
   onStop: () => void;
   onToggleMic: () => void;
   onReshareTab: () => void;
 }
 
+/** The floating control dock: the only place for in-session actions. */
 export function SessionToolbar({
   stage,
+  progress,
   micAvailable,
   micMuted,
   tabActive,
@@ -26,6 +32,7 @@ export function SessionToolbar({
   canReshareTab,
   downloads,
   audioLevel,
+  liveNotes,
   onStop,
   onToggleMic,
   onReshareTab,
@@ -33,29 +40,45 @@ export function SessionToolbar({
   const starting = stage === 'starting';
   const stopping = stage === 'ending';
   return (
-    <div className="toolbar" role="group" aria-label={copy.live.controls}>
+    <div className="dock" role="group" aria-label={copy.live.controls} data-stage={stage}>
+      {(starting || stopping) && progress && (
+        <span className="dock__progress" role="status">
+          <span className="spinner" aria-hidden="true" />
+          {progress}
+        </span>
+      )}
       {stage === 'live' && (
-        <div className="toolbar__sources" role="group" aria-label={copy.live.audioSources}>
+        <div className="dock__sources" role="group" aria-label={copy.live.audioSources}>
           {micAvailable && (
             <button
               type="button"
-              className="btn mic-control"
+              className={`btn dock__mic${micMuted ? ' dock__mic--muted' : ''}`}
               aria-pressed={!micMuted}
               title={micMuted ? copy.live.unmute : copy.live.mute}
               onClick={onToggleMic}
             >
               <Icon name={micMuted ? 'muted' : 'microphone'} />
-              <span>{copy.setup.microphone}</span>
-              <span className="mic-control__status" aria-hidden="true">{micMuted ? copy.live.micOff : copy.live.micOn}</span>
+              <span className="btn__label">{copy.setup.microphone}</span>
+              <span className="dock__mic-state" aria-hidden="true">{micMuted ? copy.live.micOff : copy.live.micOn}</span>
             </button>
           )}
-          {tabActive && <span className="source-state"><Icon name="tab" />{copy.live.tabActive}</span>}
-          {canReshareTab ? (
-            <button type="button" className="btn" onClick={onReshareTab}><Icon name="tab" />{copy.actions.reshare}</button>
-          ) : tabRequested && !tabActive && (
-            <span className="source-state source-state--inactive"><Icon name="tab" />{copy.live.tabMissing}</span>
+          {tabActive && (
+            <span className="source-state">
+              <Icon name="tab" />
+              <span className="btn__label">{copy.live.tabActive}</span>
+            </span>
           )}
-          {(tabActive || (micAvailable && !micMuted)) && (
+          {canReshareTab ? (
+            <button type="button" className="btn" onClick={onReshareTab}>
+              <Icon name="tab" /><span className="btn__label">{copy.actions.reshare}</span>
+            </button>
+          ) : tabRequested && !tabActive && (
+            <span className="source-state source-state--inactive">
+              <Icon name="tab" />
+              <span className="btn__label">{copy.live.tabMissing}</span>
+            </span>
+          )}
+          {!(micAvailable && micMuted && !tabActive) && (tabActive || micAvailable) && (
             <span
               className="level"
               role="img"
@@ -67,9 +90,20 @@ export function SessionToolbar({
           )}
         </div>
       )}
-      {stopping && <span className="source-state"><Icon name="stop" />{copy.live.audioStopped}</span>}
-      <div className="toolbar__actions">
-        <DownloadLinks downloads={downloads} compact />
+      {stopping && <span className="source-state"><Icon name="stop" /><span className="btn__label">{copy.live.audioStopped}</span></span>}
+      <div className="dock__actions">
+        {liveNotes && (
+          <button
+            type="button"
+            className="btn"
+            aria-pressed={liveNotes.open}
+            title={copy.notes.toggleLive}
+            onClick={liveNotes.onToggle}
+          >
+            <Icon name="notes" /><span className="btn__label">{copy.notes.toggleLive}</span>
+          </button>
+        )}
+        <DownloadMenu downloads={downloads} />
         <button type="button" className={`btn ${starting ? '' : 'btn--danger'}`} onClick={onStop} disabled={stopping}>
           <Icon name={starting ? 'close' : 'stop'} />
           {starting ? copy.live.cancel : stopping ? copy.live.stopping : copy.live.stop}

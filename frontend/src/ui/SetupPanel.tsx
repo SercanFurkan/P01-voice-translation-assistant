@@ -4,6 +4,8 @@ import type { BrowserSupport } from '../audio/browser';
 import { copy } from './copy';
 import { Icon, type IconName } from './Icon';
 import { languageLabel } from './messages';
+import { effectiveNotesChoice } from '../state/notes-language';
+import { Segmented } from './Segmented';
 import type { SetupValues } from './settings';
 
 export interface SetupPanelProps {
@@ -72,9 +74,14 @@ export function SetupPanel({
   const ids = { src: useId(), tgt: useId(), problem: useId() };
   const languages = config?.languages ?? [];
   const problem = validateSetup(values, browser);
-  const disabled = !config || busy;
+  const loading = !config;
+  const disabled = loading || busy;
   const set = (patch: Partial<SetupValues>) => onChange({ ...values, ...patch });
   const options = languages.map(({ code }) => <option key={code} value={code}>{languageLabel(code, languages)}</option>);
+  const micOn = values.mic && browser.canCaptureMic;
+  const tabOn = values.tab && browser.canCaptureTab;
+  const notesChoice = effectiveNotesChoice(values.sourceLanguage, values.targetLanguage, values.notesLanguage);
+  const sameLanguage = values.sourceLanguage === values.targetLanguage;
 
   return (
     <section className="setup" aria-labelledby="setup-title">
@@ -82,24 +89,28 @@ export function SetupPanel({
         <h1 id="setup-title" ref={headingRef} tabIndex={-1}>{copy.setup.title}</h1>
         <p className="setup__lead">{copy.setup.description}</p>
         <p className="setup__privacy"><Icon name="shield" />{copy.setup.privacy}</p>
+        <ol className="setup__steps" aria-label={copy.setup.howTitle}>
+          {copy.setup.steps.map((step, index) => (
+            <li key={step}><span className="setup__step-number" aria-hidden="true">{index + 1}</span>{step}</li>
+          ))}
+        </ol>
       </div>
 
-      <div className="panel setup__panel">
+      <div className="card setup__panel">
         <h2>{copy.setup.settings}</h2>
         {notices}
 
         {configError !== null ? (
-          <div className="banner banner--error" role="alert">
-            <Icon name="warning" />
-            <div className="banner__text">
-              <strong>{copy.setup.configErrorTitle}</strong>
-              <span>{copy.setup.configErrorBody}</span>
-            </div>
+          <div className="empty-state" role="alert">
+            <span className="empty-state__icon"><Icon name="plug" /></span>
+            <h3 className="empty-state__title">{copy.setup.configErrorTitle}</h3>
+            <p className="empty-state__hint">{copy.setup.configErrorBody}</p>
             <button type="button" className="btn" onClick={onRetryConfig}>{copy.actions.retry}</button>
           </div>
         ) : (
           <form
             className="setup-form"
+            aria-busy={loading}
             onSubmit={(event) => {
               event.preventDefault();
               if (!problem && config && !busy) onStart(values);
@@ -107,7 +118,7 @@ export function SetupPanel({
           >
             <fieldset className="setup-group">
               <legend>{copy.setup.language}</legend>
-              <div className="lang-row">
+              <div className={`lang-row${loading ? ' is-loading' : ''}`}>
                 <div className="field">
                   <label htmlFor={ids.src}>{copy.setup.source}</label>
                   <select
@@ -144,10 +155,29 @@ export function SetupPanel({
               <Toggle
                 title={copy.setup.bidirectional}
                 description={values.bidirectional ? copy.setup.backTranslation : copy.setup.forwardTranslation}
+                icon="swap"
                 checked={values.bidirectional}
                 disabled={disabled}
                 onChange={(checked) => set({ bidirectional: checked })}
               />
+              {!sameLanguage && (
+                <div className="notes-language">
+                  <span className="notes-language__label">{copy.notes.language}</span>
+                  <Segmented
+                    label={copy.notes.language}
+                    value={notesChoice}
+                    disabled={disabled}
+                    block
+                    onChange={(choice) => set({ notesLanguage: choice })}
+                    options={[
+                      { value: values.sourceLanguage, label: languageLabel(values.sourceLanguage, languages) },
+                      { value: values.targetLanguage, label: languageLabel(values.targetLanguage, languages) },
+                      { value: 'both', label: copy.notes.both },
+                    ]}
+                  />
+                  <p className="hint">{copy.setup.notesLanguageHint}</p>
+                </div>
+              )}
             </fieldset>
 
             <fieldset className="setup-group setup-group--sources">
@@ -156,7 +186,7 @@ export function SetupPanel({
                 title={copy.setup.microphone}
                 description={copy.setup.microphoneDescription}
                 icon="microphone"
-                checked={values.mic && browser.canCaptureMic}
+                checked={micOn}
                 disabled={disabled || !browser.canCaptureMic}
                 onChange={(checked) => set({ mic: checked })}
               />
@@ -164,7 +194,7 @@ export function SetupPanel({
                 title={copy.setup.meetingTab}
                 description={copy.setup.meetingTabDescription}
                 icon="tab"
-                checked={values.tab && browser.canCaptureTab}
+                checked={tabOn}
                 disabled={disabled || !browser.canCaptureTab}
                 onChange={(checked) => set({ tab: checked })}
               />
@@ -173,16 +203,24 @@ export function SetupPanel({
                 <p className="setup-hint setup-hint--warning"><Icon name="warning" />{copy.setup.secure}</p>
               ) : !browser.canCaptureTab ? (
                 <p className="setup-hint"><Icon name="info" />{copy.setup.browser}</p>
-              ) : values.tab && (
-                <div className="setup-hint">
-                  <Icon name="headphones" />
-                  <div>
-                    <p>{copy.setup.tabInstruction}</p>
-                    <p>{copy.setup.headphones}</p>
-                  </div>
-                </div>
-              )}
+              ) : null}
             </fieldset>
+
+            {browser.secureContext && (micOn || tabOn) && (
+              <div className="explainer">
+                <p className="explainer__title">{copy.setup.permissionsTitle}</p>
+                <ol className="explainer__steps">
+                  {micOn && <li>{copy.setup.permissionMic}</li>}
+                  {tabOn && <li>{copy.setup.permissionTab}</li>}
+                </ol>
+                {micOn && tabOn && (
+                  <p className="explainer__note"><Icon name="headphones" />{copy.setup.headphones}</p>
+                )}
+                {micOn && !tabOn && (
+                  <p className="explainer__note"><Icon name="lock" />{copy.setup.permissionLock}</p>
+                )}
+              </div>
+            )}
 
             <div className="setup-form__footer">
               {problem && config && <p className="setup-problem" id={ids.problem} role="status">{problem}</p>}
@@ -191,11 +229,12 @@ export function SetupPanel({
                 className="btn btn--primary btn--large setup-form__start"
                 disabled={Boolean(problem) || disabled}
                 aria-describedby={problem && config ? ids.problem : undefined}
+                aria-busy={busy}
               >
                 {busy ? copy.setup.starting : copy.setup.start}
                 {busy ? <span className="spinner" aria-hidden="true" /> : <Icon name="right" />}
               </button>
-              {!config && <p className="hint" role="status">{copy.setup.loading}</p>}
+              {loading && <p className="hint" role="status">{copy.setup.loading}</p>}
             </div>
           </form>
         )}

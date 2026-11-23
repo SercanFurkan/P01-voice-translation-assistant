@@ -11,15 +11,18 @@ export interface TranscriptViewProps {
   draft: TranslationDraft | null;
   gaps: readonly AudioGapMarker[];
   languages?: readonly LanguageInfo[];
+  /** When given and not bidirectional, language tags move into the column headers instead of every row. */
+  session?: { sourceLanguage: LanguageCode; targetLanguage: LanguageCode; bidirectional: boolean } | null;
   mode?: 'preparing' | 'live' | 'ending' | 'finished';
   onRetryTranslation?: (segmentId: string) => void;
 }
 
 const FOLLOW_THRESHOLD_PX = 48;
 
-function SegmentColumn({ kind, code, languages, state, children }: {
+function SegmentColumn({ kind, code, languages, state, hideTag, children }: {
   kind: 'original' | 'translation';
   code?: LanguageCode | null;
+  hideTag?: boolean;
   languages?: readonly LanguageInfo[];
   state?: string;
   children: ReactNode;
@@ -28,9 +31,9 @@ function SegmentColumn({ kind, code, languages, state, children }: {
     <div className={`segment__cell segment__cell--${kind}`}>
       <div className="segment__details">
         <span className="segment__mobile-label">{copy.transcript[kind]}</span>
-        {code !== undefined && (
+        {code !== undefined && !hideTag && (
           <span className="lang-tag" title={languageLabel(code, languages)}>
-            <span aria-hidden="true">{code ? code.toUpperCase() : '—'}</span>
+            <span aria-hidden="true">{code ? code.toUpperCase() : '?'}</span>
             <span className="visually-hidden">{languageLabel(code, languages)}</span>
           </span>
         )}
@@ -45,7 +48,8 @@ function SegmentTime({ startMs }: { startMs: number }) {
   return <time className="segment__time" dateTime={`PT${startMs / 1000}S`}>{formatClock(startMs)}</time>;
 }
 
-function Translation({ segment, languages, finished, onRetry }: {
+function Translation({ segment, languages, finished, hideTag, onRetry }: {
+  hideTag?: boolean;
   segment: TranscriptSegment;
   finished: boolean;
   languages?: readonly LanguageInfo[];
@@ -82,7 +86,7 @@ function Translation({ segment, languages, finished, onRetry }: {
   }
 
   return (
-    <SegmentColumn kind="translation" code={translation?.language} languages={languages} state={state}>
+    <SegmentColumn kind="translation" code={translation?.language} languages={languages} state={state} hideTag={hideTag}>
       {message}
     </SegmentColumn>
   );
@@ -106,6 +110,7 @@ export function TranscriptView({
   draft,
   gaps,
   languages,
+  session,
   mode = 'live',
   onRetryTranslation,
 }: TranscriptViewProps) {
@@ -163,6 +168,13 @@ export function TranscriptView({
     ? copy.transcript.emptyEndedHint
     : mode === 'preparing' ? copy.transcript.emptyStartingHint : copy.transcript.emptyLiveHint;
 
+  const fixedColumns = session && !session.bidirectional ? session : null;
+  const tag = (code: LanguageCode) => (
+    <span className="lang-tag">
+      <span aria-hidden="true">{code.toUpperCase()}</span>
+    </span>
+  );
+
   return (
     <div className={`transcript-wrap${finished ? ' transcript-wrap--finished' : ''}`}>
       <div
@@ -176,8 +188,8 @@ export function TranscriptView({
       >
         <div className="transcript__columns" aria-hidden="true">
           <span>{copy.transcript.time}</span>
-          <span>{copy.transcript.original}</span>
-          <span>{copy.transcript.translation}</span>
+          <span>{copy.transcript.original}{fixedColumns && tag(fixedColumns.sourceLanguage)}</span>
+          <span>{copy.transcript.translation}{fixedColumns && tag(fixedColumns.targetLanguage)}</span>
         </div>
         {empty ? (
           <div className="transcript__empty">
@@ -192,10 +204,16 @@ export function TranscriptView({
               <Fragment key={segment.id}>
                 <li className="segment" data-segment-id={segment.id}>
                   <SegmentTime startMs={segment.startMs} />
-                  <SegmentColumn kind="original" code={segment.language} languages={languages}>
+                  <SegmentColumn kind="original" code={segment.language} languages={languages} hideTag={fixedColumns?.sourceLanguage === segment.language}>
                     <p className="original" lang={segment.language ?? undefined} dir="auto">{segment.text}</p>
                   </SegmentColumn>
-                  <Translation segment={segment} languages={languages} finished={finished} onRetry={onRetryTranslation} />
+                  <Translation
+                    segment={segment}
+                    languages={languages}
+                    finished={finished}
+                    hideTag={fixedColumns !== null && segment.translation?.language === fixedColumns.targetLanguage}
+                    onRetry={onRetryTranslation}
+                  />
                 </li>
                 {gapsBySegment.get(segment.id)?.map((gap) => <Gap key={gap.id} gap={gap} />)}
               </Fragment>
@@ -208,7 +226,7 @@ export function TranscriptView({
                 </SegmentColumn>
                 {draft?.segmentId === partial.segmentId ? (
                   <SegmentColumn kind="translation" code={draft.language} languages={languages} state={finished ? copy.transcript.incomplete : copy.transcript.interim}>
-                    <p className="translation translation--draft" lang={draft.language} dir="auto">{draft.text}</p>
+                    <p className="translation translation--draft" lang={draft.language} dir="auto">{draft.text}<span className="draft-caret" aria-hidden="true" /></p>
                   </SegmentColumn>
                 ) : (
                   <SegmentColumn kind="translation">

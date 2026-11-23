@@ -12,14 +12,14 @@ export interface BannersProps {
 export function Banners({ notices, onAction = {}, onDismiss }: BannersProps) {
   if (notices.length === 0) return null;
   return (
-    <div className="banners">
+    <div className="banners callouts">
       {notices.map((notice) => {
         const text = describeError(notice.error, notice.fatal);
         const buttons = text.actions.filter((action) => onAction[action]);
         return (
           <div
             key={notice.code}
-            className={`banner banner--${text.severity}`}
+            className={`banner callout banner--${text.severity}`}
             role={text.severity === 'error' ? 'alert' : 'status'}
             data-code={notice.code}
           >

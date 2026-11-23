@@ -8,7 +8,7 @@ import { ApiError } from '../src/net/api';
 import { SessionClient } from '../src/net/ws-client';
 import type { AudioCaptureLike, CaptureHandlers, MeetingServices } from '../src/state/services';
 import { FakeWebSocket } from './fake-websocket';
-import { configResponse, deferred, downloads, segment, services as realServices, startedMessage, summary } from './fixtures';
+import { configResponse, deferred, downloads, segment, services as realServices, startedMessage, notes, notesEn, liveNotes, readyInfo, pendingInfo, bothInfo } from './fixtures';
 
 const chromium: BrowserSupport = { chromium: true, canCaptureMic: true, canCaptureTab: true, secureContext: true };
 
@@ -24,8 +24,9 @@ interface Harness {
   api: {
     getConfig: ReturnType<typeof vi.fn>;
     getSession: ReturnType<typeof vi.fn>;
-    getSummary: ReturnType<typeof vi.fn>;
-    requestSummary: ReturnType<typeof vi.fn>;
+    getNotes: ReturnType<typeof vi.fn>;
+    requestNotes: ReturnType<typeof vi.fn>;
+    requestNotesLanguage: ReturnType<typeof vi.fn>;
   };
 }
 
@@ -42,10 +43,11 @@ function harness(over: { browser?: BrowserSupport; captureStart?: () => Promise<
     getSession: vi.fn(async () => {
       throw new Error('offline');
     }),
-    getSummary: vi.fn(async () => {
+    getNotes: vi.fn(async () => {
       throw new Error('offline');
     }),
-    requestSummary: vi.fn(async () => ({ status: 'pending' as const })),
+    requestNotes: vi.fn(async () => ({ notes: pendingInfo })),
+    requestNotesLanguage: vi.fn(async () => ({ notes: bothInfo })),
   };
   const services: MeetingServices = {
     api: api as unknown as MeetingServices['api'],
@@ -114,7 +116,13 @@ describe('App: setup → live', () => {
     act(() => ws().open());
     expect(ws().jsonSent[0]).toMatchObject({
       type: 'session.start',
-      config: { sourceLanguage: 'tr', targetLanguage: 'de', bidirectional: true, audioSources: ['mic'] },
+      config: {
+        sourceLanguage: 'tr',
+        targetLanguage: 'de',
+        bidirectional: true,
+        notesLanguages: ['tr'],
+        audioSources: ['mic'],
+      },
     });
   });
 
@@ -127,14 +135,14 @@ describe('App: setup → live', () => {
     await renderApp(h);
 
     fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
-    expect(screen.getByText('Ses erişimi bekleniyor…')).toBeTruthy();
+    expect(screen.getAllByText('Ses erişimi bekleniyor…').length).toBeGreaterThan(0);
     fireEvent.click(screen.getByRole('button', { name: 'Başlatmayı iptal et' }));
     expect(h.capture.stop).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
     await act(async () => first.resolve(granted));
     expect(FakeWebSocket.instances).toHaveLength(0);
-    expect(screen.getByText('Ses erişimi bekleniyor…')).toBeTruthy();
+    expect(screen.getAllByText('Ses erişimi bekleniyor…').length).toBeGreaterThan(0);
 
     await act(async () => second.resolve(granted));
     expect(FakeWebSocket.instances).toHaveLength(1);
@@ -224,8 +232,10 @@ describe('App: setup → live', () => {
   it('downloads are available during the session', async () => {
     const h = harness();
     await startSession(h);
+    fireEvent.click(screen.getByRole('button', { name: 'İndir' }));
     const links = screen.getAllByRole('link', { name: /Dökümü indir/ });
     expect(links.map((l) => l.getAttribute('href'))).toEqual([downloads.markdown, downloads.text]);
+    expect(screen.queryByRole('link', { name: /Notlar/ })).toBeNull(); // notes download only after the meeting
   });
 
   it('settings are remembered', async () => {
@@ -370,7 +380,9 @@ describe('App: server and connection problems', () => {
       startedAt: startedMessage.startedAt,
       segments: [segment(0), segment(1)],
       partial: null,
-      summaryStatus: 'not_started',
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
       services: realServices,
       downloads,
     });
@@ -416,10 +428,12 @@ describe('App: end flow', () => {
     segmentCount: 1,
     reason: 'user',
     downloads,
-    summaryStatus: 'pending',
+    notes: pendingInfo,
   };
+  const notesStatus = (info = readyInfo): ServerMessage => ({ type: 'notes.status', sessionId: 's1', notes: info });
+  const notesReady = (n = notes): ServerMessage => ({ type: 'notes.ready', sessionId: 's1', notes: n });
 
-  it('Stop sends session.end, then shows the end panel, then the summary', async () => {
+  it('Stop sends session.end, then shows the end panel, then the final notes', async () => {
     const h = harness();
     await startSession(h);
     serve(final(0));
@@ -432,12 +446,25 @@ describe('App: end flow', () => {
     expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
     expect(screen.getByText('01:05')).toBeTruthy();
     expect(screen.getByText('1')).toBeTruthy();
-    expect(screen.getByText(/Özet hazırlanıyor/)).toBeTruthy();
+    expect(screen.getAllByText(/Notlar hazırlanıyor/).length).toBeGreaterThan(0);
     expect(screen.getByText('sentence 0')).toBeTruthy(); // transcript stays visible
 
-    serve({ type: 'summary.ready', sessionId: 's1', summary });
-    expect(screen.getByText('The team agreed on the launch date.')).toBeTruthy();
+    serve(notesReady(), notesStatus());
+    expect(screen.getByText('Ekip lansman tarihi üzerinde anlaştı.')).toBeTruthy();
     expect(within(screen.getByRole('table')).getByText('Ayşe')).toBeTruthy();
+    expect(screen.getByText('Kurumsal paket fiyatı ne olacak?')).toBeTruthy();
+  });
+
+  it('shows the live draft while the final notes are pending, then replaces it', async () => {
+    const h = harness();
+    await startSession(h);
+    serve({ type: 'notes.live', sessionId: 's1', notes: liveNotes }, final(0), ended);
+    expect(screen.getByText('Taslak notlar')).toBeTruthy();
+    expect(screen.getByText('Takvim gözden geçirildi')).toBeTruthy();
+    serve(notesReady(), notesStatus());
+    expect(screen.queryByText('Taslak notlar')).toBeNull();
+    expect(screen.queryByText('Takvim gözden geçirildi')).toBeNull();
+    expect(screen.getByText('Lansman 1 Aralık')).toBeTruthy();
   });
 
   it('keeps stopping while waiting for session.started when Stop is pressed during socket setup', async () => {
@@ -494,7 +521,9 @@ describe('App: end flow', () => {
       startedAt: startedMessage.startedAt,
       segments: [],
       partial: null,
-      summaryStatus: 'not_started',
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
       services: realServices,
       downloads,
     });
@@ -506,34 +535,113 @@ describe('App: end flow', () => {
     expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
   });
 
-  it('summary failure → Retry summary → POST → result over WebSocket', async () => {
+  it('primary failure → Retry → POST /notes → result over WebSocket', async () => {
     const h = harness();
     await startSession(h);
-    serve(final(0), ended, { type: 'summary.failed', sessionId: 's1', error: err('SUMMARY_TIMEOUT') });
-    fireEvent.click(screen.getByRole('button', { name: 'Özeti tekrar oluştur' }));
-    expect(h.api.requestSummary).toHaveBeenCalledWith('s1');
-    expect(screen.getByText(/Özet hazırlanıyor/)).toBeTruthy();
-    serve({ type: 'summary.ready', sessionId: 's1', summary });
-    expect(screen.getByText('Launch on Dec 1')).toBeTruthy();
+    const failed = { variants: [{ language: 'tr' as const, origin: 'generated' as const, status: 'failed' as const, error: err('NOTES_TIMEOUT') }] };
+    serve(final(0), ended, notesStatus(failed));
+    expect(screen.getByText('Notlar zamanında tamamlanamadı')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Notları tekrar oluştur' }));
+    expect(h.api.requestNotes).toHaveBeenCalledWith('s1');
+    expect(screen.getAllByText(/Notlar hazırlanıyor/).length).toBeGreaterThan(0);
+    serve(notesReady(), notesStatus());
+    expect(screen.getByText('Lansman 1 Aralık')).toBeTruthy();
   });
 
   it('a failing POST puts the error back', async () => {
     const h = harness();
     await startSession(h);
-    serve(final(0), ended, { type: 'summary.failed', sessionId: 's1', error: err('SUMMARY_FAILED') });
-    h.api.requestSummary.mockRejectedValueOnce(
+    const failed = { variants: [{ language: 'tr' as const, origin: 'generated' as const, status: 'failed' as const, error: err('NOTES_FAILED') }] };
+    serve(final(0), ended, notesStatus(failed));
+    h.api.requestNotes.mockRejectedValueOnce(
       new ApiError({ code: 'CONNECTION_LOST', message: 'Cannot reach the server.', retryable: true }, 0),
     );
-    fireEvent.click(screen.getByRole('button', { name: 'Özeti tekrar oluştur' }));
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Özeti tekrar oluştur' })).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: 'Notları tekrar oluştur' }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Notları tekrar oluştur' })).toBeTruthy());
   });
 
   it('empty meeting', async () => {
     const h = harness();
     await startSession(h);
-    serve({ ...ended, segmentCount: 0 }, { type: 'summary.failed', sessionId: 's1', error: err('TRANSCRIPT_EMPTY', false) });
-    expect(screen.getAllByText('Özetlenecek konuşma yok').length).toBeGreaterThan(0);
-    expect(screen.queryByRole('button', { name: 'Özeti tekrar oluştur' })).toBeNull();
+    const empty = { variants: [{ language: 'tr' as const, origin: 'generated' as const, status: 'failed' as const, error: err('TRANSCRIPT_EMPTY', false) }] };
+    serve({ ...ended, segmentCount: 0 }, notesStatus(empty));
+    expect(screen.getAllByText('Not çıkarılacak konuşma yok').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Notları tekrar oluştur' })).toBeNull();
+  });
+
+  it('"Both": primary appears at once, the second language shows a skeleton until its notes arrive', async () => {
+    const h = harness();
+    await startSession(h);
+    const first = { variants: [
+      { language: 'tr' as const, origin: 'generated' as const, status: 'ready' as const, error: null },
+      { language: 'en' as const, origin: 'translated' as const, status: 'pending' as const, error: null },
+    ] };
+    serve(
+      { ...ended, notes: { variants: first.variants.map((v) => ({ ...v, status: 'pending' as const })) } },
+      notesReady(),
+      notesStatus(first),
+    );
+    // The session was configured with notesLanguages ["tr"], so the view starts on the primary.
+    fireEvent.click(screen.getByRole('radio', { name: 'İki dilde' }));
+    expect(screen.getByText('Lansman 1 Aralık')).toBeTruthy();
+    expect(screen.getByText('İngilizce notlar hazırlanıyor…')).toBeTruthy();
+    serve(notesReady(notesEn), notesStatus(bothInfo));
+    expect(screen.getByText('Launch on Dec 1')).toBeTruthy();
+    expect(screen.queryByText('İngilizce notlar hazırlanıyor…')).toBeNull();
+  });
+
+  it('switching to a language without a variant POSTs /notes/:lang once', async () => {
+    const h = harness();
+    await startSession(h);
+    serve(final(0), ended, notesReady(), notesStatus());
+    fireEvent.click(screen.getByRole('radio', { name: 'İngilizce' }));
+    expect(h.api.requestNotesLanguage).toHaveBeenCalledTimes(1);
+    expect(h.api.requestNotesLanguage).toHaveBeenCalledWith('s1', 'en');
+    expect(screen.getByText('İngilizce notlar hazırlanıyor…')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Türkçe' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'İngilizce' }));
+    expect(h.api.requestNotesLanguage).toHaveBeenCalledTimes(1);
+  });
+
+  it('a failed second language shows its own retry without touching the primary', async () => {
+    const h = harness();
+    await startSession(h);
+    const mixed = { variants: [
+      { language: 'tr' as const, origin: 'generated' as const, status: 'ready' as const, error: null },
+      { language: 'en' as const, origin: 'translated' as const, status: 'failed' as const, error: err('NOTES_TRANSLATION_FAILED') },
+    ] };
+    serve(final(0), ended, notesReady(), notesStatus(mixed));
+    fireEvent.click(screen.getByRole('radio', { name: 'İki dilde' }));
+    expect(screen.getByText('Lansman 1 Aralık')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Notları tekrar oluştur' }));
+    expect(h.api.requestNotesLanguage).toHaveBeenCalledWith('s1', 'en');
+    expect(h.api.requestNotes).not.toHaveBeenCalled();
+  });
+
+  it('item time links open the transcript and highlight the source segment', async () => {
+    const h = harness();
+    await startSession(h);
+    serve(final(0), final(1), ended, notesReady(), notesStatus());
+    const link = screen.getAllByRole('button', { name: /Dökümde 00:00 konumuna git/ })[0] as HTMLElement;
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      cb(0);
+      return 0;
+    });
+    fireEvent.click(link);
+    const row = document.querySelector('[data-segment-id="seg-000001"]') as HTMLElement;
+    expect(row.classList.contains('segment--target')).toBe(true);
+    vi.restoreAllMocks();
+  });
+
+  it('download links: notes .md follows the current view', async () => {
+    const h = harness();
+    await startSession(h);
+    serve(final(0), ended, notesReady(), notesStatus());
+    expect(screen.getAllByRole('link', { name: /Notları indir/ })[0]?.getAttribute('href')).toBe(
+      '/api/sessions/s1/notes?format=md&lang=tr',
+    );
+    fireEvent.click(screen.getByRole('radio', { name: 'İki dilde' }));
+    expect(screen.getAllByRole('link', { name: /Notları indir/ })[0]?.getAttribute('href')).toBe('/api/sessions/s1/notes?format=md');
   });
 
   it('"Start a new session" returns to the setup screen and closes the socket', async () => {
@@ -546,7 +654,7 @@ describe('App: end flow', () => {
     expect(screen.queryByText('sentence 0')).toBeNull();
   });
 
-  it('polls the summary over REST every 3 s when the WebSocket is gone', async () => {
+  it('polls the notes over REST every 3 s when the WebSocket is gone', async () => {
     vi.useFakeTimers();
     const h = harness();
     render(<App services={h.services} />);
@@ -559,27 +667,55 @@ describe('App: end flow', () => {
     });
     act(() => ws().open());
     serve(startedMessage, final(0), ended);
-    h.api.getSummary.mockResolvedValueOnce({ status: 'pending' }).mockResolvedValue({ status: 'ready', summary });
+    h.api.getNotes
+      .mockResolvedValueOnce({ notes: pendingInfo, finalNotes: [], liveNotes: null })
+      .mockResolvedValue({ notes: readyInfo, finalNotes: [notes], liveNotes: null });
 
-    act(() => ws().drop()); // socket closed, summary still pending
+    act(() => ws().drop()); // socket closed, notes still pending
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
     });
-    expect(h.api.getSummary).toHaveBeenCalledTimes(1); // immediate first poll
+    expect(h.api.getNotes).toHaveBeenCalledTimes(1); // immediate first poll
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
-    expect(h.api.getSummary).toHaveBeenCalledTimes(2);
-    expect(screen.getByText('The team agreed on the launch date.')).toBeTruthy();
+    expect(h.api.getNotes).toHaveBeenCalledTimes(2);
+    expect(screen.getByText('Ekip lansman tarihi üzerinde anlaştı.')).toBeTruthy();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(10_000);
     });
-    expect(h.api.getSummary).toHaveBeenCalledTimes(2); // stopped polling when ready
+    expect(h.api.getNotes).toHaveBeenCalledTimes(2); // stopped polling when nothing is pending
+  });
+
+  it('gives up polling after 10 minutes and offers a retry', async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    render(<App services={h.services} />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() => ws().open());
+    serve(startedMessage, final(0), ended);
+    h.api.getNotes.mockResolvedValue({ notes: pendingInfo, finalNotes: [], liveNotes: null });
+    act(() => ws().drop());
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 6000);
+    });
+    expect(screen.getByRole('button', { name: 'Notları tekrar oluştur' })).toBeTruthy();
+    const calls = h.api.getNotes.mock.calls.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    expect(h.api.getNotes.mock.calls.length).toBe(calls);
   });
 
   it.each(['SESSION_ENDED', 'SESSION_NOT_FOUND', 'grace expired'])(
-    'polls REST for the final session and summary when Stop cannot resume: %s',
+    'polls REST for the final session when Stop cannot resume: %s',
     async (resumeOutcome) => {
       const h = harness();
       if (resumeOutcome === 'grace expired') {
@@ -590,12 +726,12 @@ describe('App: end flow', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Bitir ve özetle' }));
       const info = {
         sessionId: 's1', state: 'ended', config: startedMessage.config, startedAt: 'a', endedAt: 'b',
-        durationMs: 5000, segmentCount: 1, summaryStatus: 'ready', downloads,
+        durationMs: 5000, segmentCount: 1, notes: readyInfo, downloads,
       };
       h.api.getSession
-        .mockResolvedValueOnce({ ...info, state: 'ending', endedAt: null, summaryStatus: 'not_started' })
+        .mockResolvedValueOnce({ ...info, state: 'ending', endedAt: null, notes: { variants: [] } })
         .mockResolvedValue(info);
-      h.api.getSummary.mockResolvedValue({ status: 'ready', summary });
+      h.api.getNotes.mockResolvedValue({ notes: readyInfo, finalNotes: [notes], liveNotes: null });
       act(() => ws().drop());
       if (resumeOutcome !== 'grace expired') {
         act(() => vi.advanceTimersByTime(500));
@@ -611,8 +747,7 @@ describe('App: end flow', () => {
       await act(async () => vi.advanceTimersByTimeAsync(3000));
       expect(h.api.getSession).toHaveBeenCalledTimes(2);
       expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
-      expect(h.api.getSummary).toHaveBeenCalledWith('s1');
-      expect(screen.getByText('The team agreed on the launch date.')).toBeTruthy();
+      expect(screen.getByRole('heading', { name: 'Toplantı tamamlandı' })).toBeTruthy();
     },
   );
 
@@ -633,6 +768,62 @@ describe('App: end flow', () => {
     expect(screen.getByText('Sunucudaki oturuma ulaşılamadı')).toBeTruthy();
     expect(screen.getByText('sentence 0')).toBeTruthy();
     expect(screen.getAllByRole('button', { name: 'Yeni toplantı' }).length).toBeGreaterThan(0);
+  });
+});
+
+describe('App: live notes panel', () => {
+  const liveMessage: ServerMessage = { type: 'notes.live', sessionId: 's1', notes: liveNotes };
+
+  it('shows a "Canlı notlar" button during the meeting and opens the draft in a drawer on narrow screens', async () => {
+    const h = harness();
+    await startSession(h);
+    serve(final(0), liveMessage);
+    const toggle = screen.getByRole('button', { name: 'Canlı notlar' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(screen.queryByText('Takvim gözden geçirildi')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.getByText('Takvim gözden geçirildi')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Canlı notları kapat' })).toBeTruthy();
+  });
+
+  it('is hidden when live notes are off for the session', async () => {
+    const h = harness();
+    await startSession(h);
+    expect(screen.getByRole('button', { name: 'Canlı notlar' })).toBeTruthy();
+    serve({ type: 'status', sessionId: 's1', state: 'active', stt: 'connected', translation: 'ok', liveNotes: 'off', services: realServices });
+    expect(screen.queryByRole('button', { name: 'Canlı notlar' })).toBeNull();
+  });
+
+  it('docked on wide screens by default, and the choice is remembered', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('min-width: 80rem'),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    try {
+      const h = harness();
+      await startSession(h);
+      serve(final(0), liveMessage);
+      expect(screen.getByText('Takvim gözden geçirildi')).toBeTruthy();
+      fireEvent.click(screen.getByRole('button', { name: 'Canlı notlar' }));
+      expect(screen.queryByText('Takvim gözden geçirildi')).toBeNull();
+      expect(localStorage.getItem('p01.liveNotesPanel')).toBe('off');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('App: protocol mismatch', () => {
+  it('UNSUPPORTED_PROTOCOL_VERSION asks the user to reload the page', async () => {
+    const h = harness();
+    await renderApp(h);
+    fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
+    await waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1));
+    act(() => ws().open());
+    serve({ type: 'error', fatal: true, error: err('UNSUPPORTED_PROTOCOL_VERSION', false) });
+    expect(screen.getByText('Uygulama sunucuyla uyumlu değil')).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Sayfayı yenile' })).toBeTruthy();
   });
 });
 

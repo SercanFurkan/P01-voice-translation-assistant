@@ -1,0 +1,62 @@
+import { useEffect, useRef, useState } from 'react';
+import type { LiveNotesHealth, MeetingNotes } from '@p01/shared';
+import { formatClock } from '../state/session-store';
+import { copy } from './copy';
+import { Icon } from './Icon';
+import { NotesDocument } from './NotesDocument';
+
+export interface LiveNotesPanelProps {
+  notes: MeetingNotes | null;
+  health: LiveNotesHealth | null;
+  /** Session start, used to show "updated at 00:41" as meeting time. */
+  startedAt: string | null;
+}
+
+const ANNOUNCE_EVERY_MS = 60_000;
+
+/** One polite announcement per batch of updates, at most once a minute (the panel itself is not a live region). */
+function useThrottledAnnouncement(stamp: string | null): string {
+  const [text, setText] = useState('');
+  const lastAt = useRef<number | null>(null);
+  useEffect(() => {
+    if (!stamp) return;
+    const now = Date.now();
+    if (lastAt.current !== null && now - lastAt.current < ANNOUNCE_EVERY_MS) return;
+    lastAt.current = now;
+    // A trailing no-break space makes the live region re-announce identical text.
+    setText((previous) => (previous === copy.notes.liveUpdated ? `${copy.notes.liveUpdated}\u00a0` : copy.notes.liveUpdated));
+  }, [stamp]);
+  return text;
+}
+
+/** Side panel with the draft notes of the running meeting. */
+export function LiveNotesPanel({ notes, health, startedAt }: LiveNotesPanelProps) {
+  const announcement = useThrottledAnnouncement(notes?.generatedAt ?? null);
+  const paused = health === 'degraded' || health === 'down';
+  let updated: string | null = null;
+  if (notes && startedAt) {
+    const delta = Date.parse(notes.generatedAt) - Date.parse(startedAt);
+    if (!Number.isNaN(delta)) updated = copy.notes.updatedAt(formatClock(delta));
+  }
+
+  return (
+    <section className="live-notes" aria-labelledby="live-notes-title">
+      <p className="visually-hidden" role="status">{announcement}</p>
+      <header className="live-notes__header">
+        <h2 id="live-notes-title"><Icon name="notes" />{copy.notes.live}</h2>
+        {updated && <span className="live-notes__updated">{updated}</span>}
+      </header>
+      {paused && (
+        <p className="callout banner banner--warning live-notes__paused" role="status">
+          <Icon name="warning" />
+          <span className="banner__text">{copy.notes.livePaused}</span>
+        </p>
+      )}
+      {notes ? (
+        <NotesDocument notes={notes} compact />
+      ) : (
+        <p className="live-notes__empty hint">{copy.notes.liveEmpty}</p>
+      )}
+    </section>
+  );
+}

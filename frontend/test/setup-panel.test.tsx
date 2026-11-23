@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BrowserSupport } from '../src/audio/browser';
 import { SetupPanel, validateSetup, type SetupPanelProps } from '../src/ui/SetupPanel';
@@ -7,7 +7,7 @@ import { configResponse } from './fixtures';
 
 const chromium: BrowserSupport = { chromium: true, canCaptureMic: true, canCaptureTab: true, secureContext: true };
 const firefox: BrowserSupport = { chromium: false, canCaptureMic: true, canCaptureTab: false, secureContext: true };
-const defaults: SetupValues = { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, mic: true, tab: true };
+const defaults: SetupValues = { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, mic: true, tab: true, notesLanguage: null };
 
 function setup(over: Partial<SetupPanelProps> = {}) {
   const props: SetupPanelProps = {
@@ -117,6 +117,49 @@ describe('SetupPanel', () => {
     expect(screen.getByRole('alert').textContent).not.toContain('Cannot reach the server.');
     fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
     expect(props.onRetryConfig).toHaveBeenCalled();
+  });
+});
+
+describe('SetupPanel: notes language and permission explainer', () => {
+  it('offers source / target / both with the default rule preselected (tr in the pair -> Turkish)', () => {
+    setup();
+    const group = screen.getByRole('radiogroup', { name: 'Not dili' });
+    const names = within(group).getAllByRole('radio').map((r) => r.closest('label')?.textContent);
+    expect(names).toEqual(['Türkçe', 'İngilizce', 'İki dilde']);
+    expect((within(group).getByRole('radio', { name: 'Türkçe' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('default is the target language when Turkish is not in the pair', () => {
+    setup({ values: { ...defaults, sourceLanguage: 'de', targetLanguage: 'en' } });
+    expect((screen.getByRole('radio', { name: 'İngilizce' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('reports the choice, including "both"', () => {
+    const props = setup();
+    fireEvent.click(screen.getByRole('radio', { name: 'İki dilde' }));
+    expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, notesLanguage: 'both' });
+    fireEvent.click(screen.getByRole('radio', { name: 'İngilizce' }));
+    expect(props.onChange).toHaveBeenLastCalledWith({ ...defaults, notesLanguage: 'en' });
+  });
+
+  it('a stored choice that no longer fits the pair falls back to the default', () => {
+    setup({ values: { ...defaults, sourceLanguage: 'de', targetLanguage: 'fr', notesLanguage: 'tr' } });
+    expect((screen.getByRole('radio', { name: 'Fransızca' }) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('explains only the permission prompts that apply', () => {
+    const { unmount } = render(<></>);
+    unmount();
+    setup({ values: { ...defaults, tab: false } });
+    expect(screen.getByText(/Mikrofon izni/)).toBeTruthy();
+    expect(screen.queryByText(/Paylaşım penceresinde/)).toBeNull();
+  });
+
+  it('config still loading: controls are disabled and a status explains why', () => {
+    setup({ config: null });
+    expect((screen.getByLabelText('Konuşulan dil') as HTMLSelectElement).disabled).toBe(true);
+    expect(screen.getByRole('status').textContent).toContain('Toplantı ayarları yükleniyor…');
+    expect(document.querySelector('form')?.getAttribute('aria-busy')).toBe('true');
   });
 });
 

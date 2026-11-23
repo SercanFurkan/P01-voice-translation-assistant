@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ErrorCode, ErrorInfo } from '@p01/shared';
 import { ERROR_CODES } from '@p01/shared';
 import { Banners } from '../src/ui/Banners';
-import { describeError, describeSummaryError, describeTranslationFailure } from '../src/ui/messages';
+import { describeError, describeNotesError, describeTranslationFailure } from '../src/ui/messages';
 import { ServiceModeBadge, StatusBar, mockServiceNames } from '../src/ui/StatusBar';
 import { mockServices, services } from './fixtures';
 
@@ -35,7 +35,14 @@ describe('StatusBar', () => {
   it('shows the MOCK badge and says what is simulated', () => {
     render(<ServiceModeBadge services={mockServices} />);
     const badge = screen.getByText('Deneme modu');
-    expect(badge.getAttribute('title')).toMatch(/Konuşma tanıma, Çeviri, Toplantı özeti/);
+    expect(badge.getAttribute('title')).toMatch(/Konuşma tanıma, Çeviri, Toplantı notları, Canlı notlar/);
+  });
+
+  it('live notes only count when enabled', () => {
+    const off = { ...mockServices, liveNotes: { model: 'mock', mode: 'mock' as const, enabled: false } };
+    expect(mockServiceNames(off)).toEqual(['Konuşma tanıma', 'Çeviri', 'Toplantı notları']);
+    render(<ServiceModeBadge services={off} />);
+    expect(screen.getByText('Deneme modu')).toBeTruthy(); // still "all simulated"
   });
 
   it('mockServiceNames lists only mock services', () => {
@@ -92,13 +99,14 @@ describe('describeError', () => {
     });
   });
 
-  it('summary errors', () => {
-    expect(describeSummaryError(info('TRANSCRIPT_EMPTY', false))).toMatchObject({
-      title: 'Özetlenecek konuşma yok',
+  it('notes errors', () => {
+    expect(describeNotesError(info('TRANSCRIPT_EMPTY', false))).toMatchObject({
+      title: 'Not çıkarılacak konuşma yok',
       retryable: false,
     });
-    expect(describeSummaryError(info('SUMMARY_TIMEOUT')).retryable).toBe(true);
-    expect(describeSummaryError(info('SUMMARY_REFUSED', false)).retryable).toBe(false);
+    expect(describeNotesError(info('NOTES_TIMEOUT')).retryable).toBe(true);
+    expect(describeNotesError(info('NOTES_REFUSED', false)).retryable).toBe(false);
+    expect(describeNotesError(info('NOTES_TRANSLATION_FAILED'), 'İngilizce').title).toBe('İngilizce notlar hazırlanamadı');
   });
 });
 

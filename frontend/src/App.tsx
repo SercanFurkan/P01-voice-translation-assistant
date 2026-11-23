@@ -2,19 +2,28 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_BIDIRECTIONAL, DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE } from '@p01/shared';
 import type { MeetingServices } from './state/services';
 import { useMeeting } from './state/use-meeting';
+import { AppBar } from './ui/AppBar';
 import { Banners } from './ui/Banners';
 import { copy } from './ui/copy';
-import { EndPanel } from './ui/EndPanel';
+import { Drawer } from './ui/Drawer';
+import { EndedScreen } from './ui/EndedScreen';
 import { Icon } from './ui/Icon';
+import { LiveNotesPanel } from './ui/LiveNotesPanel';
 import { languageLabel } from './ui/messages';
+import { PreparingSheet } from './ui/PreparingSheet';
 import { SessionToolbar } from './ui/SessionToolbar';
-import { loadSettings, saveSettings, type SetupValues } from './ui/settings';
+import {
+  loadLiveNotesPanel,
+  loadSettings,
+  saveLiveNotesPanel,
+  saveSettings,
+  type SetupValues,
+} from './ui/settings';
 import { SetupPanel, validateSetup } from './ui/SetupPanel';
-import { ServiceModeBadge, StatusBar } from './ui/StatusBar';
-import { SummaryPanel } from './ui/SummaryPanel';
-import { ThemeSwitch } from './ui/ThemeSwitch';
-import { useTheme } from './ui/use-theme';
+import { StatusBar } from './ui/StatusBar';
 import { TranscriptView } from './ui/TranscriptView';
+import { useMediaQuery } from './ui/use-media-query';
+import { useTheme } from './ui/use-theme';
 
 export function App({ services }: { services: MeetingServices }) {
   const meeting = useMeeting(services);
@@ -31,6 +40,7 @@ export function App({ services }: { services: MeetingServices }) {
         bidirectional: DEFAULT_BIDIRECTIONAL,
         mic: true,
         tab: browser.canCaptureTab,
+        notesLanguage: null,
       },
   );
 
@@ -69,6 +79,18 @@ export function App({ services }: { services: MeetingServices }) {
     previousScreen.current = screen;
   }, [screen]);
 
+  // Live notes panel: docked on wide screens, a drawer below that.
+  const docked = useMediaQuery('(min-width: 80rem)');
+  const [panelOpen, setPanelOpen] = useState(() => loadLiveNotesPanel());
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [headphonesDismissed, setHeadphonesDismissed] = useState(false);
+  useEffect(() => {
+    if (!running) {
+      setDrawerOpen(false);
+      setHeadphonesDismissed(false);
+    }
+  }, [running]);
+
   const canReshare = running && state.phase !== 'ending' && !meeting.starting;
   const endConnectionLost = state.phase === 'ending' && state.connection === 'closed';
   const bannerActions = {
@@ -82,6 +104,7 @@ export function App({ services }: { services: MeetingServices }) {
         }
       : undefined,
     'new-session': (!finished && state.phase === 'failed') || endConnectionLost ? meeting.newSession : undefined,
+    reload: () => window.location.reload(),
   };
 
   const banners = <Banners notices={state.notices} onAction={bannerActions} onDismiss={meeting.dismiss} />;
@@ -91,21 +114,38 @@ export function App({ services }: { services: MeetingServices }) {
   const ending = state.phase === 'ending';
   const stage = starting ? 'starting' : ending ? 'ending' : 'live';
 
+  const liveNotesAvailable = Boolean(state.config?.liveNotes) && state.liveNotesHealth !== 'off';
+  const showLiveNotes = running && !starting && liveNotesAvailable;
+  const notesOpen = docked ? panelOpen : drawerOpen;
+  const toggleNotes = () => {
+    if (docked) {
+      setPanelOpen((open) => {
+        saveLiveNotesPanel(!open);
+        return !open;
+      });
+    } else {
+      setDrawerOpen((open) => !open);
+    }
+  };
+  const notesPanel = (
+    <LiveNotesPanel notes={state.liveNotes} health={state.liveNotesHealth} startedAt={state.startedAt} />
+  );
+  const dockedPanel = showLiveNotes && docked && panelOpen;
+
+  const showHeadphones =
+    state.phase === 'live' && meeting.sources.tab && meeting.sources.mic && !meeting.micMuted && !headphonesDismissed;
+
   return (
     <div className="app" data-screen={screen}>
       <a className="skip-link" href="#main-content">{copy.app.skip}</a>
-      <header className="app-header">
-        <div className="app-header__inner">
-          <div className="brand">
-            <span className="brand__mark"><Icon name="wave" /></span>
-            <span className="brand__name" lang="en">{copy.app.name}</span>
-          </div>
-          <div className="app-header__controls">
-            <ServiceModeBadge services={state.services ?? config?.services ?? null} />
-            <ThemeSwitch value={theme.preference} onChange={theme.setPreference} />
-          </div>
-        </div>
-      </header>
+      <AppBar
+        phase={state.phase}
+        connection={state.connection}
+        startedAt={state.startedAt}
+        services={state.services ?? config?.services ?? null}
+        theme={theme.preference}
+        onThemeChange={theme.setPreference}
+      />
 
       <main className="app-main" id="main-content" tabIndex={-1}>
         {showSetup ? (
@@ -121,36 +161,63 @@ export function App({ services }: { services: MeetingServices }) {
             onStart={(next) => void meeting.start(next)}
             onRetryConfig={meeting.reloadConfig}
           />
+        ) : finished ? (
+          <EndedScreen meeting={meeting} languages={languages} headingRef={heading} banners={banners} />
         ) : (
-          <>
-            {running && (
-              <section className="live-session" aria-labelledby="live-title">
-                <header className="live-heading">
-                  <div>
-                    <h1 id="live-title" ref={heading} tabIndex={-1}>{copy.live.title}</h1>
-                    <p className="session-direction">
-                      <span>{languageLabel(direction.sourceLanguage, languages)}</span>
-                      <span aria-hidden="true"><Icon name={direction.bidirectional ? 'swap' : 'right'} /></span>
-                      <span className="visually-hidden">{direction.bidirectional ? copy.live.twoWay : copy.live.oneWay}</span>
-                      <span>{languageLabel(direction.targetLanguage, languages)}</span>
-                    </p>
-                  </div>
-                  <StatusBar
-                    connection={state.connection}
-                    stt={state.stt}
-                    translation={state.translationHealth}
-                    pipelineMs={state.lastPipelineMs}
-                  />
-                </header>
-                {banners}
-                {(starting || ending) && (
-                  <p className="session-progress" role="status">
-                    <span className="spinner" aria-hidden="true" />
-                    {ending ? copy.live.ending : meeting.starting ? copy.live.requesting : copy.live.connecting}
+          <div className={`live-layout${dockedPanel ? ' live-layout--notes' : ''}`}>
+            <section className="live-session" aria-labelledby="live-title">
+              <header className="live-heading">
+                <div>
+                  <h1 id="live-title" ref={heading} tabIndex={-1}>{copy.live.title}</h1>
+                  <p className="session-direction">
+                    <span>{languageLabel(direction.sourceLanguage, languages)}</span>
+                    <span aria-hidden="true"><Icon name={direction.bidirectional ? 'swap' : 'right'} /></span>
+                    <span className="visually-hidden">{direction.bidirectional ? copy.live.twoWay : copy.live.oneWay}</span>
+                    <span>{languageLabel(direction.targetLanguage, languages)}</span>
                   </p>
-                )}
+                </div>
+                <StatusBar
+                  connection={state.connection}
+                  stt={state.stt}
+                  translation={state.translationHealth}
+                  pipelineMs={state.lastPipelineMs}
+                />
+              </header>
+              {banners}
+              {showHeadphones && (
+                <div className="callout banner banner--info" role="status">
+                  <Icon name="headphones" />
+                  <div className="banner__text"><span>{copy.setup.headphones}</span></div>
+                  <button
+                    type="button"
+                    className="btn btn--ghost btn--icon"
+                    aria-label={copy.actions.dismiss(copy.setup.headphones)}
+                    onClick={() => setHeadphonesDismissed(true)}
+                  >
+                    <Icon name="close" />
+                  </button>
+                </div>
+              )}
+              {starting ? (
+                <PreparingSheet awaitingAudio={meeting.starting} tabRequested={values.tab && browser.canCaptureTab} />
+              ) : (
+                <TranscriptView
+                  segments={state.segments}
+                  partial={state.partial}
+                  draft={state.draft}
+                  gaps={state.gaps}
+                  languages={languages}
+                  session={state.config}
+                  mode={ending ? 'ending' : 'live'}
+                  onRetryTranslation={
+                    state.phase === 'live' && state.connection === 'connected' ? meeting.retryTranslation : undefined
+                  }
+                />
+              )}
+              <div className={`dock-wrap${dockedPanel ? ' dock-wrap--notes' : ''}`}>
                 <SessionToolbar
                   stage={stage}
+                  progress={ending ? copy.live.ending : starting ? (meeting.starting ? copy.live.requesting : copy.live.connecting) : undefined}
                   micAvailable={meeting.sources.mic}
                   micMuted={meeting.micMuted}
                   tabActive={meeting.sources.tab}
@@ -158,54 +225,20 @@ export function App({ services }: { services: MeetingServices }) {
                   canReshareTab={canReshare && meeting.sources.tabRequested && !meeting.sources.tab}
                   downloads={state.downloads}
                   audioLevel={meeting.audioLevel}
+                  liveNotes={showLiveNotes ? { open: notesOpen, onToggle: toggleNotes } : null}
                   onStop={meeting.stop}
                   onToggleMic={meeting.toggleMic}
                   onReshareTab={() => void meeting.reshareTab()}
                 />
-                {state.phase === 'live' && meeting.sources.tab && meeting.sources.mic && !meeting.micMuted && (
-                  <p className="live-hint"><Icon name="headphones" />{copy.setup.headphones}</p>
-                )}
-              </section>
+              </div>
+            </section>
+            {dockedPanel && <aside className="live-aside">{notesPanel}</aside>}
+            {showLiveNotes && !docked && (
+              <Drawer open={drawerOpen} label={copy.notes.live} onClose={() => setDrawerOpen(false)}>
+                {notesPanel}
+              </Drawer>
             )}
-
-            {finished && (
-              <>
-                <EndPanel
-                  ended={state.ended}
-                  downloads={state.downloads}
-                  failed={state.phase === 'failed'}
-                  headingRef={heading}
-                  onNewSession={meeting.newSession}
-                />
-                {banners}
-                {state.phase === 'ended' && (
-                  <SummaryPanel
-                    status={state.summaryStatus}
-                    summary={state.summary}
-                    error={state.summaryError}
-                    onRetry={meeting.retrySummary}
-                    markdownUrl={
-                      state.sessionId && state.summaryStatus === 'ready'
-                        ? (services.api.summaryMarkdownUrl?.(state.sessionId) ??
-                          `/api/sessions/${encodeURIComponent(state.sessionId)}/summary?format=md`)
-                        : null
-                    }
-                  />
-                )}
-                <h2 className="section-title">{copy.transcript.title}</h2>
-              </>
-            )}
-
-            <TranscriptView
-              segments={state.segments}
-              partial={state.partial}
-              draft={state.draft}
-              gaps={state.gaps}
-              languages={languages}
-              mode={finished ? 'finished' : starting ? 'preparing' : ending ? 'ending' : 'live'}
-              onRetryTranslation={state.phase === 'live' && state.connection === 'connected' ? meeting.retryTranslation : undefined}
-            />
-          </>
+          </div>
         )}
       </main>
     </div>

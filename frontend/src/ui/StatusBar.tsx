@@ -33,19 +33,27 @@ const TRANSLATION: Record<ServiceHealth, Status> = {
 
 const WAITING: Status = ['idle', copy.status.waiting];
 
+/** Services that are simulated, and how many services the session uses in total (live notes only when enabled). */
+function mockSummary(services: ServiceModes | null): { names: string[]; total: number } {
+  if (!services) return { names: [], total: 0 };
+  const checks: [boolean, boolean, string][] = [
+    [true, services.stt.mode === 'mock', copy.status.speech],
+    [true, services.translator.mode === 'mock', copy.status.translation],
+    [true, services.notes.mode === 'mock', copy.notes.title],
+    [services.liveNotes.enabled, services.liveNotes.mode === 'mock', copy.notes.live],
+  ];
+  const used = checks.filter(([enabled]) => enabled);
+  return { names: used.filter(([, mock]) => mock).map(([, , name]) => name), total: used.length };
+}
+
 export function mockServiceNames(services: ServiceModes | null): string[] {
-  if (!services) return [];
-  const names: string[] = [];
-  if (services.stt.mode === 'mock') names.push(copy.status.speech);
-  if (services.translator.mode === 'mock') names.push(copy.status.translation);
-  if (services.summarizer.mode === 'mock') names.push(copy.summary.title);
-  return names;
+  return mockSummary(services).names;
 }
 
 export function ServiceModeBadge({ services }: { services: ServiceModes | null }) {
-  const mocks = mockServiceNames(services);
+  const { names: mocks, total } = mockSummary(services);
   if (mocks.length === 0) return null;
-  const allMocks = mocks.length === 3;
+  const allMocks = mocks.length === total;
   const explanation = allMocks ? copy.status.mockExplanation : copy.status.mixedExplanation;
   const label = allMocks ? copy.status.mock : copy.status.mixed;
   const description = explanation(mocks.join(', '));
@@ -57,7 +65,7 @@ export function ServiceModeBadge({ services }: { services: ServiceModes | null }
   );
 }
 
-function Pill({ label, status, title }: { label: string; status: Status; title?: string }) {
+function Pill({ label, status, title, meta }: { label: string; status: Status; title?: string; meta?: string }) {
   const [level, text] = status;
   return (
     <li className={`pill pill--${level}`} title={title}>
@@ -65,6 +73,7 @@ function Pill({ label, status, title }: { label: string; status: Status; title?:
       <span className="pill__label">{label}</span>
       <span className="visually-hidden">: </span>
       <span className="pill__text">{text}</span>
+      {meta && <span className="pill__meta" aria-hidden="true">{meta}</span>}
     </li>
   );
 }
@@ -83,6 +92,7 @@ export function StatusBar({ connection, stt, translation, pipelineMs }: StatusBa
           label={copy.status.translation}
           status={translation ? TRANSLATION[translation] : WAITING}
           title={pipelineMs != null ? copy.status.latency(secondsFormatter.format(pipelineMs / 1000)) : undefined}
+          meta={pipelineMs != null ? `${secondsFormatter.format(pipelineMs / 1000)} sn` : undefined}
         />
       </ul>
     </div>
