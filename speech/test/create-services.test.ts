@@ -84,11 +84,14 @@ describe('createSpeechServices with real LLM services', () => {
   it('ANTHROPIC_API_KEY (no network at construction) -> real translator with env model', async () => {
     const { ClaudeTranslator } = await import('../src/translate/claude-translator');
     const { ClaudeNotesGenerator } = await import('../src/notes/claude-notes-generator');
-    const s = createSpeechServices({ ANTHROPIC_API_KEY: 'sk-anthropic-test', ANTHROPIC_TRANSLATION_MODEL: 'haiku-x', ANTHROPIC_SUMMARY_MODEL: 'opus-x' });
+    const { ClaudeLiveNotesUpdater } = await import('../src/notes/claude-live-notes');
+    const s = createSpeechServices({ ANTHROPIC_API_KEY: 'sk-anthropic-test', ANTHROPIC_TRANSLATION_MODEL: 'haiku-x', ANTHROPIC_SUMMARY_MODEL: 'opus-x', ANTHROPIC_LIVE_NOTES_MODEL: 'live-x' });
     expect(s.translator).toBeInstanceOf(ClaudeTranslator);
     expect(s.modes.translator).toEqual({ model: 'haiku-x', mode: 'real' });
     expect(s.notes).toBeInstanceOf(ClaudeNotesGenerator);
     expect(s.modes.notes).toEqual({ model: 'opus-x', mode: 'real' });
+    expect(s.liveNotes).toBeInstanceOf(ClaudeLiveNotesUpdater);
+    expect(s.modes.liveNotes).toEqual({ model: 'live-x', mode: 'real', enabled: true });
     expect(JSON.stringify(s.modes)).not.toContain('sk-anthropic-test');
   });
 

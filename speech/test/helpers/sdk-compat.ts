@@ -4,6 +4,7 @@
  */
 import type Anthropic from '@anthropic-ai/sdk';
 import type { FinalNotesRequestBody } from '../../src/notes/claude-notes-generator';
+import type { LiveNotesRequestBody } from '../../src/notes/claude-live-notes';
 import type { TranslationRequestBody } from '../../src/translate/claude-translator';
 
 export function sdkAcceptsTranslationBody(client: Anthropic, body: TranslationRequestBody) {
@@ -12,4 +13,8 @@ export function sdkAcceptsTranslationBody(client: Anthropic, body: TranslationRe
 
 export function sdkAcceptsFinalNotesBody(client: Anthropic, body: FinalNotesRequestBody) {
   return client.beta.messages.stream(body);
+}
+
+export function sdkAcceptsLiveNotesBody(client: Anthropic, body: LiveNotesRequestBody) {
+  return client.messages.create(body);
 }
