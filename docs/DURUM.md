@@ -1,6 +1,33 @@
 # Proje Durumu — P01 Voice Translation Meeting Assistant
 
-Son güncelleme 2026-11-20. Codex geçişi ve yerel mock MVP teslimi tamamlandı.
+Son güncelleme 2026-11-24. "Frontend Yenileme + Akıllı Notlar" fazı tamamlandı (dal `feat/notes-redesign`, push yapılmadı).
+
+## Faz: Frontend Yenileme + Akıllı Notlar (2026-11-23/24)
+
+- **Tasarım:** Ana referans Granola, ikincil Linear ve Vercel. Brief `docs/DESIGN-BRIEF.md`, referans görüntüleri `data/ui-research/` altında. Geist ve Literata fontları uygulamayla birlikte sunuluyor. Sistem/Açık/Koyu tema seçici eklendi. A/A+/A++ kontrolü, state'i, metinleri ve testleriyle birlikte kaldırıldı.
+- **Akıllı toplantı notları (protokol v2):** `docs/ARCHITECTURE.md` §12 ve `docs/DECISIONS.md` §5'te. Yöntem hibrit:
+  - Toplantı sırasında Haiku 5.5 en fazla 3 dakikada bir canlı taslak çıkarıyor (`LIVE_NOTES=true`).
+  - Bitişte Opus 5.5 son notları yazıyor: özet, öne çıkanlar, kararlar, takip işleri (kim/ne/ne zaman) ve açık sorular.
+  - Ek dil Haiku çevirisiyle üretiliyor.
+  - Notlar `.md` olarak indirilebiliyor.
+- **Not dili ve maliyet:** Not dili kurulumda seçiliyor: konuşma dili, çeviri dili ya da ikisi. Varsayılan Türkçe; dil çiftinde Türkçe yoksa çeviri dili. 60 dakikalık toplantıda notların tahmini maliyeti ≈ $0,22 (eskisi ≈ $0,34), toplantının tamamı ≈ $0,37.
+- **Uyumluluk:** Eski oturumlardaki `summary.json` okunmaya devam ediyor; `/summary` uçları kaldırıldı.
+- **Doğrulama (dc8d596):** `npm test` 59 dosyada 889 test geçti; `npm run typecheck` ve `npm run build` yeşil. Testler mock modda koştu, ücretli API çağrısı yapılmadı.
+- **E2E:** `tests/e2e/explore.e2e.ts` sistem Chrome'u ve mock modu kullanıyor. Koşu 1440, 390 ve 320 px'te, açık ve koyu temada yapıldı. Konsol ya da ağ hatası görülmedi. Ekran görüntüleri `data/ui-review/baseline/` altında.
+- **Kod incelemesi:** Kritik bulgu yok. Major ve minor bulguların hepsi düzeltildi ve tekrar incelendi.
+- **UI-BUGS:** UB-01–UB-06 ve UB-08–UB-10 kapalı (closed, verified).
+
+### Bilinen küçük sorun
+- **UB-07:** 390 px'te canlı otomatik takip sırasında alttaki dock, son transkript satırının ≈ 21 px'ini örtüyor. Elle en alta kaydırınca örtüşme kalmıyor. İki düzeltme denemesi başarısız oldu ve kullanıcı kararıyla ertelendi.
+  - Önerilen düzeltme: canlı ekranda transkript kaydırma alanına `padding-bottom = dock yüksekliği + güvenli boşluk` vermek ve otomatik takibin hedefini bu alanın sonuna ayarlamak.
+  - Doğrulama: e2e'deki `assertDockClear` kontrolü.
+
+### Bekleyen kullanıcı onayları
+- SN6 için gerçek anahtarla notlar değerlendirmesi yapılmadı. Tahmini maliyeti ≈ $0,15; çalıştırmak kullanıcı onayı gerektiriyor (`speech/scripts/notes-eval.ts`).
+
+---
+
+## Önceki faz (2026-11-20)
 
 ## Özet
 
