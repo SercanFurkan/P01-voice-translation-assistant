@@ -3,6 +3,7 @@ import type { AudioFormat, SttCloseEvent, SttFinalEvent, SttPartialEvent, SttStr
 import { AUDIO_FORMAT } from '@p01/shared';
 import { MockSttProvider } from '../src/stt/mock/mock-stt-provider';
 import { isProviderError } from '../src/errors';
+import { MOCK_SCRIPT } from '../src/stt/mock/script';
 
 const OPTIONS: SttStreamOptions = {
   languageHints: ['tr', 'en'],
@@ -167,6 +168,79 @@ describe('MockSttProvider', () => {
       await feed(second.stream, 3000);
       expect(second.events.filter((e) => e.t === 'close')).toHaveLength(0);
       expect(second.events.filter((e) => e.t === 'final')).toHaveLength(1);
+    });
+  });
+
+  describe('reconnect continuity (UB-01)', () => {
+    const SESSION = { ...OPTIONS, clientReferenceId: 'sess-1' };
+
+    async function openFor(provider: MockSttProvider, options: SttStreamOptions) {
+      const events: Ev[] = [];
+      const stream = await provider.openStream(options, {
+        onPartial: (e) => events.push({ t: 'partial', e }),
+        onFinal: (e) => events.push({ t: 'final', e }),
+        onClose: (e) => events.push({ t: 'close', e }),
+      });
+      return { stream, events };
+    }
+
+    const finals = (events: Ev[]) => events.filter((e): e is { t: 'final'; e: SttFinalEvent } => e.t === 'final').map((e) => e.e);
+
+    it('a stream opened after a drop continues the script: the first sentence is not repeated', async () => {
+      const provider = new MockSttProvider({ faults: { sttDropAfterMs: 5000 } });
+      const first = await openFor(provider, SESSION);
+      await feed(first.stream, 5000); // final #0 at 3 s, drop at 5 s with sentence #1 open
+      expect(first.events.some((e) => e.t === 'close')).toBe(true);
+      const second = await openFor(provider, SESSION);
+      await feed(second.stream, 6000); // backend replays audio after the last final
+      const all = [...finals(first.events), ...finals(second.events)];
+      expect(all).toHaveLength(3);
+      expect(new Set(all.map((f) => f.text)).size).toBe(3);
+      expect(all[0]?.text).toBe(MOCK_SCRIPT[0]?.text);
+      expect(all[1]?.text).toBe(MOCK_SCRIPT[1]?.text);
+      expect(all[2]?.text).toBe(MOCK_SCRIPT[2]?.text);
+      // stream-relative timestamps still start at 0 (the backend adds the offset)
+      expect(finals(second.events)[0]?.startMs).toBe(0);
+    });
+
+    it('is deterministic: two providers produce the same sequence', async () => {
+      async function run() {
+        const provider = new MockSttProvider({ faults: { sttDropAfterMs: 4000 } });
+        const a = await openFor(provider, SESSION);
+        await feed(a.stream, 4000);
+        const b = await openFor(provider, SESSION);
+        await feed(b.stream, 6000);
+        return [...finals(a.events), ...finals(b.events)].map((f) => f.text);
+      }
+      expect(await run()).toEqual(await run());
+    });
+
+    it('sessions do not share a cursor, and streams without clientReferenceId always restart', async () => {
+      const provider = new MockSttProvider();
+      const a = await openFor(provider, SESSION);
+      await feed(a.stream, 6000);
+      await a.stream.end();
+      const other = await openFor(provider, { ...OPTIONS, clientReferenceId: 'sess-2' });
+      await feed(other.stream, 3000);
+      expect(finals(other.events)[0]?.text).toBe(MOCK_SCRIPT[0]?.text);
+      const anonymous1 = await openFor(provider, OPTIONS);
+      await feed(anonymous1.stream, 3000);
+      await anonymous1.stream.end();
+      const anonymous2 = await openFor(provider, OPTIONS);
+      await feed(anonymous2.stream, 3000);
+      expect(finals(anonymous2.events)[0]?.text).toBe(MOCK_SCRIPT[0]?.text);
+    });
+
+    it('a forced finalize advances the cursor too', async () => {
+      const provider = new MockSttProvider();
+      const a = await openFor(provider, SESSION);
+      await feed(a.stream, 1000);
+      a.stream.finalize();
+      await a.stream.end();
+      const b = await openFor(provider, SESSION);
+      await feed(b.stream, 3000);
+      expect(finals(a.events)).toHaveLength(1);
+      expect(finals(b.events)[0]?.text).toBe(MOCK_SCRIPT[1]?.text);
     });
   });
 });

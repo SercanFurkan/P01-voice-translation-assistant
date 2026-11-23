@@ -28,6 +28,12 @@ export interface MockSttOptions {
  * with a word-by-word partial every 300 ms. Events are delivered asynchronously (microtask),
  * like a real network provider, and always in order: partial* -> final -> partial* -> ...
  *
+ * Reconnects (UB-01): the script position is kept per `clientReferenceId` (the session id), so a stream
+ * opened after a drop continues with the next unfinalized sentence instead of restarting the script.
+ * That matches what the backend does: it replays only audio after the last final, so the new stream's
+ * first sentence is the one that was open when the old stream dropped. Without a `clientReferenceId`
+ * every stream starts at sentence 0.
+ *
  * Faults: `sttOpenError` makes every openStream reject; `sttDropAfterMs` closes the FIRST stream
  * opened by this provider instance with STT_STREAM_DROPPED once it has received that much audio
  * (later streams are healthy so reconnect logic can be tested).
@@ -36,6 +42,8 @@ export class MockSttProvider implements SttProvider {
   readonly name = 'mock';
   private readonly faults: MockFaults;
   private dropArmed: boolean;
+  /** Next script sentence per session (clientReferenceId); bounded, oldest evicted first. */
+  private readonly cursors = new Map<string, number>();
 
   constructor(options: MockSttOptions = {}) {
     this.faults = options.faults ?? {};
@@ -43,7 +51,6 @@ export class MockSttProvider implements SttProvider {
   }
 
   async openStream(options: SttStreamOptions, handlers: SttStreamHandlers): Promise<SttStream> {
-    void options;
     if (this.faults.sttOpenError) {
       throw new SpeechError(this.faults.sttOpenError, `Mock STT open failed (${this.faults.sttOpenError})`);
     }
@@ -52,13 +59,40 @@ export class MockSttProvider implements SttProvider {
       this.dropArmed = false;
       dropAfterMs = this.faults.sttDropAfterMs;
     }
-    return new MockSttStream(handlers, dropAfterMs);
+    const key = options.clientReferenceId;
+    const cursor: ScriptCursor =
+      key === undefined
+        ? { next: 0, advance() {} }
+        : {
+            next: this.cursors.get(key) ?? 0,
+            advance: (index) => this.setCursor(key, index + 1),
+          };
+    return new MockSttStream(handlers, dropAfterMs, cursor);
   }
+
+  private setCursor(key: string, next: number): void {
+    this.cursors.delete(key);
+    this.cursors.set(key, next);
+    if (this.cursors.size > MAX_TRACKED_SESSIONS) {
+      const oldest = this.cursors.keys().next().value;
+      if (oldest !== undefined) this.cursors.delete(oldest);
+    }
+  }
+}
+
+const MAX_TRACKED_SESSIONS = 200;
+
+/** Script position shared by the successive streams of one session. */
+interface ScriptCursor {
+  /** Index of the first script sentence of the stream. */
+  next: number;
+  /** Called when the final of script sentence `index` is delivered. */
+  advance(index: number): void;
 }
 
 class MockSttStream implements SttStream {
   private audioMs = 0;
-  private sentenceIndex = 0;
+  private sentenceIndex: number;
   /** Stream time at which the current sentence started. */
   private sentenceStartMs = 0;
   /** Number of partial steps already emitted for the current sentence (0..9). */
@@ -71,7 +105,10 @@ class MockSttStream implements SttStream {
   constructor(
     private readonly handlers: SttStreamHandlers,
     private readonly dropAfterMs: number | undefined,
-  ) {}
+    private readonly cursor: ScriptCursor,
+  ) {
+    this.sentenceIndex = cursor.next;
+  }
 
   write(pcm: Uint8Array): void {
     if (this.closed || pcm.length === 0) return;
@@ -150,7 +187,11 @@ class MockSttStream implements SttStream {
       endMs,
       confidence: 0.95,
     };
-    this.enqueue(() => this.handlers.onFinal(event));
+    const index = this.sentenceIndex;
+    this.enqueue(() => {
+      this.handlers.onFinal(event);
+      this.cursor.advance(index);
+    });
   }
 
   /** Force-final whatever is open (words shown in the last partial). */
