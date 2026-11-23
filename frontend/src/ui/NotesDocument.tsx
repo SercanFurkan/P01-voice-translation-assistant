@@ -51,14 +51,14 @@ function Missing({ children }: { children: string }) {
   return <span className="faint" lang="tr">{children}</span>;
 }
 
-function ActionItems({ items, notes, segmentTimes, onJump, compact }: {
+function ActionItems({ items, notes, segmentTimes, onJump, compact, labelledBy }: {
+  labelledBy: string;
   items: readonly ActionItem[];
   notes: MeetingNotes;
   segmentTimes?: ReadonlyMap<SegmentId, number>;
   onJump?: (segmentId: SegmentId) => void;
   compact?: boolean;
 }) {
-  const titleId = useId();
   const lang = notes.language;
   if (compact) {
     return (
@@ -78,8 +78,7 @@ function ActionItems({ items, notes, segmentTimes, onJump, compact }: {
   }
   return (
     <div className="table-wrap">
-      <table className="actions-table" aria-labelledby={titleId}>
-        <caption className="visually-hidden" id={titleId}>{copy.notes.actionItems}</caption>
+      <table className="actions-table" aria-labelledby={labelledBy}>
         <thead>
           <tr>
             <th scope="col">{copy.notes.owner}</th>
@@ -110,6 +109,7 @@ function ActionItems({ items, notes, segmentTimes, onJump, compact }: {
 
 /** One language of meeting notes: overview, key points, decisions, action items and open questions. */
 export function NotesDocument({ notes, segmentTimes, onJumpToSource, compact }: NotesDocumentProps) {
+  const actionsTitleId = useId();
   const shared = { notes, segmentTimes, onJump: onJumpToSource };
   return (
     <div className={`notes-doc${compact ? ' notes-doc--compact' : ''}`}>
@@ -137,11 +137,11 @@ export function NotesDocument({ notes, segmentTimes, onJumpToSource, compact }: 
       </section>
 
       <section className="notes-section">
-        <h4>{copy.notes.actionItems}</h4>
+        <h4 id={actionsTitleId}>{copy.notes.actionItems}</h4>
         {notes.actionItems.length === 0 ? (
           <p className="hint">{copy.notes.noActions}</p>
         ) : (
-          <ActionItems items={notes.actionItems} compact={compact} {...shared} />
+          <ActionItems items={notes.actionItems} compact={compact} labelledBy={actionsTitleId} {...shared} />
         )}
       </section>
 

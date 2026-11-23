@@ -41,7 +41,9 @@ describe('NotesPanel', () => {
     expect(screen.getByText('Lansman 1 Aralık')).toBeTruthy();
     expect(screen.getByText('Kurumsal paket fiyatı ne olacak?')).toBeTruthy();
 
-    const table = screen.getByRole('table');
+    const table = screen.getByRole('table', { name: 'Takip işleri' });
+    expect(table.querySelector('caption')).toBeNull();
+    expect(screen.getAllByText('Takip işleri')).toHaveLength(1);
     expect(within(table).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Sorumlu', 'İş', 'Son tarih']);
     const rows = within(table).getAllByRole('row').slice(1);
     expect(rows).toHaveLength(2);
