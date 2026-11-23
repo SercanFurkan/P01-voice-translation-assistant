@@ -8,7 +8,7 @@ Speech services behind the contracts in `shared/src/protocol.ts` §9. Public ent
 | `src/stt/soniox/` | `SonioxSttProvider` (raw WebSocket), token assembler (segmenter), error mapping |
 | `src/stt/mock/` | `MockSttProvider` (scripted TR/EN, driven by the amount of audio written) |
 | `src/translate/` | `ClaudeTranslator` (Haiku, streaming), prompt, `MockTranslator` |
-| `src/summary/` | `ClaudeSummarizer` (Opus, JSON-schema output), schema/validation, prompt, `MockSummarizer` |
+| `src/notes/` | Smart meeting notes (protocol v2): mocks for final / live / translation; Claude clients follow in SN3–SN5 |
 | `scripts/` | manual smoke tools (need real keys, never part of `npm test`) |
 
 ## Tests

@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import { SonioxSttProvider } from '../src/stt/soniox/provider';
 import * as speech from '../src/index';
-import { MockSttProvider, MockSummarizer, MockTranslator, createSpeechServices, isProviderError } from '../src/index';
+import { MockLiveNotesUpdater, MockNotesGenerator, MockNotesTranslator, MockSttProvider, MockTranslator, createSpeechServices, isProviderError } from '../src/index';
 
 describe('package exports', () => {
   it('exports exactly the documented public API', () => {
     expect(Object.keys(speech).sort()).toEqual(
-      ['MockSttProvider', 'MockSummarizer', 'MockTranslator', 'createSpeechServices', 'isProviderError'].sort(),
+      [
+        'MockLiveNotesUpdater',
+        'MockNotesGenerator',
+        'MockNotesTranslator',
+        'MockSttProvider',
+        'MockTranslator',
+        'createSpeechServices',
+        'isProviderError',
+      ].sort(),
     );
     expect(typeof isProviderError).toBe('function');
   });
@@ -17,12 +25,22 @@ describe('createSpeechServices selection', () => {
     const s = createSpeechServices({});
     expect(s.stt).toBeInstanceOf(MockSttProvider);
     expect(s.translator).toBeInstanceOf(MockTranslator);
-    expect(s.summarizer).toBeInstanceOf(MockSummarizer);
+    expect(s.notes).toBeInstanceOf(MockNotesGenerator);
+    expect(s.liveNotes).toBeInstanceOf(MockLiveNotesUpdater);
+    expect(s.notesTranslator).toBeInstanceOf(MockNotesTranslator);
     expect(s.modes).toEqual({
       stt: { provider: 'mock', mode: 'mock' },
       translator: { model: 'mock-translator', mode: 'mock' },
-      summarizer: { model: 'mock', mode: 'mock' },
+      notes: { model: 'mock', mode: 'mock' },
+      liveNotes: { model: 'mock', mode: 'mock', enabled: true },
     });
+  });
+
+  it('LIVE_NOTES=false disables live notes in modes (default is on)', () => {
+    expect(createSpeechServices({ LIVE_NOTES: 'false' }).modes.liveNotes.enabled).toBe(false);
+    expect(createSpeechServices({ LIVE_NOTES: '0' }).modes.liveNotes.enabled).toBe(false);
+    expect(createSpeechServices({ LIVE_NOTES: 'true' }).modes.liveNotes.enabled).toBe(true);
+    expect(createSpeechServices({ LIVE_NOTES: '' }).modes.liveNotes.enabled).toBe(true);
   });
 
   it('empty-string keys (copied .env.example) -> mock', () => {
@@ -43,7 +61,8 @@ describe('createSpeechServices selection', () => {
     const s = createSpeechServices({ MOCK_MODE: 'true', SONIOX_API_KEY: 'k1', ANTHROPIC_API_KEY: 'k2' });
     expect(s.modes.stt.mode).toBe('mock');
     expect(s.modes.translator.mode).toBe('mock');
-    expect(s.modes.summarizer.mode).toBe('mock');
+    expect(s.modes.notes.mode).toBe('mock');
+    expect(s.modes.liveNotes.mode).toBe('mock');
   });
 
   it('MOCK_FAULTS reach the mocks', async () => {
@@ -62,30 +81,17 @@ describe('createSpeechServices selection', () => {
 });
 
 describe('createSpeechServices with real LLM services', () => {
-  it('ANTHROPIC_API_KEY (no network at construction) -> real translator + summarizer with env models', async () => {
+  it('ANTHROPIC_API_KEY (no network at construction) -> real translator with env model', async () => {
     const { ClaudeTranslator } = await import('../src/translate/claude-translator');
-    const { ClaudeSummarizer } = await import('../src/summary/claude-summarizer');
-    const s = createSpeechServices({
-      ANTHROPIC_API_KEY: 'sk-anthropic-test',
-      ANTHROPIC_TRANSLATION_MODEL: 'haiku-x',
-      ANTHROPIC_SUMMARY_MODEL: 'opus-x',
-    });
+    const s = createSpeechServices({ ANTHROPIC_API_KEY: 'sk-anthropic-test', ANTHROPIC_TRANSLATION_MODEL: 'haiku-x' });
     expect(s.translator).toBeInstanceOf(ClaudeTranslator);
-    expect(s.summarizer).toBeInstanceOf(ClaudeSummarizer);
-    expect(s.modes).toEqual({
-      stt: { provider: 'mock', mode: 'mock' },
-      translator: { model: 'haiku-x', mode: 'real' },
-      summarizer: { model: 'opus-x', mode: 'real' },
-    });
+    expect(s.modes.translator).toEqual({ model: 'haiku-x', mode: 'real' });
     expect(JSON.stringify(s.modes)).not.toContain('sk-anthropic-test');
   });
 
-  it('both keys -> everything real; MOCK_MODE=true overrides', () => {
-    const real = createSpeechServices({ SONIOX_API_KEY: 'a', ANTHROPIC_API_KEY: 'b' });
-    expect(real.modes.stt.mode).toBe('real');
-    expect(real.modes.translator.mode).toBe('real');
-    expect(real.modes.summarizer.mode).toBe('real');
+  it('MOCK_MODE=true overrides keys', () => {
     const mock = createSpeechServices({ SONIOX_API_KEY: 'a', ANTHROPIC_API_KEY: 'b', MOCK_MODE: 'true' });
     expect(mock.modes.stt.mode).toBe('mock');
+    expect(mock.modes.translator.mode).toBe('mock');
   });
 });

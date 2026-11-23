@@ -3,7 +3,7 @@ import type { ErrorCode } from '@p01/shared';
 import { SpeechError } from './errors';
 import { sanitizeMessage } from './stt/soniox/errors';
 
-export type LlmUse = 'translation' | 'summary';
+export type LlmUse = 'translation' | 'notes' | 'notes_translation';
 
 export interface LlmErrorContext {
   use: LlmUse;
@@ -23,8 +23,15 @@ const CODES: Record<LlmUse, { failed: ErrorCode; timeout: ErrorCode; rateLimited
     rateLimited: 'TRANSLATION_RATE_LIMITED',
     label: 'Translation',
   },
-  // There is no SUMMARY_RATE_LIMITED code: a rate-limited summary is a retryable SUMMARY_FAILED.
-  summary: { failed: 'SUMMARY_FAILED', timeout: 'SUMMARY_TIMEOUT', rateLimited: 'SUMMARY_FAILED', label: 'Summary' },
+  // There is no NOTES_RATE_LIMITED code: a rate-limited notes call is a retryable NOTES_FAILED.
+  // Live notes share the 'notes' codes.
+  notes: { failed: 'NOTES_FAILED', timeout: 'NOTES_TIMEOUT', rateLimited: 'NOTES_FAILED', label: 'Notes' },
+  notes_translation: {
+    failed: 'NOTES_TRANSLATION_FAILED',
+    timeout: 'NOTES_TIMEOUT',
+    rateLimited: 'NOTES_TRANSLATION_FAILED',
+    label: 'Notes translation',
+  },
 };
 
 export function abortedError(use: LlmUse): SpeechError {

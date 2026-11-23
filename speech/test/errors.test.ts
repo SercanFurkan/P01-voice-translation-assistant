@@ -20,9 +20,9 @@ describe('SpeechError', () => {
 
   it('keeps the cause but toInfo() drops it', () => {
     const cause = new Error('inner');
-    const e = new SpeechError('SUMMARY_FAILED', 'boom', { cause });
+    const e = new SpeechError('NOTES_FAILED', 'boom', { cause });
     expect(e.cause).toBe(cause);
-    expect(e.toInfo()).toEqual({ code: 'SUMMARY_FAILED', message: 'boom', retryable: true });
+    expect(e.toInfo()).toEqual({ code: 'NOTES_FAILED', message: 'boom', retryable: true });
   });
 
   it('isRetryableCode matches the documented set', () => {

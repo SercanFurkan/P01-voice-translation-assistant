@@ -14,7 +14,11 @@ describe('parseSpeechEnv', () => {
     expect(cfg.summaryEffort).toBe('medium');
     expect(cfg.maxEndpointDelayMs).toBe(DEFAULTS.maxEndpointDelayMs);
     expect(cfg.translationTimeoutMs).toBe(4000);
-    expect(cfg.summaryTimeoutMs).toBe(120000);
+    expect(cfg.summaryTimeoutMs).toBe(240000);
+    expect(cfg.liveNotes).toBe(true);
+    expect(cfg.liveNotesModel).toBe('claude-haiku-5-5');
+    expect(cfg.liveNotesTimeoutMs).toBe(30000);
+    expect(cfg.notesTranslationTimeoutMs).toBe(30000);
   });
 
   it('treats empty-string keys (as in .env templates) as missing', () => {
@@ -49,6 +53,27 @@ describe('parseSpeechEnv', () => {
   });
 });
 
+describe('notes env vars', () => {
+  it('parses overrides with ranges and falls back on invalid values', () => {
+    const cfg = parseSpeechEnv({
+      LIVE_NOTES: 'false',
+      ANTHROPIC_LIVE_NOTES_MODEL: 'live-x',
+      LIVE_NOTES_TIMEOUT_MS: '5000',
+      NOTES_TRANSLATION_TIMEOUT_MS: '12345',
+    });
+    expect(cfg).toMatchObject({
+      liveNotes: false,
+      liveNotesModel: 'live-x',
+      liveNotesTimeoutMs: 5000,
+      notesTranslationTimeoutMs: 12345,
+    });
+    const bad = parseSpeechEnv({ LIVE_NOTES: 'maybe', LIVE_NOTES_TIMEOUT_MS: '5', NOTES_TRANSLATION_TIMEOUT_MS: 'x' });
+    expect(bad.liveNotes).toBe(true);
+    expect(bad.liveNotesTimeoutMs).toBe(30000);
+    expect(bad.notesTranslationTimeoutMs).toBe(30000);
+  });
+});
+
 describe('parseMockFaults', () => {
   it('returns {} for empty/undefined', () => {
     expect(parseMockFaults(undefined)).toEqual({});
@@ -59,11 +84,26 @@ describe('parseMockFaults', () => {
       parseMockFaults('{"sttDropAfterMs":5000,"translateFailEvery":3,"sttOpenError":"STT_AUTH_FAILED","x":1}'),
     ).toEqual({ sttDropAfterMs: 5000, translateFailEvery: 3, sttOpenError: 'STT_AUTH_FAILED' });
   });
+  it('parses the notes faults', () => {
+    expect(
+      parseMockFaults(
+        '{"notesError":"NOTES_FAILED","notesDelayMs":500,"liveNotesError":"NOTES_TIMEOUT","liveNotesFailEvery":2,"notesTranslateError":"NOTES_TRANSLATION_FAILED"}',
+      ),
+    ).toEqual({
+      notesError: 'NOTES_FAILED',
+      notesDelayMs: 500,
+      liveNotesError: 'NOTES_TIMEOUT',
+      liveNotesFailEvery: 2,
+      notesTranslateError: 'NOTES_TRANSLATION_FAILED',
+    });
+  });
   it('throws on malformed input', () => {
     expect(() => parseMockFaults('{oops')).toThrow(/MOCK_FAULTS is not valid JSON/);
     expect(() => parseMockFaults('[1]')).toThrow(/JSON object/);
     expect(() => parseMockFaults('{"sttDropAfterMs":"5"}')).toThrow(/sttDropAfterMs/);
-    expect(() => parseMockFaults('{"summaryError":"NOT_A_CODE"}')).toThrow(/summaryError/);
+    expect(() => parseMockFaults('{"notesError":"NOT_A_CODE"}')).toThrow(/notesError/);
+    expect(() => parseMockFaults('{"summaryError":"NOTES_FAILED"}')).toThrow(/summaryError/);
+    expect(() => parseMockFaults('{"liveNotesFailEvery":"2"}')).toThrow(/liveNotesFailEvery/);
     expect(() => parseMockFaults('{"translateDelayMs":-1}')).toThrow(/translateDelayMs/);
   });
 });

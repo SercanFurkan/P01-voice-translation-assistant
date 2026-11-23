@@ -17,7 +17,12 @@ export interface SpeechEnv {
   summaryModel: string;
   summaryEffort: SummaryEffort;
   translationTimeoutMs: number;
+  /** Final notes timeout (env name kept from v1: SUMMARY_TIMEOUT_MS). */
   summaryTimeoutMs: number;
+  liveNotes: boolean;
+  liveNotesModel: string;
+  liveNotesTimeoutMs: number;
+  notesTranslationTimeoutMs: number;
 }
 
 export const DEFAULTS = {
@@ -28,7 +33,11 @@ export const DEFAULTS = {
   summaryModel: 'claude-opus-5-5',
   summaryEffort: 'medium' as SummaryEffort,
   translationTimeoutMs: 4000,
-  summaryTimeoutMs: 120_000,
+  summaryTimeoutMs: 240_000,
+  liveNotes: true,
+  liveNotesModel: 'claude-haiku-5-5',
+  liveNotesTimeoutMs: 30_000,
+  notesTranslationTimeoutMs: 30_000,
 } as const;
 
 const TRUE_VALUES = new Set(['true', '1', 'yes', 'on']);
@@ -52,6 +61,15 @@ function parseIntOr(value: string | undefined, fallback: number, min: number, ma
   return n;
 }
 
+/** Boolean with a default: unset/empty -> fallback; known true/false words parse; anything else -> fallback. */
+function parseBoolOr(value: string | undefined, fallback: boolean): boolean {
+  const v = str(value)?.toLowerCase();
+  if (v === undefined) return fallback;
+  if (TRUE_VALUES.has(v)) return true;
+  if (v === 'false' || v === '0' || v === 'no' || v === 'off') return false;
+  return fallback;
+}
+
 function parseEffort(value: string | undefined): SummaryEffort {
   const v = str(value)?.toLowerCase();
   return v === 'low' || v === 'medium' || v === 'high' ? v : DEFAULTS.summaryEffort;
@@ -62,8 +80,10 @@ const NUMERIC_FAULTS = [
   'translateFailEvery',
   'translateRefuseEvery',
   'translateDelayMs',
+  'notesDelayMs',
+  'liveNotesFailEvery',
 ] as const;
-const CODE_FAULTS = ['sttOpenError', 'summaryError'] as const;
+const CODE_FAULTS = ['sttOpenError', 'notesError', 'liveNotesError', 'notesTranslateError'] as const;
 
 /**
  * Parse the MOCK_FAULTS JSON string. Throws a plain Error (no secrets involved) when the value is
@@ -82,6 +102,9 @@ export function parseMockFaults(raw: string | undefined): MockFaults {
     throw new Error('MOCK_FAULTS must be a JSON object');
   }
   const input = data as Record<string, unknown>;
+  if ('summaryError' in input) {
+    throw new Error('MOCK_FAULTS.summaryError was removed in protocol v2; use notesError');
+  }
   const faults: MockFaults = {};
   for (const key of NUMERIC_FAULTS) {
     const v = input[key];
@@ -117,5 +140,14 @@ export function parseSpeechEnv(env: EnvMap): SpeechEnv {
     summaryEffort: parseEffort(env.SUMMARY_EFFORT),
     translationTimeoutMs: parseIntOr(env.TRANSLATION_TIMEOUT_MS, DEFAULTS.translationTimeoutMs, 100, 120_000),
     summaryTimeoutMs: parseIntOr(env.SUMMARY_TIMEOUT_MS, DEFAULTS.summaryTimeoutMs, 1000, 1_800_000),
+    liveNotes: parseBoolOr(env.LIVE_NOTES, DEFAULTS.liveNotes),
+    liveNotesModel: str(env.ANTHROPIC_LIVE_NOTES_MODEL) ?? DEFAULTS.liveNotesModel,
+    liveNotesTimeoutMs: parseIntOr(env.LIVE_NOTES_TIMEOUT_MS, DEFAULTS.liveNotesTimeoutMs, 1000, 300_000),
+    notesTranslationTimeoutMs: parseIntOr(
+      env.NOTES_TRANSLATION_TIMEOUT_MS,
+      DEFAULTS.notesTranslationTimeoutMs,
+      1000,
+      300_000,
+    ),
   };
 }
