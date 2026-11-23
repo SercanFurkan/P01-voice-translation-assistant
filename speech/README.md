@@ -8,7 +8,7 @@ Speech services behind the contracts in `shared/src/protocol.ts` §9. Public ent
 | `src/stt/soniox/` | `SonioxSttProvider` (raw WebSocket), token assembler (segmenter), error mapping |
 | `src/stt/mock/` | `MockSttProvider` (scripted TR/EN, driven by the amount of audio written) |
 | `src/translate/` | `ClaudeTranslator` (Haiku, streaming), prompt, `MockTranslator` |
-| `src/notes/` | Smart meeting notes (protocol v2): mocks for final / live / translation; Claude clients follow in SN3–SN5 |
+| `src/notes/` | Smart meeting notes (protocol v2): `ClaudeNotesGenerator` (Opus, final), `ClaudeLiveNotesUpdater` (Haiku, live drafts), `ClaudeNotesTranslator` (Haiku), compact transcript, schema/validation, mocks |
 | `scripts/` | manual smoke tools (need real keys, never part of `npm test`) |
 
 ## Tests
@@ -32,3 +32,7 @@ npx tsx speech/scripts/translate-eval.ts
 
 Convert any audio to the expected format with
 `ffmpeg -i input.m4a -ar 16000 -ac 1 -c:a pcm_s16le meeting.wav`.
+
+## Notes eval (manual, spends ≈ $0.15)
+`npx tsx speech/scripts/notes-eval.ts` runs 10 live updates, the final notes and one translation on a synthetic
+30-minute TR/EN transcript and prints latency and token usage per call. Needs `ANTHROPIC_API_KEY`; not part of `npm test`.
