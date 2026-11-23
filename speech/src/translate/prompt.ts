@@ -1,5 +1,6 @@
 import { LANGUAGES } from '@p01/shared';
 import type { LanguageCode, TranslationRequest } from '@p01/shared';
+import { escapeAngles } from '../notes/compact';
 
 export function languageName(code: LanguageCode): string {
   return LANGUAGES.find((l) => l.code === code)?.englishName ?? code;
@@ -26,10 +27,10 @@ export function buildSystemPrompt(source: LanguageCode | null, target: LanguageC
 export function buildUserMessage(request: TranslationRequest): string {
   const parts: string[] = [];
   if (request.context.length > 0) {
-    const lines = request.context.map((c) => `- (${c.language ?? '??'}) ${oneLine(c.text)}`);
+    const lines = request.context.map((c) => `- (${c.language ?? '??'}) ${escapeAngles(oneLine(c.text))}`);
     parts.push('<context>', ...lines, '</context>', '');
   }
-  parts.push('<sentence>', request.text.trim(), '</sentence>');
+  parts.push('<sentence>', escapeAngles(request.text.trim()), '</sentence>');
   return parts.join('\n');
 }
 

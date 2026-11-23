@@ -1,5 +1,5 @@
 import type { LanguageCode, LiveNotesRequest, MeetingNotes, TranscriptSegment } from '@p01/shared';
-import { buildCompactHeader, formatCompactLine, isUsableSegment, languageName } from './compact';
+import { buildCompactHeader, escapeAngles, formatCompactLine, isUsableSegment, languageName } from './compact';
 import { NOTES_CAPS } from './validate';
 
 /** New (uncovered) lines sent per live call; older uncovered lines are dropped (still counted as covered). */
@@ -78,7 +78,7 @@ export function buildLiveUserMessage(request: LiveNotesRequest, selection: LiveS
   return [
     ...buildCompactHeader(request.config, request.startedAt, request.language),
     '<current_notes>',
-    JSON.stringify(previousNotesForModel(request.previous, request.segments)),
+    escapeAngles(JSON.stringify(previousNotesForModel(request.previous, request.segments))),
     '</current_notes>',
     '<context>',
     ...selection.context.map(formatCompactLine),

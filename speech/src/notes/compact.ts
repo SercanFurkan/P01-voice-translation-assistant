@@ -5,6 +5,11 @@ export function languageName(code: LanguageCode): string {
   return LANGUAGES.find((l) => l.code === code)?.englishName ?? code;
 }
 
+/** Neutralise angle brackets so data can never close or open a prompt tag. */
+export function escapeAngles(text: string): string {
+  return text.replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
+}
+
 function oneLine(text: string): string {
   return text.replace(/\s+/gu, ' ').trim();
 }
@@ -19,7 +24,7 @@ export function isUsableSegment(segment: TranscriptSegment): boolean {
  * Whitespace is collapsed; an unknown language renders as `??`.
  */
 export function formatCompactLine(segment: TranscriptSegment): string {
-  return `[${segment.index}] (${segment.language ?? '??'}) ${oneLine(segment.text)}`;
+  return `[${segment.index}] (${segment.language ?? '??'}) ${escapeAngles(oneLine(segment.text))}`;
 }
 
 /** Header lines shared by the final and live prompts (ARCHITECTURE §12.9). */
