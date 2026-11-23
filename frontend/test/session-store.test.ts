@@ -8,7 +8,7 @@ import {
   type SessionAction,
   type SessionViewState,
 } from '../src/state/session-store';
-import { downloads, mockServices, segment, services, sessionConfig, startedMessage, summary } from './fixtures';
+import { downloads, mockServices, segment, services, sessionConfig, startedMessage, notes, notesEn, liveNotes, readyInfo, pendingInfo, bothInfo } from './fixtures';
 
 function run(actions: SessionAction[], from: SessionViewState = initialSessionState): SessionViewState {
   return actions.reduce(sessionReducer, from);
@@ -64,6 +64,7 @@ describe('status', () => {
     state: 'active',
     stt: 'connected',
     translation: 'ok',
+    liveNotes: 'ok',
     services,
     ...over,
   });
@@ -73,6 +74,11 @@ describe('status', () => {
     expect(s.stt).toBe('reconnecting');
     expect(s.translationHealth).toBe('degraded');
     expect(s.services).toEqual(mockServices);
+  });
+
+  it('stores the live notes health', () => {
+    expect(live([status({ liveNotes: 'degraded' })]).liveNotesHealth).toBe('degraded');
+    expect(live([status({ liveNotes: 'off' })]).liveNotesHealth).toBe('off');
   });
 
   it('moves to "ending" when the server says so', () => {
@@ -281,7 +287,9 @@ describe('session.snapshot', () => {
       startedAt: startedMessage.startedAt,
       segments: [segment(1), segment(0)],
       partial: { segmentId: 'seg-000003', revision: 4, text: 'open', language: 'tr', startMs: 9000 },
-      summaryStatus: 'not_started',
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
       services,
       downloads,
     });
@@ -302,7 +310,9 @@ describe('session.snapshot', () => {
       startedAt: startedMessage.startedAt,
       segments: [],
       partial: null,
-      summaryStatus: 'pending',
+      notes: pendingInfo,
+      liveNotes: null,
+      finalNotes: [],
       services,
       downloads,
     });
@@ -310,7 +320,7 @@ describe('session.snapshot', () => {
     const ended = sessionReducer(base, snap('ended'));
     expect(ended.phase).toBe('ended');
     expect(ended.notices).toEqual([]);
-    expect(ended.summaryStatus).toBe('pending');
+    expect(ended.notes).toEqual(pendingInfo);
   });
 });
 
@@ -345,7 +355,7 @@ describe('error', () => {
 
   it('fatal errors after the session ended do not undo "ended"', () => {
     const s = live([
-      { type: 'session.ended', sessionId: 's1', endedAt: 'x', durationMs: 1, segmentCount: 0, reason: 'user', downloads, summaryStatus: 'pending' },
+      { type: 'session.ended', sessionId: 's1', endedAt: 'x', durationMs: 1, segmentCount: 0, reason: 'user', downloads, notes: pendingInfo },
       { type: 'error', fatal: true, error: err('INTERNAL_ERROR', false) },
     ]);
     expect(s.phase).toBe('ended');
@@ -360,7 +370,7 @@ describe('error', () => {
   });
 });
 
-describe('session end and summary', () => {
+describe('session end and notes', () => {
   const ended: ServerMessage = {
     type: 'session.ended',
     sessionId: 's1',
@@ -369,48 +379,114 @@ describe('session end and summary', () => {
     segmentCount: 42,
     reason: 'user',
     downloads,
-    summaryStatus: 'pending',
+    notes: pendingInfo,
   };
+  const status = (info = readyInfo): ServerMessage => ({ type: 'notes.status', sessionId: 's1', notes: info });
+  const ready = (n = notes): ServerMessage => ({ type: 'notes.ready', sessionId: 's1', notes: n });
 
   it('session.ended clears partials and records the facts', () => {
     const s = live([partial(1, 'x'), ended]);
     expect(s.phase).toBe('ended');
     expect(s.partial).toBeNull();
     expect(s.ended).toMatchObject({ durationMs: 3_600_000, segmentCount: 42, reason: 'user' });
-    expect(s.summaryStatus).toBe('pending');
+    expect(s.notes).toEqual(pendingInfo);
   });
 
-  it('summary.ready / summary.failed', () => {
-    let s = live([ended, { type: 'summary.failed', sessionId: 's1', error: err('SUMMARY_TIMEOUT') }]);
-    expect(s.summaryStatus).toBe('failed');
-    expect(s.summaryError?.code).toBe('SUMMARY_TIMEOUT');
-    s = run([{ type: 'local/summary-requested' }], s);
-    expect(s.summaryStatus).toBe('pending');
-    expect(s.summaryError).toBeNull();
-    s = sessionReducer(s, { type: 'summary.ready', sessionId: 's1', summary });
-    expect(s.summaryStatus).toBe('ready');
-    expect(s.summary?.title).toBe('Launch planning');
+  it('notes.live replaces the draft', () => {
+    const s = live([
+      { type: 'notes.live', sessionId: 's1', notes: liveNotes },
+      { type: 'notes.live', sessionId: 's1', notes: { ...liveNotes, overview: 'newer' } },
+    ]);
+    expect(s.liveNotes?.overview).toBe('newer');
   });
 
-  it('polling results update the summary state', () => {
-    let s = live([ended]);
-    s = sessionReducer(s, { type: 'local/summary-polled', response: { status: 'pending' } });
-    expect(s.summaryStatus).toBe('pending');
-    s = sessionReducer(s, { type: 'local/summary-polled', response: { status: 'ready', summary } });
-    expect(s.summary).toEqual(summary);
-    s = sessionReducer(s, { type: 'local/summary-polled', response: { status: 'failed', error: err('TRANSCRIPT_EMPTY', false) } });
-    expect(s.summaryError?.code).toBe('TRANSCRIPT_EMPTY');
+  it('notes.ready stores the variant by language; notes.status replaces the info', () => {
+    let s = live([ended, ready(), status()]);
+    expect(s.finalNotes.tr?.title).toBe('Lansman planı');
+    expect(s.notes).toEqual(readyInfo);
+    s = run([ready(notesEn), status(bothInfo)], s);
+    expect(Object.keys(s.finalNotes).sort()).toEqual(['en', 'tr']);
+  });
+
+  it('a variant that is no longer ready drops its text (regenerate) and keeps the draft', () => {
+    let s = live([{ type: 'notes.live', sessionId: 's1', notes: liveNotes }, ended, ready(), status(), ready(notesEn), status(bothInfo)]);
+    s = sessionReducer(s, status(pendingInfo));
+    expect(s.finalNotes.tr).toBeUndefined();
+    expect(s.finalNotes.en).toBeUndefined();
+    expect(s.liveNotes).toEqual(liveNotes);
+  });
+
+  it('failed variants keep their error in the info', () => {
+    const error = err('NOTES_TIMEOUT');
+    const s = live([ended, status({ variants: [{ language: 'tr', origin: 'generated', status: 'failed', error }] })]);
+    expect(s.notes?.variants[0]?.error?.code).toBe('NOTES_TIMEOUT');
+  });
+
+  it('local actions: regenerate marks every variant pending, a language request adds a pending variant', () => {
+    let s = live([ended, ready(), ready(notesEn), status(bothInfo)]);
+    s = sessionReducer(s, { type: 'local/notes-requested', scope: 'all', language: 'tr' });
+    expect(s.notes?.variants.map((v) => v.status)).toEqual(['pending', 'pending']);
+    expect(s.finalNotes).toEqual({});
+
+    s = live([ended, ready(), status()]);
+    s = sessionReducer(s, { type: 'local/notes-requested', scope: 'language', language: 'en' });
+    expect(s.notes?.variants).toEqual([
+      { language: 'tr', origin: 'generated', status: 'ready', error: null },
+      { language: 'en', origin: 'translated', status: 'pending', error: null },
+    ]);
+    expect(s.finalNotes.tr).toBeDefined();
+  });
+
+  it('local/notes-failed marks one variant failed and keeps the others', () => {
+    let s = live([ended, ready(), ready(notesEn), status(bothInfo)]);
+    s = sessionReducer(s, { type: 'local/notes-failed', language: 'en', error: err('NOTES_TRANSLATION_FAILED') });
+    expect(s.notes?.variants.map((v) => v.status)).toEqual(['ready', 'failed']);
+    expect(s.finalNotes.en).toBeUndefined();
+    expect(s.finalNotes.tr).toBeDefined();
+  });
+
+  it('REST polling results replace the notes state and keep an existing draft when none is sent', () => {
+    let s = live([{ type: 'notes.live', sessionId: 's1', notes: liveNotes }, ended]);
+    s = sessionReducer(s, { type: 'local/notes-polled', response: { notes: bothInfo, finalNotes: [notes, notesEn], liveNotes: null } });
+    expect(s.notes).toEqual(bothInfo);
+    expect(Object.keys(s.finalNotes).sort()).toEqual(['en', 'tr']);
+    expect(s.liveNotes).toEqual(liveNotes);
+    s = sessionReducer(s, { type: 'local/notes-accepted', notes: pendingInfo });
+    expect(s.notes).toEqual(pendingInfo);
+    expect(s.finalNotes).toEqual({});
+  });
+
+  it('snapshot restores the notes state of a reconnected session', () => {
+    const s = live([
+      {
+        type: 'session.snapshot',
+        sessionId: 's1',
+        state: 'ended',
+        config: sessionConfig,
+        startedAt: startedMessage.startedAt,
+        segments: [],
+        partial: null,
+        notes: readyInfo,
+        liveNotes,
+        finalNotes: [notes],
+        services,
+        downloads,
+      },
+    ]);
+    expect(s.notes).toEqual(readyInfo);
+    expect(s.liveNotes).toEqual(liveNotes);
+    expect(s.finalNotes.tr).toEqual(notes);
   });
 
   it('local/session-info (REST fallback) can finish the session', () => {
     const s = live([
       { type: 'local/session-info', info: {
         sessionId: 's1', state: 'ended', config: sessionConfig, startedAt: 'a', endedAt: 'b',
-        durationMs: 5, segmentCount: 2, summaryStatus: 'ready', downloads,
+        durationMs: 5, segmentCount: 2, notes: readyInfo, downloads,
       } },
     ]);
     expect(s.phase).toBe('ended');
-    expect(s.summaryStatus).toBe('ready');
+    expect(s.notes).toEqual(readyInfo);
     expect(s.ended?.segmentCount).toBe(2);
   });
 

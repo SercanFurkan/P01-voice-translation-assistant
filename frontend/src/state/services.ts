@@ -24,8 +24,7 @@ export interface CaptureHandlers {
 }
 
 export interface MeetingServices {
-  api: Pick<ApiClient, 'getConfig' | 'getSession' | 'getSummary' | 'requestSummary'> &
-    Partial<Pick<ApiClient, 'summaryMarkdownUrl'>>;
+  api: Pick<ApiClient, 'getConfig' | 'getSession' | 'getNotes' | 'requestNotes' | 'requestNotesLanguage'>;
   browser: BrowserSupport;
   createClient(options: { resumeGraceMs?: number }): SessionClient;
   createCapture(handlers: CaptureHandlers): AudioCaptureLike;

@@ -12,7 +12,11 @@ import type {
   ErrorCode,
   ErrorInfo,
   LanguageCode,
-  MeetingSummary,
+  LiveNotesHealth,
+  MeetingNotes,
+  NotesInfo,
+  NotesResponse,
+  NotesVariantState,
   SegmentId,
   ServerMessage,
   ServiceHealth,
@@ -21,14 +25,20 @@ import type {
   SessionId,
   SessionInfoResponse,
   SessionState,
-  SummaryResponse,
-  SummaryStatus,
   SttConnectionStatus,
   TranscriptDownloads,
   TranscriptPartial,
   TranscriptSegment,
 } from '@p01/shared';
 import type { ConnectionEvent, ConnectionState } from '../net/ws-client';
+import {
+  failedVariant,
+  onlyReady,
+  pendingVariant,
+  toFinalNotes,
+  withVariant,
+  type FinalNotesByLanguage,
+} from './notes';
 
 export type Phase = 'idle' | 'starting' | 'live' | 'ending' | 'ended' | 'failed';
 
@@ -79,9 +89,13 @@ export interface SessionViewState {
   notices: Notice[];
   gaps: AudioGapMarker[];
   ended: EndedInfo | null;
-  summaryStatus: SummaryStatus;
-  summary: MeetingSummary | null;
-  summaryError: ErrorInfo | null;
+  /** State of every final notes variant (null until the server told us). */
+  notes: NotesInfo | null;
+  /** Latest live draft (primary language); kept after the meeting as a fallback. */
+  liveNotes: MeetingNotes | null;
+  /** Ready final notes by language. */
+  finalNotes: FinalNotesByLanguage;
+  liveNotesHealth: LiveNotesHealth | null;
   lastPipelineMs: number | null;
 }
 
@@ -103,9 +117,10 @@ export const initialSessionState: SessionViewState = {
   notices: [],
   gaps: [],
   ended: null,
-  summaryStatus: 'not_started',
-  summary: null,
-  summaryError: null,
+  notes: null,
+  liveNotes: null,
+  finalNotes: {},
+  liveNotesHealth: null,
   lastPipelineMs: null,
 };
 
@@ -118,8 +133,14 @@ export type LocalAction =
   | { type: 'local/dismiss'; code: ErrorCode }
   | { type: 'local/audio-gap'; durationMs: number }
   | { type: 'local/translation-retrying'; segmentId: SegmentId }
-  | { type: 'local/summary-requested' }
-  | { type: 'local/summary-polled'; response: SummaryResponse }
+  /** A notes action was sent: mark the variants pending until the server confirms. */
+  | { type: 'local/notes-requested'; scope: 'all' | 'language'; language: LanguageCode }
+  /** REST answer of GET /notes (full state). */
+  | { type: 'local/notes-polled'; response: NotesResponse }
+  /** REST answer of POST /notes[/:lang] (state only). */
+  | { type: 'local/notes-accepted'; notes: NotesInfo }
+  /** A notes request failed before the server could take it, or polling gave up. */
+  | { type: 'local/notes-failed'; language: LanguageCode; error: ErrorInfo }
   | { type: 'local/session-info'; info: SessionInfoResponse };
 
 export type SessionAction = ServerMessage | LocalAction;
@@ -250,14 +271,40 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
           : null,
       );
 
-    case 'local/summary-requested':
-      return { ...state, summaryStatus: 'pending', summaryError: null };
+    case 'local/notes-requested': {
+      const primary = state.notes?.variants[0]?.language ?? state.config?.notesLanguages[0] ?? action.language;
+      if (action.scope === 'language') {
+        const origin: NotesVariantState['origin'] = action.language === primary ? 'generated' : 'translated';
+        const notes = withVariant(state.notes, pendingVariant(action.language, origin));
+        return { ...state, notes, finalNotes: onlyReady(state.finalNotes, notes) };
+      }
+      // Regenerate: the primary and every other variant are rebuilt.
+      const variants = (state.notes?.variants ?? [{ language: primary, origin: 'generated' as const }]).map((variant) =>
+        pendingVariant(variant.language, variant.origin),
+      );
+      return { ...state, notes: { variants }, finalNotes: {} };
+    }
 
-    case 'local/summary-polled': {
-      const r = action.response;
-      if (r.status === 'ready') return { ...state, summaryStatus: 'ready', summary: r.summary, summaryError: null };
-      if (r.status === 'failed') return { ...state, summaryStatus: 'failed', summaryError: r.error };
-      return { ...state, summaryStatus: r.status };
+    case 'local/notes-polled': {
+      const { notes, finalNotes, liveNotes } = action.response;
+      return {
+        ...state,
+        notes,
+        finalNotes: onlyReady(toFinalNotes(finalNotes), notes),
+        liveNotes: liveNotes ?? state.liveNotes,
+      };
+    }
+
+    case 'local/notes-accepted':
+      return { ...state, notes: action.notes, finalNotes: onlyReady(state.finalNotes, action.notes) };
+
+    case 'local/notes-failed': {
+      const origin = state.notes?.variants.find((variant) => variant.language === action.language)?.origin;
+      const notes = withVariant(
+        state.notes,
+        failedVariant(action.language, origin ?? (state.notes?.variants[0] ? 'translated' : 'generated'), action.error),
+      );
+      return { ...state, notes, finalNotes: onlyReady(state.finalNotes, notes) };
     }
 
     case 'local/session-info': {
@@ -266,7 +313,8 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       return {
         ...state,
         downloads: info.downloads,
-        summaryStatus: info.summaryStatus,
+        notes: info.notes,
+        finalNotes: onlyReady(state.finalNotes, info.notes),
         serverState: info.state,
         phase: finished ? (info.state === 'failed' ? 'failed' : 'ended') : state.phase,
         partial: finished ? null : state.partial,
@@ -316,7 +364,9 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
           ? { segmentId: action.partial.segmentId, revision: action.partial.revision }
           : null,
         draft: null,
-        summaryStatus: action.summaryStatus,
+        notes: action.notes,
+        liveNotes: action.liveNotes,
+        finalNotes: toFinalNotes(action.finalNotes),
         notices: withoutCodes(state.notices, ['CONNECTION_LOST']),
       };
     }
@@ -334,6 +384,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         serverState: action.state,
         stt: action.stt,
         translationHealth: action.translation,
+        liveNotesHealth: action.liveNotes,
         services: action.services,
         notices,
       };
@@ -428,7 +479,8 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         partial: null,
         draft: null,
         downloads: action.downloads,
-        summaryStatus: action.summaryStatus,
+        notes: action.notes,
+        finalNotes: onlyReady(state.finalNotes, action.notes),
         ended: {
           endedAt: action.endedAt,
           durationMs: action.durationMs,
@@ -437,11 +489,14 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         },
       };
 
-    case 'summary.ready':
-      return { ...state, summaryStatus: 'ready', summary: action.summary, summaryError: null };
+    case 'notes.live':
+      return { ...state, liveNotes: action.notes };
 
-    case 'summary.failed':
-      return { ...state, summaryStatus: 'failed', summaryError: action.error };
+    case 'notes.ready':
+      return { ...state, finalNotes: { ...state.finalNotes, [action.notes.language]: action.notes } };
+
+    case 'notes.status':
+      return { ...state, notes: action.notes, finalNotes: onlyReady(state.finalNotes, action.notes) };
 
     case 'pong':
       return state;

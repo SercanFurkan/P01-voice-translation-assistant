@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClient, ApiError, type FetchLike } from '../src/net/api';
-import { configResponse, summary } from './fixtures';
+import { bothInfo, configResponse, notes, readyInfo } from './fixtures';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -18,22 +18,33 @@ describe('ApiClient', () => {
     expect(fetchImpl.mock.calls[0]?.[1]?.method).toBe('GET');
   });
 
-  it('encodes the session id and supports POST for summary retry', async () => {
-    const fetchImpl = vi.fn<FetchLike>(async () => jsonResponse({ status: 'pending' }, 202));
+  it('encodes the session id and POSTs to regenerate the notes', async () => {
+    const fetchImpl = vi.fn<FetchLike>(async () => jsonResponse({ notes: readyInfo }, 202));
     const api = new ApiClient({ fetchImpl, baseUrl: 'http://x' });
-    await expect(api.requestSummary('a/b')).resolves.toEqual({ status: 'pending' });
-    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://x/api/sessions/a%2Fb/summary');
+    await expect(api.requestNotes('a/b')).resolves.toEqual({ notes: readyInfo });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('http://x/api/sessions/a%2Fb/notes');
     expect(fetchImpl.mock.calls[0]?.[1]?.method).toBe('POST');
   });
 
-  it('accepts 202 summary pending and 200 ready', async () => {
+  it('POSTs to add or retry one notes language', async () => {
+    const fetchImpl = vi.fn<FetchLike>(async () => jsonResponse({ notes: bothInfo }, 202));
+    const api = new ApiClient({ fetchImpl });
+    await expect(api.requestNotesLanguage('s1', 'en')).resolves.toEqual({ notes: bothInfo });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/sessions/s1/notes/en');
+    expect(fetchImpl.mock.calls[0]?.[1]?.method).toBe('POST');
+  });
+
+  it('reads the notes state with ready variants and the live draft', async () => {
+    const body = { notes: readyInfo, finalNotes: [notes], liveNotes: null };
+    const api = new ApiClient({ fetchImpl: async () => jsonResponse(body) });
+    await expect(api.getNotes('s1')).resolves.toEqual(body);
+  });
+
+  it('surfaces a stale /summary route as a 404 ApiError', async () => {
     const api = new ApiClient({
-      fetchImpl: async () => jsonResponse({ status: 'ready', summary }),
+      fetchImpl: async () => jsonResponse({ error: { code: 'NOT_FOUND', message: 'x', retryable: false } }, 404),
     });
-    const res = await api.getSummary('s1');
-    expect(res.status).toBe('ready');
-    const pending = new ApiClient({ fetchImpl: async () => jsonResponse({ status: 'pending' }, 202) });
-    await expect(pending.getSummary('s1')).resolves.toEqual({ status: 'pending' });
+    await expect(api.getNotes('s1')).rejects.toMatchObject({ status: 404 });
   });
 
   it('turns ApiErrorResponse into ApiError', async () => {
@@ -86,6 +97,7 @@ describe('ApiClient', () => {
   it('builds download URLs', () => {
     const api = new ApiClient();
     expect(api.transcriptUrl('s1', 'md')).toBe('/api/sessions/s1/transcript?format=md');
-    expect(api.summaryMarkdownUrl('s1')).toBe('/api/sessions/s1/summary?format=md');
+    expect(api.notesUrl('s1')).toBe('/api/sessions/s1/notes?format=md');
+    expect(api.notesUrl('s1', 'en')).toBe('/api/sessions/s1/notes?format=md&lang=en');
   });
 });

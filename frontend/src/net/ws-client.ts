@@ -93,8 +93,9 @@ const SERVER_MESSAGE_TYPES: ReadonlySet<string> = new Set<ServerMessageType>([
   'status',
   'error',
   'session.ended',
-  'summary.ready',
-  'summary.failed',
+  'notes.live',
+  'notes.ready',
+  'notes.status',
   'pong',
 ]);
 

@@ -3,16 +3,21 @@
  * All side effects live here so the components stay presentational.
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import type { AudioSourceKind, ConfigResponse, ErrorCode, SegmentId, ServerMessage } from '@p01/shared';
+import type { AudioSourceKind, ConfigResponse, ErrorCode, ErrorInfo, LanguageCode, SegmentId, ServerMessage } from '@p01/shared';
 import { CaptureError } from '../audio/capture';
 import { peakLevel } from '../audio/dsp';
 import { ApiError } from '../net/api';
 import type { SessionClient } from '../net/ws-client';
 import type { SetupValues } from '../ui/settings';
+import { pendingLanguages } from './notes';
+import { resolveNotesLanguages } from './notes-language';
 import { initialSessionState, sessionReducer, type SessionViewState } from './session-store';
 import type { AudioCaptureLike, MeetingServices } from './services';
 
-export const SUMMARY_POLL_INTERVAL_MS = 3000;
+/** REST fallback interval while the WebSocket is gone. */
+export const NOTES_POLL_INTERVAL_MS = 3000;
+/** Give up polling for pending notes after this long. */
+export const NOTES_POLL_MAX_MS = 10 * 60 * 1000;
 
 export interface CaptureSources {
   mic: boolean;
@@ -35,7 +40,10 @@ export interface Meeting {
   toggleMic(): void;
   reshareTab(): Promise<void>;
   retryTranslation(segmentId: SegmentId): void;
-  retrySummary(): void;
+  /** Regenerate the primary notes (and re-translate the other languages). */
+  regenerateNotes(): void;
+  /** Create or retry the notes variant in `language`. */
+  requestNotesLanguage(language: LanguageCode): void;
   dismiss(code: ErrorCode): void;
   reloadConfig(): void;
 }
@@ -173,6 +181,7 @@ export function useMeeting(services: MeetingServices): Meeting {
           sourceLanguage: values.sourceLanguage,
           targetLanguage: values.targetLanguage,
           bidirectional: values.bidirectional,
+          notesLanguages: resolveNotesLanguages(values.sourceLanguage, values.targetLanguage, values.notesLanguage),
           audioSources,
         });
       } catch (e) {
@@ -246,30 +255,57 @@ export function useMeeting(services: MeetingServices): Meeting {
     }
   }, []);
 
-  const retrySummary = useCallback(() => {
-    const id = stateRef.current.sessionId;
+  const notesRequestFailed = useCallback((language: LanguageCode, e: unknown) => {
+    const error: ErrorInfo =
+      e instanceof ApiError ? e.info : { code: 'INTERNAL_ERROR', message: errorText(e), retryable: true };
+    dispatch({ type: 'local/notes-failed', language, error });
+  }, []);
+
+  const regenerateNotes = useCallback(() => {
+    const { sessionId: id, notes, config: sessionConfig } = stateRef.current;
     if (!id) return;
-    dispatch({ type: 'local/summary-requested' });
-    services.api.requestSummary(id).catch((e: unknown) => {
-      const error =
-        e instanceof ApiError
-          ? e.info
-          : { code: 'INTERNAL_ERROR' as const, message: errorText(e), retryable: true };
-      dispatch({ type: 'local/summary-polled', response: { status: 'failed', error } });
-    });
-  }, [services]);
+    const primary = notes?.variants[0]?.language ?? sessionConfig?.notesLanguages[0];
+    if (!primary) return;
+    dispatch({ type: 'local/notes-requested', scope: 'all', language: primary });
+    services.api
+      .requestNotes(id)
+      .then((accepted) => dispatch({ type: 'local/notes-accepted', notes: accepted.notes }))
+      .catch((e: unknown) => notesRequestFailed(primary, e));
+  }, [services, notesRequestFailed]);
+
+  const requestNotesLanguage = useCallback(
+    (language: LanguageCode) => {
+      const id = stateRef.current.sessionId;
+      if (!id) return;
+      dispatch({ type: 'local/notes-requested', scope: 'language', language });
+      services.api
+        .requestNotesLanguage(id, language)
+        .then(async (accepted) => {
+          dispatch({ type: 'local/notes-accepted', notes: accepted.notes });
+          // 200 = the variant already exists on the server but we may not hold its text yet.
+          const variant = accepted.notes.variants.find((item) => item.language === language);
+          if (variant?.status === 'ready' && !stateRef.current.finalNotes[language]) {
+            dispatch({ type: 'local/notes-polled', response: await services.api.getNotes(id) });
+          }
+        })
+        .catch((e: unknown) => notesRequestFailed(language, e));
+    },
+    [services, notesRequestFailed],
+  );
 
   const dismiss = useCallback((code: ErrorCode) => dispatch({ type: 'local/dismiss', code }), []);
 
   /* ---------------- REST fallback while the WebSocket is gone ---------------- */
 
-  const { phase, sessionId, connection, summary, summaryError } = state;
+  const { phase, sessionId, connection } = state;
+  const hasPendingNotes = pendingLanguages(state.notes).length > 0;
   useEffect(() => {
     if (!sessionId || connection !== 'closed') return;
     const waitingForEnd = phase === 'ending';
-    const waitingForSummary = phase === 'ended' && !summary && !summaryError;
-    if (!waitingForEnd && !waitingForSummary) return;
+    const waitingForNotes = phase === 'ended' && hasPendingNotes;
+    if (!waitingForEnd && !waitingForNotes) return;
 
+    const startedAt = Date.now();
     let done = false;
     let pending = false;
     const tick = async () => {
@@ -282,10 +318,21 @@ export function useMeeting(services: MeetingServices): Meeting {
           done = info.state === 'ended' || info.state === 'failed';
           dispatch({ type: 'local/session-info', info });
         } else {
-          const response = await services.api.getSummary(sessionId);
+          const response = await services.api.getNotes(sessionId);
           if (done) return;
-          done = response.status === 'ready' || response.status === 'failed';
-          dispatch({ type: 'local/summary-polled', response });
+          dispatch({ type: 'local/notes-polled', response });
+          done = pendingLanguages(response.notes).length === 0;
+          if (!done && Date.now() - startedAt > NOTES_POLL_MAX_MS) {
+            done = true;
+            const timeout: ErrorInfo = {
+              code: 'NOTES_TIMEOUT',
+              message: 'The notes took too long to arrive.',
+              retryable: true,
+            };
+            for (const language of pendingLanguages(response.notes)) {
+              dispatch({ type: 'local/notes-failed', language, error: timeout });
+            }
+          }
         }
       } catch (e) {
         if (done || !waitingForEnd || !(e instanceof ApiError) || e.status !== 404) return;
@@ -300,12 +347,12 @@ export function useMeeting(services: MeetingServices): Meeting {
       }
     };
     void tick();
-    const timer = setInterval(() => void tick(), SUMMARY_POLL_INTERVAL_MS);
+    const timer = setInterval(() => void tick(), NOTES_POLL_INTERVAL_MS);
     return () => {
       done = true;
       clearInterval(timer);
     };
-  }, [services, sessionId, connection, phase, summary, summaryError]);
+  }, [services, sessionId, connection, phase, hasPendingNotes]);
 
   return {
     state,
@@ -321,7 +368,8 @@ export function useMeeting(services: MeetingServices): Meeting {
     toggleMic,
     reshareTab,
     retryTranslation,
-    retrySummary,
+    regenerateNotes,
+    requestNotesLanguage,
     dismiss,
     reloadConfig: loadConfig,
   };

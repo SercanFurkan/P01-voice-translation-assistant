@@ -11,8 +11,9 @@ import {
   type HealthResponse,
   type SessionId,
   type SessionInfoResponse,
-  type SummaryRequestAccepted,
-  type SummaryResponse,
+  type LanguageCode,
+  type NotesRequestAccepted,
+  type NotesResponse,
   type TranscriptFormat,
 } from '@p01/shared';
 
@@ -67,16 +68,21 @@ export class ApiClient {
     return this.json<SessionInfoResponse>('GET', `/sessions/${encodeURIComponent(id)}`, signal);
   }
 
-  /** 200 -> ready | failed, 202 -> not_started | pending. */
-  getSummary(id: SessionId, signal?: AbortSignal): Promise<SummaryResponse> {
-    return this.json<SummaryResponse>('GET', `/sessions/${encodeURIComponent(id)}/summary`, signal);
+  /** Notes state plus every ready final variant and the latest live draft. Always 200 for a known session. */
+  getNotes(id: SessionId, signal?: AbortSignal): Promise<NotesResponse> {
+    return this.json<NotesResponse>('GET', `/sessions/${encodeURIComponent(id)}/notes`, signal);
   }
 
-  /** (Re)generate the summary. The result arrives via WS or via getSummary(). */
-  requestSummary(id: SessionId, signal?: AbortSignal): Promise<SummaryRequestAccepted> {
-    return this.json<SummaryRequestAccepted>(
+  /** (Re)generate the primary notes; the other languages are re-translated afterwards. Answers 202. */
+  requestNotes(id: SessionId, signal?: AbortSignal): Promise<NotesRequestAccepted> {
+    return this.json<NotesRequestAccepted>('POST', `/sessions/${encodeURIComponent(id)}/notes`, signal);
+  }
+
+  /** Adds (or retries) the notes translation into `language`. 200 when it already exists, 202 when started. */
+  requestNotesLanguage(id: SessionId, language: LanguageCode, signal?: AbortSignal): Promise<NotesRequestAccepted> {
+    return this.json<NotesRequestAccepted>(
       'POST',
-      `/sessions/${encodeURIComponent(id)}/summary`,
+      `/sessions/${encodeURIComponent(id)}/notes/${encodeURIComponent(language)}`,
       signal,
     );
   }
@@ -85,8 +91,10 @@ export class ApiClient {
     return `${this.baseUrl}${API_PREFIX}/sessions/${encodeURIComponent(id)}/transcript?format=${format}`;
   }
 
-  summaryMarkdownUrl(id: SessionId): string {
-    return `${this.baseUrl}${API_PREFIX}/sessions/${encodeURIComponent(id)}/summary?format=md`;
+  /** Markdown download of the notes: every ready language, or only `language`. */
+  notesUrl(id: SessionId, language?: LanguageCode): string {
+    const base = `${this.baseUrl}${API_PREFIX}/sessions/${encodeURIComponent(id)}/notes?format=md`;
+    return language ? `${base}&lang=${encodeURIComponent(language)}` : base;
   }
 
   private async json<T>(method: 'GET' | 'POST', path: string, outer?: AbortSignal): Promise<T> {

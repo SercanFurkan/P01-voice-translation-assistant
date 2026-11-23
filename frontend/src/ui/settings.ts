@@ -1,4 +1,5 @@
 import { LANGUAGE_CODES, type LanguageCode } from '@p01/shared';
+import type { NotesLanguageChoice } from '../state/notes-language';
 
 export interface SetupValues {
   sourceLanguage: LanguageCode;
@@ -6,6 +7,8 @@ export interface SetupValues {
   bidirectional: boolean;
   mic: boolean;
   tab: boolean;
+  /** null = default rule (ARCHITECTURE §12.3). */
+  notesLanguage: NotesLanguageChoice;
 }
 
 export interface StoredSettings {
@@ -33,6 +36,7 @@ export function loadSettings(storage: Pick<Storage, 'getItem'> | null = safeStor
             bidirectional: s.bidirectional !== false,
             mic: s.mic !== false,
             tab: s.tab === true,
+            notesLanguage: s.notesLanguage === 'both' || isLanguage(s.notesLanguage) ? s.notesLanguage : null,
           }
         : null;
     // Unknown legacy keys (such as the removed `fontSize`) are ignored.
@@ -58,5 +62,24 @@ function safeStorage(): Storage | null {
     return typeof localStorage === 'undefined' ? null : localStorage;
   } catch {
     return null;
+  }
+}
+
+const PANEL_KEY = 'p01.liveNotesPanel';
+
+/** Live notes side panel visibility on wide screens (default: shown). */
+export function loadLiveNotesPanel(storage: Pick<Storage, 'getItem'> | null = safeStorage()): boolean {
+  try {
+    return storage?.getItem(PANEL_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+
+export function saveLiveNotesPanel(open: boolean, storage: Pick<Storage, 'setItem'> | null = safeStorage()): void {
+  try {
+    storage?.setItem(PANEL_KEY, open ? 'on' : 'off');
+  } catch {
+    /* convenience only */
   }
 }

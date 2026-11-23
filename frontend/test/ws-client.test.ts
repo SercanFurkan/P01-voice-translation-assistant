@@ -291,7 +291,9 @@ describe('SessionClient: heartbeat and reconnect', () => {
       startedAt: startedMessage.startedAt,
       segments: [],
       partial: null,
-      summaryStatus: 'not_started',
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
       services,
       downloads,
     });
@@ -316,7 +318,9 @@ describe('SessionClient: heartbeat and reconnect', () => {
       startedAt: startedMessage.startedAt,
       segments: [],
       partial: null,
-      summaryStatus: 'not_started',
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
       services,
       downloads,
     });
@@ -363,7 +367,7 @@ describe('SessionClient: heartbeat and reconnect', () => {
       segmentCount: 0,
       reason: 'user',
       downloads,
-      summaryStatus: 'pending',
+      notes: { variants: [{ language: 'tr', origin: 'generated', status: 'pending', error: null }] },
     });
     ws.drop();
     vi.advanceTimersByTime(60_000);
@@ -425,7 +429,9 @@ describe('SessionClient: commands', () => {
       startedAt: startedMessage.startedAt,
       segments: [],
       partial: null,
-      summaryStatus: 'not_started',
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
       services,
       downloads,
     });

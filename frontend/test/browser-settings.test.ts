@@ -70,11 +70,11 @@ describe('settings storage', () => {
   it('round-trips', () => {
     const store = memory();
     saveSettings(
-      { setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true } },
+      { setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true, notesLanguage: null } },
       store,
     );
     expect(loadSettings(store)).toEqual({
-      setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true },
+      setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true, notesLanguage: null },
     });
   });
 
@@ -90,14 +90,27 @@ describe('settings storage', () => {
     expect(loadSettings(invalid)).toEqual(empty);
   });
 
+  it('keeps a valid notes language choice and drops an invalid one', () => {
+    const store = memory();
+    const base = { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false };
+    store.setItem('p01.settings.v1', JSON.stringify({ setup: { ...base, notesLanguage: 'both' } }));
+    expect(loadSettings(store).setup?.notesLanguage).toBe('both');
+    store.setItem('p01.settings.v1', JSON.stringify({ setup: { ...base, notesLanguage: 'de' } }));
+    expect(loadSettings(store).setup?.notesLanguage).toBe('de');
+    store.setItem('p01.settings.v1', JSON.stringify({ setup: { ...base, notesLanguage: 'klingon' } }));
+    expect(loadSettings(store).setup?.notesLanguage).toBeNull();
+    store.setItem('p01.settings.v1', JSON.stringify({ setup: base }));
+    expect(loadSettings(store).setup?.notesLanguage).toBeNull();
+  });
+
   it('ignores a legacy stored fontSize and does not write it back', () => {
     const store = memory();
     store.setItem(
       'p01.settings.v1',
-      JSON.stringify({ setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false }, fontSize: 'xlarge' }),
+      JSON.stringify({ setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false, notesLanguage: null }, fontSize: 'xlarge' }),
     );
     const loaded = loadSettings(store);
-    expect(loaded).toEqual({ setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false } });
+    expect(loaded).toEqual({ setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false, notesLanguage: null } });
     saveSettings(loaded, store);
     expect(store.getItem('p01.settings.v1')).not.toContain('fontSize');
   });
