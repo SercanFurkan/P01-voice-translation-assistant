@@ -85,7 +85,12 @@ export function transcriptFilename(
   return `meeting-${formatStamp(view.startedAt, options.timeZone)}-${view.sessionId.slice(0, 8)}.${ext}`;
 }
 
-/** `summary-2026-11-20-1403-7f3c9a1b.md` */
-export function summaryFilename(view: { startedAt: string; sessionId: string }, options: RenderOptions = {}): string {
-  return `summary-${formatStamp(view.startedAt, options.timeZone)}-${view.sessionId.slice(0, 8)}.md`;
+/** `notes-2026-11-20-1403-7f3c9a1b.md`, or `...-7f3c9a1b-en.md` for one language. */
+export function notesFilename(
+  view: { startedAt: string; sessionId: string },
+  lang: LanguageCode | 'all' = 'all',
+  options: RenderOptions = {},
+): string {
+  const suffix = lang === 'all' ? '' : `-${lang}`;
+  return `notes-${formatStamp(view.startedAt, options.timeZone)}-${view.sessionId.slice(0, 8)}${suffix}.md`;
 }

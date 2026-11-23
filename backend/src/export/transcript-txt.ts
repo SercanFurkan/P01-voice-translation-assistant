@@ -1,6 +1,6 @@
 import type { SessionView } from '../session/view';
 import { formatClock, formatDateTime, languagePair, singleLine, translationLine, type RenderOptions } from './format';
-import { renderSummaryText } from './summary-md';
+import { renderNotesText } from './notes-md';
 
 /** Plain-text transcript. Translation lines are aligned under the original text. */
 export function renderTranscriptText(view: SessionView, options: RenderOptions = {}): string {
@@ -11,7 +11,7 @@ export function renderTranscriptText(view: SessionView, options: RenderOptions =
     `Duration: ${formatClock(view.durationMs)}`,
     '',
   ];
-  if (view.summary) out.push(renderSummaryText(view.summary));
+  out.push(...renderNotesText(view));
   out.push('TRANSCRIPT', '');
   if (view.segments.length === 0) out.push('(No speech was transcribed.)', '');
   for (const s of view.segments) {

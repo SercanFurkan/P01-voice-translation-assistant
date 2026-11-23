@@ -1,8 +1,8 @@
 import type { SessionView } from '../session/view';
 import { formatClock, formatDateTime, languagePair, singleLine, translationLine, type RenderOptions } from './format';
-import { renderSummarySection } from './summary-md';
+import { renderNotesForTranscript } from './notes-md';
 
-/** Markdown transcript (ARCHITECTURE §6.2). Includes the summary section when it is ready. */
+/** Markdown transcript (ARCHITECTURE §6.2). Includes one notes block per ready variant (ARCHITECTURE §12.8). */
 export function renderTranscriptMarkdown(view: SessionView, options: RenderOptions = {}): string {
   const out: string[] = [
     `# Meeting transcript — ${formatDateTime(view.startedAt, options.timeZone)}`,
@@ -11,7 +11,7 @@ export function renderTranscriptMarkdown(view: SessionView, options: RenderOptio
     `- Duration: ${formatClock(view.durationMs)}`,
     '',
   ];
-  if (view.summary) out.push(renderSummarySection(view.summary));
+  out.push(...renderNotesForTranscript(view));
   out.push('## Transcript', '');
   if (view.segments.length === 0) out.push('_No speech was transcribed._', '');
   for (const s of view.segments) {
