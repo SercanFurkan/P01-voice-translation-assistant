@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "sessionId": "bbbbbbbb-0000-4000-8000-000000000001",
+  "state": "ended",
+  "config": {
+    "sourceLanguage": "tr",
+    "targetLanguage": "en",
+    "bidirectional": true,
+    "summaryLanguage": "en",
+    "audioSources": [
+      "mic"
+    ],
+    "translatePartials": false
+  },
+  "startedAt": "2026-11-20T14:03:00.000Z",
+  "endedAt": "2026-11-20T14:45:10.000Z",
+  "endReason": "user",
+  "segmentCount": 2,
+  "durationMs": 2530000,
+  "summaryStatus": "ready",
+  "summaryError": null
+}
