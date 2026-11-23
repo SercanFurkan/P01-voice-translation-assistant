@@ -86,7 +86,6 @@ strong { font-weight: var(--weight-semibold); }
 .btn--icon { width: 2.75rem; flex: none; padding-inline: 0; }
 .btn[aria-pressed='true']:not(.dock__mic) { background: var(--accent-soft); border-color: var(--accent); color: var(--accent-ink); }
 @media (hover: hover) {
-  .btn { transition: transform var(--dur-press) var(--ease-out), background-color var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast); }
   .btn:hover:not(:disabled) { background: var(--surface-hover); }
   .btn--primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   .btn--danger:hover:not(:disabled) { background: var(--danger); border-color: var(--danger); color: var(--surface); }
@@ -632,6 +631,11 @@ strong { font-weight: var(--weight-semibold); }
 @keyframes sheet-in { from { transform: translateY(100%); } }
 
 @media (max-width: 29.99rem) {
+  .dock { flex-wrap: nowrap; gap: 0.3rem; padding: 0.4rem; }
+  .dock__sources, .dock__actions { flex-wrap: nowrap; gap: 0.3rem; }
+  .dock .level, .dock .download-menu .btn .icon:last-child { display: none; }
+  .dock .btn { padding-inline: 0.55rem; min-width: 2.5rem; }
+  .dock-wrap { padding-inline: 0.5rem; }
   .lang-row { grid-template-columns: minmax(0, 1fr); }
   .lang-row .swap { justify-self: center; }
   .brand__name { display: none; }
