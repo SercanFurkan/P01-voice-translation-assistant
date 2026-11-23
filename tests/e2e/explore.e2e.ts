@@ -232,13 +232,12 @@ async function assertDockClear(page: Page, label: string) {
   if (bad) await bug(page, 'UB-07-dock-covers-transcript', `dock ${JSON.stringify(dock)} overlaps last line ${JSON.stringify(last)}`);
 }
 
-/** UB-09: the "İş" (task) column of the action table must keep a readable width in the two-column view. */
+/** UB-09: in the 1440 "both" view each action item must keep a readable width (cards or table; the task text must not wrap word by word). */
 async function assertTaskColumnWide(page: Page) {
-  const th = page.getByRole('columnheader', { name: 'İş' }).first();
-  if (!(await th.count())) return;
-  const w = (await th.boundingBox())?.width ?? 0;
-  ok('UB-09 action table task column width', w >= 140 ? `OK (${Math.round(w)}px)` : `BUG ${Math.round(w)}px`);
-  if (w < 140) await bug(page, 'UB-09-task-column-squeezed', `"İş" column is only ${Math.round(w)}px wide in the 1440 "both" view`);
+  const task = page.locator('.notes-column[lang="tr"] .actions-table__task, .notes-column[lang="tr"] .action-list li').first();
+  const w = (await task.boundingBox())?.width ?? 0;
+  ok('UB-09 action item width in "both" view', w >= 200 ? `OK (${Math.round(w)}px)` : `BUG ${Math.round(w)}px`);
+  if (w < 200) await bug(page, 'UB-09-task-squeezed', `action item is only ${Math.round(w)}px wide in the 1440 "both" view`);
 }
 
 /* ---------------------------------------------------------------- scenarios */
