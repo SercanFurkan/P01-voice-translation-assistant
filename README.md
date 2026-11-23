@@ -1,6 +1,6 @@
 # P01 Voice Translation Meeting Assistant
 
-A local-first meeting assistant that captures microphone and Chrome tab audio, shows live transcription and translation, then saves downloadable transcript and summary files. The browser connects only to the local Node backend; provider credentials stay on the server.
+A local-first meeting assistant that captures microphone and Chrome tab audio, shows live transcription and translation, then saves downloadable transcript and meeting-notes files. The browser connects only to the local Node backend; provider credentials stay on the server.
 
 ## Requirements
 
@@ -37,9 +37,19 @@ Choose the spoken language, translation language, and audio sources, then click 
 
 Audio capture requires a secure context: `http://localhost` / `http://127.0.0.1` works for local development, as does HTTPS. Start capture from the page's button so the browser can handle the permission request in a user gesture.
 
+## Smart meeting notes
+
+- **Live draft:** during the meeting a fast model (Haiku, `ANTHROPIC_LIVE_NOTES_MODEL`) keeps a rolling notes draft, refreshed every few minutes once enough new segments have arrived.
+- **Final notes:** when the meeting ends, a stronger model (Opus) writes the final notes: overview, key points, decisions and action items (who, what, when).
+- **Notes language:** chosen at setup: source, target, or both (default follows the Turkish rule in `docs/ARCHITECTURE.md` §12.3). Another language can be added after the meeting; it is translated from the primary notes, never regenerated.
+- **Regenerate:** the notes panel can regenerate the final notes (and re-translate the other variants) if the result is unsatisfying or failed.
+- **Download:** `notes.md` contains all notes languages and is available from the session UI and REST after the meeting; older sessions with a `summary.json` are still readable.
+
+Rough cost for a 60-minute meeting: about $0.37 in total, of which notes are about $0.22.
+
 ## Sessions, saved data, and downloads
 
-Sessions run in memory while active. Transcript events and session metadata are written under `./data/sessions/<session-id>/` by default. When a session ends, the app creates Markdown and plain-text transcript downloads; if summary generation succeeds, it also saves a Markdown summary. Audio is not stored. Set `DATA_DIR` to choose another storage directory. The default `data/` directory is gitignored.
+Sessions run in memory while active. Transcript events and session metadata are written under `./data/sessions/<session-id>/` by default. When a session ends, the app creates Markdown and plain-text transcript downloads; if final notes generation succeeds, it also saves them as `notes.json` and a downloadable `notes.md`. Audio is not stored. Set `DATA_DIR` to choose another storage directory. The default `data/` directory is gitignored.
 
 Download links are available from the session UI, including during a session for the transcript so far. If the backend restarts, saved session files can still be served from disk.
 
@@ -48,9 +58,27 @@ Download links are available from the session UI, including during a session for
 Real services are optional. To enable them, create a root `.env` based on [`docs/env.example`](docs/env.example) and add the needed credentials:
 
 - `SONIOX_API_KEY` enables Soniox real-time speech recognition.
-- `ANTHROPIC_API_KEY` enables Claude translation and summaries.
+- `ANTHROPIC_API_KEY` enables Claude translation and meeting notes.
 
 Provider calls may incur charges. Begin in mock mode and only add real keys when you intend to use the live providers. `TRANSLATE_PARTIALS=true` can roughly double translation cost. The manual smoke scripts in [`speech/README.md`](speech/README.md) call real services and are not part of the routine test suite.
+
+### Notes settings
+
+Defaults as in [`docs/env.example`](docs/env.example):
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `LIVE_NOTES` | `true` | Enable the live draft |
+| `ANTHROPIC_LIVE_NOTES_MODEL` | `claude-haiku-5-5` | Model for the live draft |
+| `LIVE_NOTES_INTERVAL_MS` | `180000` | Minimum time between draft updates |
+| `LIVE_NOTES_MIN_NEW_SEGMENTS` | `8` | New segments needed before an update |
+| `LIVE_NOTES_TIMEOUT_MS` | `30000` | Timeout per live-draft call |
+| `NOTES_TRANSLATION_TIMEOUT_MS` | `30000` | Timeout per notes translation |
+| `SUMMARY_TIMEOUT_MS` | `240000` | Final notes timeout (name kept from v1) |
+
+## Interface
+
+The app bar has a theme selector (system / light / dark), remembered in the browser. The former A/A+/A++ text-size control was removed.
 
 ## Checks
 
@@ -61,6 +89,17 @@ npm run build
 ```
 
 All three commands use local mocks or unit/integration fixtures; they do not require provider credentials.
+
+### Browser e2e exploration
+
+Drives the built UI in system Chrome against the mock backend:
+
+```bash
+npm run build -w frontend
+npx tsx tests/e2e/explore.e2e.ts [scenario...]
+```
+
+Screenshots are written to `data/ui-review/`.
 
 ## Troubleshooting
 
