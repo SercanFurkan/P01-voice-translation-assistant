@@ -190,6 +190,7 @@ export async function openHarness(
     liveNotes?: FakeLiveNotes;
     notesTranslator?: FakeNotesTranslator;
     notesLanguages?: Array<'tr' | 'en' | 'de'>;
+    liveNotesClock?: SessionDeps['liveNotesClock'];
     timeouts?: SessionDeps['timeouts'];
     supervisor?: SessionDeps['supervisor'];
   } = {},
@@ -202,7 +203,7 @@ export async function openHarness(
   const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new SessionStore(config.dataDir, silentLogger);
-  const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}) };
+  const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },

@@ -33,6 +33,7 @@ import { renderTranscriptText } from '../export/transcript-txt';
 import type { SessionStore } from '../storage/session-store';
 import { NotesCoordinator, type LanguageRequestResult, type RegenerateResult } from './notes-coordinator';
 import { NotesUsageTotals } from './notes-call';
+import { LiveNotesScheduler, type Clock } from './live-notes-scheduler';
 import { resolveNotesLanguages } from './notes-languages';
 import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
 import { planTranslation } from './translation-direction';
@@ -54,6 +55,8 @@ export interface SessionDeps {
     /** A partial must stay unchanged this long before it is translated as a draft (default 700). */
     draftStableMs: number;
   }>;
+  /** Time source of the live notes scheduler (tests pass a manual clock). */
+  liveNotesClock?: Clock;
   /** Override STT supervisor timing (tests). */
   supervisor?: Partial<Pick<SupervisorOptions, 'backoffMs' | 'steadyMs' | 'downAfterMs' | 'rotateAfterMs' | 'ringMs'>>;
 }
@@ -122,6 +125,8 @@ export class Session {
   /** Final notes (primary + translations) and the live draft. */
   readonly notes: NotesCoordinator;
   readonly notesUsage = new NotesUsageTotals();
+  /** Live notes drafts; null when disabled (LIVE_NOTES=false) or for a session restored from disk. */
+  readonly liveScheduler: LiveNotesScheduler | null;
 
   /** Final segments in index order. */
   readonly segments: TranscriptSegment[] = [];
@@ -185,6 +190,32 @@ export class Session {
       log: this.log,
       totals: this.notesUsage,
     });
+    this.liveScheduler =
+      !restore && this.config.liveNotes
+        ? new LiveNotesScheduler({
+            host: {
+              id: this.id,
+              config: this.config,
+              startedAt: this.startedAt,
+              state: () => this.state,
+              segments: () => this.segments,
+              previous: () => this.notes.liveNotes(),
+              accept: (n) => this.notes.acceptLive(n),
+              persist: () => this.notes.persistLive(),
+              onHealth: (h) => {
+                this.liveNotesHealth = h;
+                if (this.announced) this.sendStatus();
+              },
+            },
+            updater: deps.services.liveNotes,
+            log: this.log,
+            totals: this.notesUsage,
+            intervalMs: deps.config.liveNotesIntervalMs,
+            minNewSegments: deps.config.liveNotesMinNewSegments,
+            timeoutMs: deps.config.liveNotesTimeoutMs,
+            ...(deps.liveNotesClock ? { clock: deps.liveNotesClock } : {}),
+          })
+        : null;
     if (restore) {
       this.state = restore.state;
       this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
@@ -237,6 +268,7 @@ export class Session {
     });
     await this.supervisor.start();
     this.armMaxDuration();
+    this.liveScheduler?.start();
     void this.deps.store.init(this.view());
     this.send({
       type: 'session.started',
@@ -325,6 +357,7 @@ export class Session {
   dispose(): Promise<void> | undefined {
     clearTimeout(this.graceTimer);
     clearTimeout(this.maxDurationTimer);
+    this.liveScheduler?.dispose();
     this.notes.dispose();
     this.cancelDraft();
     this.queue.abortAll();
@@ -658,6 +691,7 @@ export class Session {
     clearTimeout(this.maxDurationTimer);
     this.state = 'ending';
     this.endReason = reason;
+    this.liveScheduler?.stop(); // an update already in flight is not aborted
     this.sendStatus();
 
     // 1. Flush the STT stream (its last finals still arrive through the normal handlers).
@@ -729,6 +763,9 @@ export class Session {
       durationMs: this.endedAt ? this.endedAt.getTime() - this.startedAt.getTime() : 0,
       pipelineMsP50: pick(0.5),
       pipelineMsP95: pick(0.95),
+      liveNotesCalls: this.notesUsage.liveCalls,
+      notesInputTokens: this.notesUsage.inputTokens,
+      notesOutputTokens: this.notesUsage.outputTokens,
     });
   }
 
@@ -751,6 +788,7 @@ export class Session {
   /** Resolves when no notes are being generated (tests, shutdown). */
   async settled(): Promise<void> {
     await this.endPromise;
+    await this.liveScheduler?.settled();
     await this.notes.settled();
   }
 
