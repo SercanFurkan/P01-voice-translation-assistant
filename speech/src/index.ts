@@ -3,6 +3,7 @@ import { parseSpeechEnv } from './env';
 import type { EnvMap, SpeechEnv } from './env';
 import { MockSttProvider } from './stt/mock/mock-stt-provider';
 import { MockTranslator } from './translate/mock-translator';
+import { ClaudeNotesGenerator } from './notes/claude-notes-generator';
 import { MockNotesGenerator } from './notes/mock-notes-generator';
 import { MockLiveNotesUpdater } from './notes/mock-live-notes';
 import { MockNotesTranslator } from './notes/mock-notes-translator';
@@ -33,6 +34,14 @@ function createRealTranslator(env: SpeechEnv): SpeechServices['translator'] {
     timeoutMs: env.translationTimeoutMs,
   });
 }
+function createRealNotes(env: SpeechEnv): SpeechServices['notes'] {
+  return ClaudeNotesGenerator.fromApiKey(env.anthropicApiKey as string, {
+    model: env.summaryModel,
+    effort: env.summaryEffort,
+    timeoutMs: env.summaryTimeoutMs,
+  });
+}
+
 /**
  * Picks real vs mock per service. MOCK_MODE=true -> all mock; otherwise a service is mock iff
  * its key (SONIOX_API_KEY for STT, ANTHROPIC_API_KEY for the LLM services) is missing.
@@ -45,15 +54,15 @@ export const createSpeechServices: CreateSpeechServices = (env: EnvMap): SpeechS
 
   const stt = realStt ? createRealStt(cfg) : new MockSttProvider({ faults: cfg.mockFaults });
   const translator = realLlm ? createRealTranslator(cfg) : new MockTranslator({ faults: cfg.mockFaults });
-  // The real notes services land in SN3-SN5; until then they are mocks and report mode "mock" (honest modes).
-  const notes = new MockNotesGenerator({ faults: cfg.mockFaults });
+  const notes = realLlm ? createRealNotes(cfg) : new MockNotesGenerator({ faults: cfg.mockFaults });
+  // The real live/translation notes services land in SN4/SN5; until then they are mocks and report mode "mock".
   const liveNotes = new MockLiveNotesUpdater({ faults: cfg.mockFaults });
   const notesTranslator = new MockNotesTranslator({ faults: cfg.mockFaults });
 
   const modes: ServiceModes = {
     stt: { provider: stt.name, mode: realStt ? 'real' : 'mock' },
     translator: { model: translator.model, mode: realLlm ? 'real' : 'mock' },
-    notes: { model: notes.model, mode: 'mock' },
+    notes: { model: notes.model, mode: realLlm ? 'real' : 'mock' },
     liveNotes: { model: liveNotes.model, mode: 'mock', enabled: cfg.liveNotes },
   };
   return { stt, translator, notes, liveNotes, notesTranslator, modes };

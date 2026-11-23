@@ -83,9 +83,12 @@ describe('createSpeechServices selection', () => {
 describe('createSpeechServices with real LLM services', () => {
   it('ANTHROPIC_API_KEY (no network at construction) -> real translator with env model', async () => {
     const { ClaudeTranslator } = await import('../src/translate/claude-translator');
-    const s = createSpeechServices({ ANTHROPIC_API_KEY: 'sk-anthropic-test', ANTHROPIC_TRANSLATION_MODEL: 'haiku-x' });
+    const { ClaudeNotesGenerator } = await import('../src/notes/claude-notes-generator');
+    const s = createSpeechServices({ ANTHROPIC_API_KEY: 'sk-anthropic-test', ANTHROPIC_TRANSLATION_MODEL: 'haiku-x', ANTHROPIC_SUMMARY_MODEL: 'opus-x' });
     expect(s.translator).toBeInstanceOf(ClaudeTranslator);
     expect(s.modes.translator).toEqual({ model: 'haiku-x', mode: 'real' });
+    expect(s.notes).toBeInstanceOf(ClaudeNotesGenerator);
+    expect(s.modes.notes).toEqual({ model: 'opus-x', mode: 'real' });
     expect(JSON.stringify(s.modes)).not.toContain('sk-anthropic-test');
   });
 

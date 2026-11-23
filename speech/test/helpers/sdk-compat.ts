@@ -3,8 +3,13 @@
  * types, so a fake-client test can't pass with parameters the real client would reject.
  */
 import type Anthropic from '@anthropic-ai/sdk';
+import type { FinalNotesRequestBody } from '../../src/notes/claude-notes-generator';
 import type { TranslationRequestBody } from '../../src/translate/claude-translator';
 
 export function sdkAcceptsTranslationBody(client: Anthropic, body: TranslationRequestBody) {
   return client.messages.stream(body);
+}
+
+export function sdkAcceptsFinalNotesBody(client: Anthropic, body: FinalNotesRequestBody) {
+  return client.beta.messages.stream(body);
 }
