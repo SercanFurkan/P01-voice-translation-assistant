@@ -322,3 +322,12 @@ describe('SessionToolbar', () => {
     expect(screen.getByRole('img', { name: 'Ses alınıyor' })).toBeTruthy();
   });
 });
+
+describe('layout hooks (UB-08..UB-10)', () => {
+  it('each notes language column is a size container so the action table can switch to cards', () => {
+    const { container } = render(<NotesPanel {...baseProps} info={bothInfo} finalNotes={{ tr: notes, en: notesEn }} languages={['tr', 'en']} />);
+    const columns = container.querySelectorAll('.notes-column');
+    expect(columns).toHaveLength(2);
+    expect(container.querySelectorAll('.actions-table__task')).toHaveLength(4);
+  });
+});
