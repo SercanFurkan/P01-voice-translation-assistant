@@ -1,0 +1,74 @@
+import type { MeetingNotes } from '@p01/shared';
+
+export interface FlatItem {
+  k: string;
+  t: string;
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
+
+/**
+ * Flatten the translatable strings of final notes into `{k, t}` items (ARCHITECTURE §12.9):
+ * title, overview, kp.N, dec.N, ai.N.task, ai.N.owner, ai.N.due, oq.N.
+ * Empty strings are skipped; owner only if non-null; due only if non-null and not an ISO date.
+ */
+export function flattenNotes(notes: MeetingNotes): FlatItem[] {
+  const items: FlatItem[] = [];
+  const add = (k: string, t: string | null): void => {
+    if (t !== null && t.trim().length > 0) items.push({ k, t });
+  };
+  add('title', notes.title);
+  add('overview', notes.overview);
+  notes.keyPoints.forEach((x, i) => add(`kp.${i}`, x.text));
+  notes.decisions.forEach((x, i) => add(`dec.${i}`, x.text));
+  notes.actionItems.forEach((a, i) => {
+    add(`ai.${i}.task`, a.task);
+    add(`ai.${i}.owner`, a.owner);
+    add(`ai.${i}.due`, a.due !== null && ISO_DATE.test(a.due) ? null : a.due);
+  });
+  notes.openQuestions.forEach((x, i) => add(`oq.${i}`, x.text));
+  return items;
+}
+
+export interface RebuildResult {
+  /** Structure of `source` with translated texts; missing/empty keys keep the source text. */
+  notes: Pick<
+    MeetingNotes,
+    'title' | 'overview' | 'keyPoints' | 'decisions' | 'actionItems' | 'openQuestions'
+  >;
+  /** Number of keys that were sent. */
+  sent: number;
+  /** Number of sent keys without a usable translation. */
+  missing: number;
+}
+
+/** Rebuild the notes structure from `source` and the model's translated items. */
+export function rebuildNotes(source: MeetingNotes, translated: ReadonlyArray<{ k?: unknown; t?: unknown }>): RebuildResult {
+  const sentKeys = flattenNotes(source).map((i) => i.k);
+  const map = new Map<string, string>();
+  for (const item of translated) {
+    if (typeof item?.k !== 'string' || typeof item.t !== 'string') continue;
+    const t = item.t.trim();
+    if (t.length > 0 && !map.has(item.k)) map.set(item.k, t);
+  }
+  const missing = sentKeys.filter((k) => !map.has(k)).length;
+  const pick = (k: string, fallback: string): string => map.get(k) ?? fallback;
+
+  return {
+    sent: sentKeys.length,
+    missing,
+    notes: {
+      title: pick('title', source.title),
+      overview: pick('overview', source.overview),
+      keyPoints: source.keyPoints.map((x, i) => ({ text: pick(`kp.${i}`, x.text), sourceSegmentIds: [...x.sourceSegmentIds] })),
+      decisions: source.decisions.map((x, i) => ({ text: pick(`dec.${i}`, x.text), sourceSegmentIds: [...x.sourceSegmentIds] })),
+      actionItems: source.actionItems.map((a, i) => ({
+        owner: a.owner === null ? null : pick(`ai.${i}.owner`, a.owner),
+        task: pick(`ai.${i}.task`, a.task),
+        due: a.due === null || ISO_DATE.test(a.due) ? a.due : pick(`ai.${i}.due`, a.due),
+        sourceSegmentIds: [...a.sourceSegmentIds],
+      })),
+      openQuestions: source.openQuestions.map((x, i) => ({ text: pick(`oq.${i}`, x.text), sourceSegmentIds: [...x.sourceSegmentIds] })),
+    },
+  };
+}
