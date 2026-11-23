@@ -15,6 +15,7 @@ import type { SessionView } from '../session/view';
 import {
   INTERRUPTED_NOTES_ERROR,
   convertLegacySession,
+  isValidLegacySummary,
   type LegacyConfig,
   type LegacyRecordFields,
   type LegacySummary,
@@ -153,7 +154,10 @@ export class SessionStore {
     if (!isValidSessionId(id)) return null;
     const dir = this.sessionDir(id);
     const raw = await readJson<{ version?: number; sessionId?: string }>(join(dir, 'session.json'));
-    if (!raw || raw.sessionId !== id || (raw.version !== 1 && raw.version !== 2)) return null;
+    if (!raw || typeof raw !== 'object' || raw.sessionId !== id || (raw.version !== 1 && raw.version !== 2)) return null;
+    const shape = raw as { config?: unknown; notes?: { variants?: unknown } };
+    if (typeof shape.config !== 'object' || shape.config === null) return null;
+    if (raw.version === 2 && !Array.isArray(shape.notes?.variants)) return null;
 
     const segments = await this.readSegments(dir);
     let config: SessionConfig;
@@ -165,7 +169,9 @@ export class SessionStore {
 
     if (raw.version === 1) {
       const legacy = raw as unknown as LegacyRecordFields & typeof meta;
-      const summary = await readJson<LegacySummary>(join(dir, 'summary.json'));
+      const parsed = await readJson<unknown>(join(dir, 'summary.json'));
+      // A corrupt summary is treated like a lost one (notes failed, retryable).
+      const summary = isValidLegacySummary(parsed) ? parsed : null;
       const converted = convertLegacySession(
         { config: legacy.config as LegacyConfig, summaryStatus: legacy.summaryStatus, summaryError: legacy.summaryError },
         summary,
@@ -179,7 +185,7 @@ export class SessionStore {
       config = record.config;
       const file = await readJson<NotesFile>(join(dir, 'notes.json'));
       liveNotes = file?.live ?? null;
-      const stored = Array.isArray(file?.final) ? file!.final : [];
+      const stored = Array.isArray(file?.final) ? file!.final.filter((n) => n && typeof n === 'object') : [];
       notes = {
         variants: record.notes.variants.map((v) => {
           if (v.status === 'pending') return { ...v, status: 'failed' as const, error: INTERRUPTED_NOTES_ERROR };

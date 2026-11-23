@@ -65,6 +65,26 @@ export const INTERRUPTED_NOTES_ERROR: ErrorInfo = {
   retryable: true,
 };
 
+const isStringArray = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === 'string');
+const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Structural check of a parsed summary.json; a corrupt file must not crash the loader. */
+export function isValidLegacySummary(v: unknown): v is LegacySummary {
+  return (
+    isObject(v) &&
+    typeof v.language === 'string' &&
+    typeof v.title === 'string' &&
+    typeof v.overview === 'string' &&
+    isStringArray(v.keyPoints) &&
+    Array.isArray(v.decisions) &&
+    v.decisions.every((d) => isObject(d) && typeof d.text === 'string') &&
+    Array.isArray(v.actionItems) &&
+    v.actionItems.every(isObject) &&
+    typeof v.generatedAt === 'string' &&
+    typeof v.model === 'string'
+  );
+}
+
 /** v1 `MeetingSummary` -> one final, generated `MeetingNotes`. */
 export function convertLegacySummary(summary: LegacySummary, segmentCount: number): MeetingNotes {
   return {

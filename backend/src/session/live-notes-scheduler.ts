@@ -35,7 +35,7 @@ export interface LiveNotesHost {
   segments(): TranscriptSegment[];
   /** Latest accepted draft. */
   previous(): MeetingNotes | null;
-  /** Hand over a fresh draft; false if it was rejected (final notes already ready). Persisting is the host's job. */
+  /** Hand over a fresh draft; false if it was rejected (final notes already ready). The scheduler then calls `persist()`; the host announces the draft after the write. */
   accept(notes: MeetingNotes): boolean;
   persist(): Promise<void>;
   onHealth(health: LiveNotesHealth): void;
@@ -66,6 +66,7 @@ export class LiveNotesScheduler {
   private startedAtMs = 0;
   private lastRunAtMs: number | null = null;
   private inFlight = false;
+  private current: Promise<void> | null = null;
   private failures = 0;
   private stoppedForAuth = false;
   private abort = new AbortController();
@@ -118,7 +119,13 @@ export class LiveNotesScheduler {
     const required = this.health === 'down' ? base * 2 : base;
     if (since < required) return;
 
-    await this.runUpdate(now);
+    const run = this.runUpdate(now);
+    this.current = run;
+    try {
+      await run;
+    } finally {
+      if (this.current === run) this.current = null;
+    }
   }
 
   private async runUpdate(now: number): Promise<void> {
@@ -179,6 +186,6 @@ export class LiveNotesScheduler {
 
   /** Resolves when no update is in flight (tests, shutdown). */
   async settled(): Promise<void> {
-    while (this.inFlight) await new Promise((r) => setTimeout(r, 1));
+    if (this.current) await this.current.catch(() => undefined);
   }
 }

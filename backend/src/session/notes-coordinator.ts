@@ -65,6 +65,8 @@ export class NotesCoordinator {
   private readonly running = new Set<Promise<void>>();
   private chain: Promise<void> = Promise.resolve();
   private disposed = false;
+  /** Languages whose ready state is already on disk; only these are exposed as `ready` (REST/WS). */
+  private published = new Set<LanguageCode>();
 
   constructor(private readonly deps: NotesCoordinatorDeps) {
     this.variants = deps.host.config.notesLanguages.map((language, i) => ({
@@ -82,17 +84,27 @@ export class NotesCoordinator {
     this.variants = structuredClone(info.variants);
     this.final = new Map(finals.map((n) => [n.language, structuredClone(n)]));
     this.live = live ? structuredClone(live) : null;
+    this.published = new Set(this.variants.filter((v) => v.status === 'ready').map((v) => v.language));
   }
 
-  info(): NotesInfo {
-    return { variants: structuredClone(this.variants) };
+  /**
+   * Public state. A variant that just became ready is reported `pending` until its files are renamed into place.
+   * `forDisk` returns the in-memory truth (used by the persist itself).
+   */
+  info(forDisk = false): NotesInfo {
+    const variants = structuredClone(this.variants);
+    if (!forDisk) {
+      for (const v of variants) if (v.status === 'ready' && !this.published.has(v.language)) v.status = 'pending';
+    }
+    return { variants };
   }
 
   /** Ready final variants in variants order. */
-  finalNotes(): MeetingNotes[] {
+  finalNotes(forDisk = false): MeetingNotes[] {
     const out: MeetingNotes[] = [];
     for (const v of this.variants) {
-      const n = v.status === 'ready' ? this.final.get(v.language) : undefined;
+      const visible = v.status === 'ready' && (forDisk || this.published.has(v.language));
+      const n = visible ? this.final.get(v.language) : undefined;
       if (n) out.push(structuredClone(n));
     }
     return out;
@@ -121,7 +133,7 @@ export class NotesCoordinator {
   acceptLive(notes: MeetingNotes): boolean {
     if (this.disposed || this.primary.status === 'ready') return false;
     this.live = structuredClone(notes);
-    this.deps.host.send({ type: 'notes.live', sessionId: this.deps.host.id, notes: structuredClone(notes) });
+    // Persisting and announcing happen in persistLive(), which the scheduler calls right after.
     return true;
   }
 
@@ -134,6 +146,7 @@ export class NotesCoordinator {
    */
   prepareEnd(skip: boolean): boolean {
     this.final.clear();
+    this.published.clear();
     if (skip) {
       this.setAll('not_started');
       return false;
@@ -168,6 +181,7 @@ export class NotesCoordinator {
     // Abort translations of the previous notes; their results are dropped by the epoch check.
     this.invalidateRuns();
     this.final.clear();
+    this.published.clear();
     this.setAll('pending');
     this.commit();
     this.launchPrimary();
@@ -258,6 +272,7 @@ export class NotesCoordinator {
 
   private failPrimary(error: ErrorInfo): void {
     this.final.clear();
+    this.published.clear();
     this.primary.status = 'failed';
     this.primary.error = error;
     for (const v of this.variants.slice(1)) {
@@ -323,20 +338,32 @@ export class NotesCoordinator {
    */
   private commit(ready?: MeetingNotes): void {
     const readyCopy = ready ? structuredClone(ready) : null;
-    const info = this.info(); // the state of THIS change, not whatever it is when the disk write finishes
+    const info = this.info(true); // the state of THIS change, not whatever it is when the disk write finishes
     this.chain = this.chain
       .then(async () => {
         await this.deps.host.persist();
         if (this.disposed) return;
+        for (const v of info.variants) if (v.status === 'ready') this.published.add(v.language);
         if (readyCopy) this.deps.host.send({ type: 'notes.ready', sessionId: this.deps.host.id, notes: readyCopy });
         this.deps.host.send({ type: 'notes.status', sessionId: this.deps.host.id, notes: info });
       })
       .catch((err: unknown) => this.deps.log.error('notes commit failed', { err }));
   }
 
-  /** Persist the live draft (notes.json only) through the same ordered chain. */
+  /**
+   * Persist the live draft through the ordered chain, then announce it (`notes.live`, §12.2: persist first).
+   * After a failed primary the draft is the only content, so notes.md is rewritten too (full persist).
+   */
   persistLive(): Promise<void> {
-    this.chain = this.chain.then(() => this.deps.host.persistLive()).catch((err: unknown) => this.deps.log.error('notes persist failed', { err }));
+    const host = this.deps.host;
+    this.chain = this.chain
+      .then(async () => {
+        if (this.primary.status === 'failed') await host.persist();
+        else await host.persistLive();
+        if (this.disposed || !this.live || this.primary.status === 'ready') return;
+        host.send({ type: 'notes.live', sessionId: host.id, notes: structuredClone(this.live) });
+      })
+      .catch((err: unknown) => this.deps.log.error('notes persist failed', { err }));
     return this.chain;
   }
 

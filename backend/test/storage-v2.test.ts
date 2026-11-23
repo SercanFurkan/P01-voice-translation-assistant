@@ -169,6 +169,24 @@ describe('legacy v1 folders (§12.7)', () => {
     expect(view.notes.variants[0]).toMatchObject({ status: 'failed', error: { code: 'NOTES_FAILED', retryable: true } });
   });
 
+  it('corrupt summary.json (wrong shape or invalid JSON): notes failed NOTES_FAILED retryable', async () => {
+    for (const body of ['{"title": 5}', '{not json', '[]', 'null']) {
+      const { store, dir } = legacyStore(1);
+      writeFileSync(join(dir, 'summary.json'), body);
+      const view = (await store.load(LEGACY(1)))!;
+      expect(view.notes.variants[0]).toMatchObject({ status: 'failed', error: { code: 'NOTES_FAILED', retryable: true } });
+      expect(view.finalNotes).toEqual([]);
+    }
+  });
+
+  it('corrupt session.json (missing config/notes, wrong type) loads as not found', async () => {
+    for (const body of ['{"version":1,"sessionId":"%ID%"}', '{"version":2,"sessionId":"%ID%","config":{}}', '[]', 'null', '{oops']) {
+      const { store, dir } = legacyStore(1);
+      writeFileSync(join(dir, 'session.json'), body.replace('%ID%', LEGACY(1)));
+      expect(await store.load(LEGACY(1))).toBeNull();
+    }
+  });
+
   it('not_started summary stays not_started', async () => {
     const { store } = legacyStore(4);
     expect((await store.load(LEGACY(4)))!.notes.variants[0]).toMatchObject({ status: 'not_started', error: null });

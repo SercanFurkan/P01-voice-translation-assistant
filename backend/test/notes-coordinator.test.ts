@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MeetingNotes, NotesTranslationRequest } from '@p01/shared';
 import { createLogger } from '../src/log';
 import { NotesUsageTotals, runNotesCall } from '../src/session/notes-call';
@@ -122,7 +122,7 @@ describe('NotesCoordinator: single flight and sequencing', () => {
     gate.resolve(fakeNotes({ sessionId: h.session.id, language: 'tr' }));
     await tick(10);
     expect(calls).toHaveLength(1);
-    expect(statuses(h)).toEqual(['tr:ready', 'en:pending']);
+    await vi.waitFor(() => expect(statuses(h)).toEqual(['tr:ready', 'en:pending']));
     calls[0]!.result.resolve({ ...fakeNotes({ sessionId: h.session.id, language: 'en' }), origin: 'translated', translatedFrom: 'tr' });
     await h.session.settled();
     expect(statuses(h)).toEqual(['tr:ready', 'en:ready']);

@@ -631,7 +631,7 @@ export class Session {
   }
 
   /** Snapshot for exporters and REST. */
-  view(): SessionView {
+  view(forDisk = false): SessionView {
     const end = this.endedAt ?? new Date();
     const durationMs =
       this.restoredDurationMs !== null && this.endedAt === null
@@ -646,9 +646,9 @@ export class Session {
       endReason: this.endReason,
       durationMs,
       segments: structuredClone(this.segments),
-      notes: this.notes.info(),
+      notes: this.notes.info(forDisk),
       liveNotes: this.notes.liveNotes(),
-      finalNotes: this.notes.finalNotes(),
+      finalNotes: this.notes.finalNotes(forDisk),
     };
   }
 
@@ -745,7 +745,7 @@ export class Session {
   /** Write the segment log (if earlier writes failed), transcripts and session.json; waits for the disk. */
   private async persistFinal(): Promise<void> {
     const store = this.deps.store;
-    const view = this.view();
+    const view = this.view(true);
     await store.flush(this.id);
     if (store.isDirty(this.id)) await store.rewriteSegments(this.id, view.segments);
     await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
@@ -764,8 +764,7 @@ export class Session {
       pipelineMsP50: pick(0.5),
       pipelineMsP95: pick(0.95),
       liveNotesCalls: this.notesUsage.liveCalls,
-      notesInputTokens: this.notesUsage.inputTokens,
-      notesOutputTokens: this.notesUsage.outputTokens,
+      notesUsage: { inputTokens: this.notesUsage.inputTokens, outputTokens: this.notesUsage.outputTokens },
     });
   }
 
@@ -795,7 +794,7 @@ export class Session {
   /** notes.json + notes.md + transcripts + session.json (after every final-notes state change). */
   private async persistNotes(): Promise<void> {
     const store = this.deps.store;
-    const view = this.view();
+    const view = this.view(true);
     const selection = selectNotes(view, 'all');
     await store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes }, selection ? renderNotesDocument(view, selection) : null);
     await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
@@ -805,7 +804,7 @@ export class Session {
 
   /** notes.json only (a live draft changed). */
   private async persistLiveNotes(): Promise<void> {
-    const view = this.view();
+    const view = this.view(true);
     await this.deps.store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes });
     await this.deps.store.flush(this.id);
   }

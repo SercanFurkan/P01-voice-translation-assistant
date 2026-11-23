@@ -28,6 +28,15 @@ describe('logger redaction', () => {
     expect(out).toContain(REDACTED);
   });
 
+  it('keeps nested numeric usage counters visible but redacts string token values', () => {
+    const { lines, log } = capture();
+    log.info('session ended', { notesUsage: { inputTokens: 120, outputTokens: 30 }, inputTokens: '120', resumeToken: 5 });
+    const entry = JSON.parse(lines[0]!);
+    expect(entry.notesUsage).toEqual({ inputTokens: 120, outputTokens: 30 });
+    expect(entry.inputTokens).toBe(REDACTED);
+    expect(entry.resumeToken).toBe(REDACTED);
+  });
+
   it('hides secret-looking field names (nested, arrays)', () => {
     const { lines, log } = capture();
     log.info('x', {
