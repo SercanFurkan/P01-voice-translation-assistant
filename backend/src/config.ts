@@ -23,7 +23,15 @@ export interface AppConfig {
   translationConcurrency: number;
   translatePartials: boolean;
   sttMaxEndpointDelayMs: number;
-  summaryTimeoutMs: number;
+  /** Final notes timeout (env name kept from v1: SUMMARY_TIMEOUT_MS). */
+  notesTimeoutMs: number;
+  /** Timeout of one notes translation attempt. */
+  notesTranslationTimeoutMs: number;
+  /** LIVE_NOTES: live notes drafts during the meeting. */
+  liveNotes: boolean;
+  liveNotesIntervalMs: number;
+  liveNotesMinNewSegments: number;
+  liveNotesTimeoutMs: number;
   logLevel: LogLevel;
   mockMode: boolean;
 }
@@ -121,7 +129,12 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     translationConcurrency: int('TRANSLATION_CONCURRENCY', 3, 1, 16),
     translatePartials: bool('TRANSLATE_PARTIALS', false),
     sttMaxEndpointDelayMs: int('STT_MAX_ENDPOINT_DELAY_MS', 1000, 500, 3000),
-    summaryTimeoutMs: int('SUMMARY_TIMEOUT_MS', 120_000, 1000, 3_600_000),
+    notesTimeoutMs: int('SUMMARY_TIMEOUT_MS', 240_000, 1000, 3_600_000),
+    notesTranslationTimeoutMs: int('NOTES_TRANSLATION_TIMEOUT_MS', 30_000, 1000, 300_000),
+    liveNotes: bool('LIVE_NOTES', true),
+    liveNotesIntervalMs: int('LIVE_NOTES_INTERVAL_MS', 180_000, 1000, 1_800_000),
+    liveNotesMinNewSegments: int('LIVE_NOTES_MIN_NEW_SEGMENTS', 8, 1, 500),
+    liveNotesTimeoutMs: int('LIVE_NOTES_TIMEOUT_MS', 30_000, 1000, 300_000),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
   };

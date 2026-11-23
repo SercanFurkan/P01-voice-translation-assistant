@@ -84,7 +84,8 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     url,
     stt: `${services.modes.stt.provider}(${services.modes.stt.mode})`,
     translator: `${services.modes.translator.model}(${services.modes.translator.mode})`,
-    summarizer: `${services.modes.summarizer.model}(${services.modes.summarizer.mode})`,
+    notes: `${services.modes.notes.model}(${services.modes.notes.mode})`,
+    liveNotes: services.modes.liveNotes.enabled ? `${services.modes.liveNotes.model}(${services.modes.liveNotes.mode})` : 'off',
   });
 
   let closing: Promise<void> | null = null;

@@ -6,7 +6,7 @@ const audio = { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 };
 const start = (over: Record<string, unknown> = {}, cfg: Record<string, unknown> = {}) =>
   JSON.stringify({
     type: 'session.start',
-    protocolVersion: 1,
+    protocolVersion: 2,
     config: { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic', 'tab'], ...cfg },
     audio,
     ...over,
@@ -30,14 +30,14 @@ describe('parseClientMessage: valid messages', () => {
     });
   });
   it('session.resume', () => {
-    const r = parseClientMessage('{"type":"session.resume","protocolVersion":1,"sessionId":"a","resumeToken":"b"}');
-    expect(r).toEqual({ ok: true, message: { type: 'session.resume', protocolVersion: 1, sessionId: 'a', resumeToken: 'b' } });
+    const r = parseClientMessage('{"type":"session.resume","protocolVersion":2,"sessionId":"a","resumeToken":"b"}');
+    expect(r).toEqual({ ok: true, message: { type: 'session.resume', protocolVersion: 2, sessionId: 'a', resumeToken: 'b' } });
   });
   it('session.start keeps optionals only when given and dedups audioSources', () => {
-    const r = parseClientMessage(start({}, { bidirectional: false, summaryLanguage: 'tr', audioSources: ['mic', 'mic'] }));
+    const r = parseClientMessage(start({}, { bidirectional: false, notesLanguages: ['tr', 'en'], audioSources: ['mic', 'mic'] }));
     expect(r).toMatchObject({
       ok: true,
-      message: { config: { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: false, summaryLanguage: 'tr', audioSources: ['mic'] } },
+      message: { config: { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: false, notesLanguages: ['tr', 'en'], audioSources: ['mic'] } },
     });
     const plain = parseClientMessage(start());
     expect(plain.ok && plain.message.type === 'session.start' && 'bidirectional' in plain.message.config).toBe(false);
@@ -59,8 +59,8 @@ describe('parseClientMessage: failures', () => {
     ['unknown type', '{"type":"hello"}'],
     ['bad ping', '{"type":"ping","t":"x"}'],
     ['retry without id', '{"type":"translation.retry"}'],
-    ['resume without token', '{"type":"session.resume","protocolVersion":1,"sessionId":"a"}'],
-    ['start without config', JSON.stringify({ type: 'session.start', protocolVersion: 1, audio })],
+    ['resume without token', '{"type":"session.resume","protocolVersion":2,"sessionId":"a"}'],
+    ['start without config', JSON.stringify({ type: 'session.start', protocolVersion: 2, audio })],
     ['start bad audioSources', start({}, { audioSources: ['speaker'] })],
     ['start audioSources not array', start({}, { audioSources: 'mic' })],
     ['start bidirectional not boolean', start({}, { bidirectional: 'yes' })],
@@ -69,7 +69,7 @@ describe('parseClientMessage: failures', () => {
     expect(err(text)).toMatchObject({ fatal: false, error: { code: 'INVALID_MESSAGE', retryable: false } });
   });
   it('unsupported protocol version is fatal (start and resume)', () => {
-    expect(err(start({ protocolVersion: 2 }))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_PROTOCOL_VERSION' } });
+    expect(err(start({ protocolVersion: 1 }))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_PROTOCOL_VERSION' } });
     expect(err('{"type":"session.resume","protocolVersion":9,"sessionId":"a","resumeToken":"b"}')).toMatchObject({
       fatal: true,
       error: { code: 'UNSUPPORTED_PROTOCOL_VERSION' },
@@ -77,8 +77,35 @@ describe('parseClientMessage: failures', () => {
   });
   it('unknown or identical languages are fatal UNSUPPORTED_LANGUAGE', () => {
     expect(err(start({}, { sourceLanguage: 'xx' }))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_LANGUAGE' } });
-    expect(err(start({}, { summaryLanguage: 'zz' }))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_LANGUAGE' } });
     expect(err(start({}, { sourceLanguage: 'en' }))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_LANGUAGE' } });
+  });
+  it('"9" as protocol version is rejected for resume too, and v1 start gets a reload-able error', () => {
+    expect(err('{"type":"session.resume","protocolVersion":1,"sessionId":"a","resumeToken":"b"}')).toMatchObject({
+      fatal: true,
+      error: { code: 'UNSUPPORTED_PROTOCOL_VERSION' },
+    });
+  });
+  it.each([
+    ['unknown code', ['xx']],
+    ['not source/target', ['de']],
+    ['duplicates', ['tr', 'tr']],
+    ['more than two', ['tr', 'en', 'tr']],
+  ])('invalid notesLanguages is fatal UNSUPPORTED_LANGUAGE: %s', (_n, notesLanguages) => {
+    expect(err(start({}, { notesLanguages }))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_LANGUAGE' } });
+  });
+  it('notesLanguages of the wrong type is a non-fatal INVALID_MESSAGE', () => {
+    expect(err(start({}, { notesLanguages: 'tr' }))).toMatchObject({ fatal: false, error: { code: 'INVALID_MESSAGE' } });
+    expect(err(start({}, { notesLanguages: [1] }))).toMatchObject({ fatal: false, error: { code: 'INVALID_MESSAGE' } });
+  });
+  it('omitted or empty notesLanguages are passed on as omitted (the default rule runs later)', () => {
+    for (const cfg of [{}, { notesLanguages: [] }]) {
+      const r = parseClientMessage(start({}, cfg));
+      expect(r.ok && r.message.type === 'session.start' && 'notesLanguages' in r.message.config).toBe(false);
+    }
+  });
+  it('a leftover v1 summaryLanguage field is ignored', () => {
+    const r = parseClientMessage(start({}, { summaryLanguage: 'zz' }));
+    expect(r.ok && r.message.type === 'session.start' && 'summaryLanguage' in r.message.config).toBe(false);
   });
   it('wrong audio format is fatal INVALID_AUDIO_FORMAT', () => {
     for (const bad of [{ ...audio, sampleRate: 48000 }, { ...audio, channels: 2 }, { ...audio, encoding: 'opus' }]) {

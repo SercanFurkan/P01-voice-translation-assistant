@@ -48,11 +48,21 @@ describe('GET /api/config', () => {
     const body = (await res.json()) as ConfigResponse;
     expect(body.protocolVersion).toBe(PROTOCOL_VERSION);
     expect(body.languages).toEqual(LANGUAGES);
-    expect(body.defaults).toEqual({ sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true });
+    expect(body.defaults).toEqual({ sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, notesLanguage: 'tr' });
     expect(body.audio).toEqual({ ...AUDIO_FORMAT, frameDurationMs: 100 });
-    expect(body.features.translatePartials).toBe(true);
-    expect(body.limits).toEqual({ maxSessionMinutes: 60, resumeGraceMs: 5000 });
+    expect(body.features).toEqual({ translatePartials: true, liveNotes: true });
+    expect(body.limits).toEqual({ maxSessionMinutes: 60, resumeGraceMs: 5000, liveNotesIntervalMs: 180_000 });
     expect(body.services).toEqual(FAKE_MODES);
+  });
+});
+
+describe('GET /api/config (live notes)', () => {
+  it('reflects LIVE_NOTES=false and the interval', async () => {
+    app = await startTestApp({ LIVE_NOTES: 'false', LIVE_NOTES_INTERVAL_MS: '1000' });
+    const body = (await (await fetch(`${app.url}/api/config`)).json()) as ConfigResponse;
+    expect(body.protocolVersion).toBe(2);
+    expect(body.features.liveNotes).toBe(false);
+    expect(body.limits.liveNotesIntervalMs).toBe(1000);
   });
 });
 

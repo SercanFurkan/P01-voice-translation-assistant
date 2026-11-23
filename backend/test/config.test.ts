@@ -16,6 +16,12 @@ describe('parseConfig', () => {
     expect(c.translationConcurrency).toBe(3);
     expect(c.translatePartials).toBe(false);
     expect(c.sttMaxEndpointDelayMs).toBe(1000);
+    expect(c.notesTimeoutMs).toBe(240_000);
+    expect(c.notesTranslationTimeoutMs).toBe(30_000);
+    expect(c.liveNotes).toBe(true);
+    expect(c.liveNotesIntervalMs).toBe(180_000);
+    expect(c.liveNotesMinNewSegments).toBe(8);
+    expect(c.liveNotesTimeoutMs).toBe(30_000);
     expect(c.logLevel).toBe('info');
     expect(c.mockMode).toBe(false);
     expect(c.allowedOrigins).toContain('http://localhost:5173');
@@ -51,6 +57,14 @@ describe('parseConfig', () => {
     expect(c.translatePartials).toBe(true);
     expect(c.allowedOrigins).toEqual(['http://a.test', 'http://b.test']);
     expect(c.logLevel).toBe('debug');
+  });
+
+  it('parses the live notes variables and enforces their ranges', () => {
+    const c = parseConfig({ LIVE_NOTES: 'false', LIVE_NOTES_INTERVAL_MS: '1000', LIVE_NOTES_MIN_NEW_SEGMENTS: '1', SUMMARY_TIMEOUT_MS: '5000' });
+    expect(c).toMatchObject({ liveNotes: false, liveNotesIntervalMs: 1000, liveNotesMinNewSegments: 1, notesTimeoutMs: 5000 });
+    for (const bad of [{ LIVE_NOTES_INTERVAL_MS: '999' }, { LIVE_NOTES_INTERVAL_MS: '1800001' }, { LIVE_NOTES_MIN_NEW_SEGMENTS: '0' }, { LIVE_NOTES_MIN_NEW_SEGMENTS: '501' }, { LIVE_NOTES: 'maybe' }]) {
+      expect(() => parseConfig(bad)).toThrow(ConfigError);
+    }
   });
 
   it('reports every invalid value without echoing it', () => {

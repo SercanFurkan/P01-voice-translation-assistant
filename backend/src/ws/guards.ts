@@ -9,6 +9,7 @@ import {
   type LanguageCode,
 } from '@p01/shared';
 import { errorInfo } from '../errors';
+import { resolveNotesLanguages } from '../session/notes-languages';
 
 export type ParseResult =
   | { ok: true; message: ClientMessage }
@@ -40,6 +41,7 @@ function isShortString(v: unknown): v is string {
  *  - well-formed JSON with a wrong shape                -> non-fatal INVALID_MESSAGE
  *  - session.start/resume with another protocolVersion  -> fatal UNSUPPORTED_PROTOCOL_VERSION
  *  - session.start with unknown/identical languages     -> fatal UNSUPPORTED_LANGUAGE
+ *  - session.start with invalid notesLanguages          -> fatal UNSUPPORTED_LANGUAGE (§12.3)
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
  */
 export function parseClientMessage(text: string): ParseResult {
@@ -97,26 +99,29 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   if (!isRecord(config)) return fail('INVALID_MESSAGE', 'session.start.config must be an object.');
   if (!isRecord(raw.audio)) return fail('INVALID_MESSAGE', 'session.start.audio must be an object.');
 
-  const { sourceLanguage, targetLanguage, bidirectional, summaryLanguage, audioSources } = config;
+  const { sourceLanguage, targetLanguage, bidirectional, notesLanguages, audioSources } = config;
   if (typeof sourceLanguage !== 'string' || typeof targetLanguage !== 'string') {
     return fail('INVALID_MESSAGE', 'config.sourceLanguage and config.targetLanguage must be strings.');
   }
   if (bidirectional !== undefined && typeof bidirectional !== 'boolean') {
     return fail('INVALID_MESSAGE', 'config.bidirectional must be a boolean.');
   }
-  if (summaryLanguage !== undefined && typeof summaryLanguage !== 'string') {
-    return fail('INVALID_MESSAGE', 'config.summaryLanguage must be a string.');
+  if (notesLanguages !== undefined && (!Array.isArray(notesLanguages) || !notesLanguages.every((l) => typeof l === 'string'))) {
+    return fail('INVALID_MESSAGE', 'config.notesLanguages must be an array of language codes.');
   }
   if (!Array.isArray(audioSources) || audioSources.length > 2 || !audioSources.every((s) => s === 'mic' || s === 'tab')) {
     return fail('INVALID_MESSAGE', 'config.audioSources must be an array of "mic" | "tab".');
   }
 
-  if (!isLanguage(sourceLanguage) || !isLanguage(targetLanguage) || (summaryLanguage !== undefined && !isLanguage(summaryLanguage))) {
+  if (!isLanguage(sourceLanguage) || !isLanguage(targetLanguage)) {
     return fail('UNSUPPORTED_LANGUAGE', 'Language not supported.', true);
   }
   if (sourceLanguage === targetLanguage) {
     return fail('UNSUPPORTED_LANGUAGE', 'Source and target language must differ.', true);
   }
+  // Validated here; the default rule for omitted/empty values is applied when the session config is resolved.
+  const notes = resolveNotesLanguages(notesLanguages as string[] | undefined, { sourceLanguage, targetLanguage });
+  if (!notes.ok) return fail('UNSUPPORTED_LANGUAGE', notes.reason, true);
 
   const audio = raw.audio;
   if (audio.encoding !== AUDIO_FORMAT.encoding || audio.sampleRate !== AUDIO_FORMAT.sampleRate || audio.channels !== AUDIO_FORMAT.channels) {
@@ -132,7 +137,7 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
         sourceLanguage,
         targetLanguage,
         ...(bidirectional !== undefined ? { bidirectional } : {}),
-        ...(summaryLanguage !== undefined ? { summaryLanguage } : {}),
+        ...(notesLanguages !== undefined && (notesLanguages as string[]).length > 0 ? { notesLanguages: notes.languages } : {}),
         audioSources: [...new Set(audioSources as AudioSourceKind[])],
       },
       audio: { ...AUDIO_FORMAT },
