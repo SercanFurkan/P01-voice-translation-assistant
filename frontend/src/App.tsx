@@ -5,7 +5,6 @@ import { useMeeting } from './state/use-meeting';
 import { AppBar } from './ui/AppBar';
 import { Banners } from './ui/Banners';
 import { copy } from './ui/copy';
-import { Drawer } from './ui/Drawer';
 import { EndedScreen } from './ui/EndedScreen';
 import { Icon } from './ui/Icon';
 import { LiveNotesPanel } from './ui/LiveNotesPanel';
@@ -82,11 +81,9 @@ export function App({ services }: { services: MeetingServices }) {
   // Live notes panel: docked on wide screens, a drawer below that.
   const docked = useMediaQuery('(min-width: 80rem)');
   const [panelOpen, setPanelOpen] = useState(() => loadLiveNotesPanel());
-  const [drawerOpen, setDrawerOpen] = useState(false);
   const [headphonesDismissed, setHeadphonesDismissed] = useState(false);
   useEffect(() => {
     if (!running) {
-      setDrawerOpen(false);
       setHeadphonesDismissed(false);
     }
   }, [running]);
@@ -116,21 +113,19 @@ export function App({ services }: { services: MeetingServices }) {
 
   const liveNotesAvailable = Boolean(state.config?.liveNotes) && state.liveNotesHealth !== 'off';
   const showLiveNotes = running && !starting && liveNotesAvailable;
-  const notesOpen = docked ? panelOpen : drawerOpen;
+  const notesOpen = panelOpen;
   const toggleNotes = () => {
-    if (docked) {
-      setPanelOpen((open) => {
-        saveLiveNotesPanel(!open);
-        return !open;
-      });
-    } else {
-      setDrawerOpen((open) => !open);
-    }
+    setPanelOpen((open) => {
+      saveLiveNotesPanel(!open);
+      return !open;
+    });
   };
   const notesPanel = (
     <LiveNotesPanel notes={state.liveNotes} health={state.liveNotesHealth} startedAt={state.startedAt} />
   );
+  // Visible by default whenever live notes exist: docked beside the transcript on wide screens, stacked below it otherwise.
   const dockedPanel = showLiveNotes && docked && panelOpen;
+  const stackedPanel = showLiveNotes && !docked && panelOpen;
 
   const showHeadphones =
     state.phase === 'live' && meeting.sources.tab && meeting.sources.mic && !meeting.micMuted && !headphonesDismissed;
@@ -214,6 +209,7 @@ export function App({ services }: { services: MeetingServices }) {
                   }
                 />
               )}
+              {stackedPanel && <aside className="live-aside live-aside--stacked">{notesPanel}</aside>}
               <div className={`dock-wrap${dockedPanel ? ' dock-wrap--notes' : ''}`}>
                 <SessionToolbar
                   stage={stage}
@@ -233,11 +229,7 @@ export function App({ services }: { services: MeetingServices }) {
               </div>
             </section>
             {dockedPanel && <aside className="live-aside">{notesPanel}</aside>}
-            {showLiveNotes && !docked && (
-              <Drawer open={drawerOpen} label={copy.notes.live} onClose={() => setDrawerOpen(false)}>
-                {notesPanel}
-              </Drawer>
-            )}
+
           </div>
         )}
       </main>

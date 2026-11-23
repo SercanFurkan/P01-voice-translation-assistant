@@ -197,7 +197,6 @@ export const copy = {
     livePaused: 'Canlı notlar geçici olarak güncellenemiyor. Döküm etkilenmez.',
     updatedAt: (clock: string) => `Güncellendi ${clock}`,
     toggleLive: 'Canlı notlar',
-    closePanel: 'Canlı notları kapat',
     jumpToSource: (clock: string) => `Dökümde ${clock} konumuna git`,
     generatedMeta: (clock: string, languages: string) => `${clock} · ${languages}`,
   },

@@ -774,16 +774,16 @@ describe('App: end flow', () => {
 describe('App: live notes panel', () => {
   const liveMessage: ServerMessage = { type: 'notes.live', sessionId: 's1', notes: liveNotes };
 
-  it('shows a "Canlı notlar" button during the meeting and opens the draft in a drawer on narrow screens', async () => {
+  it('is visible by default below the transcript on narrow screens and can be collapsed', async () => {
     const h = harness();
     await startSession(h);
     serve(final(0), liveMessage);
-    const toggle = screen.getByRole('button', { name: 'Canlı notlar' });
-    expect(toggle.getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByText('Takvim gözden geçirildi')).toBeNull();
-    fireEvent.click(toggle);
     expect(screen.getByText('Takvim gözden geçirildi')).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Canlı notları kapat' })).toBeTruthy();
+    const toggle = screen.getByRole('button', { name: 'Canlı notlar' });
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(toggle);
+    expect(screen.queryByText('Takvim gözden geçirildi')).toBeNull();
+    expect(localStorage.getItem('p01.liveNotesPanel')).toBe('off');
   });
 
   it('is hidden when live notes are off for the session', async () => {
