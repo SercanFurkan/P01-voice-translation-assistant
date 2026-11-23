@@ -1097,6 +1097,8 @@ Error mapping as in §6.3, with `use: "notes"`/`"notes_translation"`: 401/403 �
 retryable `NOTES_FAILED` (translation: `NOTES_TRANSLATION_FAILED`) with `retryAfterMs`; timeout → `NOTES_TIMEOUT`.
 SDK `maxRetries: 0`, `logLevel: 'off'`. No prompt caching (single calls, prompts under the cacheable size).
 
+**Angle-bracket escaping.** Prompt data blocks (`<sentence>`, `<context>`, `<current_notes>`, `<new_lines>`, the compact transcript) escape `<` and `>` as `&lt;`/`&gt;` (`escapeAngles` in speech/src/notes/compact.ts). The system prompts tell the model that these entities stand for `<` and `>` and that it must write the real characters (`ANGLE_ESCAPE_NOTE`). Model outputs (translations incl. streamed partials, every string field of final/live/translated notes) are defensively unescaped (`unescapeAngles`). `&` is never escaped or touched.
+
 ### 12.10 Backend behaviour, errors and retries
 | Situation | System behaviour | User sees |
 |---|---|---|
