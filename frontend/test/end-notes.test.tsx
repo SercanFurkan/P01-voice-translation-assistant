@@ -1,3 +1,4 @@
+import type { NotesInfo, NotesVariantState } from '@p01/shared';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { DownloadLinks, EndAside, EndHeading } from '../src/ui/EndPanel';
