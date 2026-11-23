@@ -1,0 +1,188 @@
+/* Design tokens (docs/DESIGN-BRIEF.md section 4). Light is the default; JS always sets data-theme on <html>. */
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --bg: #fafaf6;
+  --surface: #fffffd;
+  --surface-sunken: #f3f4ec;
+  --surface-hover: #f0f1e8;
+  --overlay: rgb(29 32 25 / 0.36);
+
+  /* Text */
+  --text: #1d2019;
+  --text-muted: #575c50;
+  --text-faint: #686d60;
+
+  /* Lines */
+  --border: #e2e4da;
+  --border-strong: #c8cbbe;
+  --control-border: #868b7c;
+
+  /* Accent (olive) */
+  --accent: #4a5c10;
+  --accent-hover: #3c4b0b;
+  --on-accent: #fafbf2;
+  --accent-ink: #3f4f0b;
+  --accent-soft: #ecf0d6;
+  --highlight: #c5d85a;
+
+  /* Status */
+  --ok: #2f6b2c;
+  --ok-soft: #e6f1e2;
+  --warn: #7f5200;
+  --warn-soft: #fbf0d9;
+  --danger: #a0352a;
+  --danger-soft: #fbe9e5;
+  --info: var(--text-muted);
+  --info-soft: var(--surface-sunken);
+
+  /* Focus */
+  --focus: #4a5c10;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px var(--focus);
+
+  /* Fonts */
+  --font-sans: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', 'Noto Sans Arabic', 'Geeza Pro', sans-serif;
+  --font-serif: 'Literata Variable', 'Iowan Old Style', Georgia, 'Noto Naskh Arabic', serif;
+
+  --text-xs: 0.75rem;
+  --text-sm: 0.875rem;
+  --text-base: 1rem;
+  --text-original: clamp(1rem, 0.95rem + 0.2vw, 1.0625rem);
+  --text-subtitle: clamp(1.1875rem, 1.05rem + 0.45vw, 1.375rem);
+  --text-notes: 1.0625rem;
+  --text-h3: 1.0625rem;
+  --text-h2: 1.5rem;
+  --text-h1: clamp(2rem, 1.5rem + 1.8vw, 2.75rem);
+  --text-display: clamp(2.5rem, 1.8rem + 3vw, 4rem);
+
+  --leading-tight: 1.1;
+  --leading-snug: 1.3;
+  --leading-ui: 1.5;
+  --leading-read: 1.55;
+  --leading-notes: 1.65;
+
+  --weight-regular: 400;
+  --weight-medium: 520;
+  --weight-semibold: 620;
+
+  --tracking-display: -0.025em;
+  --tracking-ui: -0.006em;
+  --measure: 68ch;
+
+  /* Spacing and layout */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --space-16: 4rem;
+
+  --gutter: clamp(1rem, 0.5rem + 2.5vw, 2rem);
+  --content-max: 76rem;
+  --reading-max: 60rem;
+  --side-panel: 22.5rem;
+  --appbar-h: 3.5rem;
+  --dock-h: 4rem;
+
+  --radius-pill: 999px;
+  --radius-field: 10px;
+  --radius-card: 16px;
+  --radius-tag: 6px;
+
+  --hairline: 1px solid var(--border);
+  --outline: 1px solid var(--border-strong);
+
+  --shadow-1: 0 1px 2px rgb(29 32 25 / 0.06);
+  --shadow-2: 0 1px 2px rgb(29 32 25 / 0.05), 0 8px 24px -10px rgb(29 32 25 / 0.14);
+  --shadow-dock: 0 2px 4px rgb(29 32 25 / 0.06), 0 16px 40px -16px rgb(29 32 25 / 0.3);
+
+  --z-sticky: 10;
+  --z-dock: 20;
+  --z-drawer: 30;
+  --z-skip: 40;
+
+  /* Motion */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --dur-press: 120ms;
+  --dur-fast: 160ms;
+  --dur-base: 220ms;
+  --dur-slow: 300ms;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --bg: #121410;
+  --surface: #181a15;
+  --surface-sunken: #0f110d;
+  --surface-hover: #22251e;
+  --overlay: rgb(0 0 0 / 0.55);
+
+  --text: #eceee4;
+  --text-muted: #a9ae9e;
+  --text-faint: #8e9384;
+
+  --border: #2a2e25;
+  --border-strong: #3b4034;
+  --control-border: #747a69;
+
+  --accent: #c2d46a;
+  --accent-hover: #d1e17f;
+  --on-accent: #1a1f05;
+  --accent-ink: #c9da78;
+  --accent-soft: #272e12;
+  --highlight: #c5d85a;
+
+  --ok: #8cc981;
+  --ok-soft: #1b2a18;
+  --warn: #e5b65a;
+  --warn-soft: #2e2512;
+  --danger: #f09487;
+  --danger-soft: #33201c;
+
+  --focus: #c2d46a;
+
+  --shadow-1: inset 0 1px 0 rgb(255 255 255 / 0.03);
+  --shadow-2: inset 0 1px 0 rgb(255 255 255 / 0.04), 0 8px 24px -12px rgb(0 0 0 / 0.6);
+  --shadow-dock: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 16px 40px -12px rgb(0 0 0 / 0.7);
+}
+
+/* No-JS fallback: follow the system theme when data-theme was never set. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme]) {
+    color-scheme: dark;
+    --bg: #121410;
+    --surface: #181a15;
+    --surface-sunken: #0f110d;
+    --surface-hover: #22251e;
+    --overlay: rgb(0 0 0 / 0.55);
+    --text: #eceee4;
+    --text-muted: #a9ae9e;
+    --text-faint: #8e9384;
+    --border: #2a2e25;
+    --border-strong: #3b4034;
+    --control-border: #747a69;
+    --accent: #c2d46a;
+    --accent-hover: #d1e17f;
+    --on-accent: #1a1f05;
+    --accent-ink: #c9da78;
+    --accent-soft: #272e12;
+    --ok: #8cc981;
+    --ok-soft: #1b2a18;
+    --warn: #e5b65a;
+    --warn-soft: #2e2512;
+    --danger: #f09487;
+    --danger-soft: #33201c;
+    --focus: #c2d46a;
+  }
+}
+
+@media (prefers-contrast: more) {
+  :root { --border: var(--border-strong); --text-muted: var(--text); --text-faint: var(--text-muted); }
+}

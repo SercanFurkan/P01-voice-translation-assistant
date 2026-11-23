@@ -20,6 +20,7 @@ export const copy = {
     fontSize: 'Altyazı boyutu',
     size: (label: string) => `Yazı boyutu ${label}`,
   },
+  theme: { label: 'Görünüm', system: 'Sistem', light: 'Açık', dark: 'Koyu' },
   actions: {
     retry: 'Tekrar dene',
     reshare: 'Sekme sesini paylaş',

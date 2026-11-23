@@ -13,6 +13,8 @@ import { loadSettings, saveSettings, type FontSize, type SetupValues } from './u
 import { SetupPanel, validateSetup } from './ui/SetupPanel';
 import { ServiceModeBadge, StatusBar } from './ui/StatusBar';
 import { SummaryPanel } from './ui/SummaryPanel';
+import { ThemeSwitch } from './ui/ThemeSwitch';
+import { useTheme } from './ui/use-theme';
 import { TranscriptView } from './ui/TranscriptView';
 
 export function App({ services }: { services: MeetingServices }) {
@@ -20,6 +22,7 @@ export function App({ services }: { services: MeetingServices }) {
   const { state, config } = meeting;
   const browser = services.browser;
 
+  const theme = useTheme();
   const stored = useMemo(() => loadSettings(), []);
   const [fontSize, setFontSize] = useState<FontSize>(stored.fontSize);
   const [values, setValues] = useState<SetupValues>(
@@ -102,6 +105,7 @@ export function App({ services }: { services: MeetingServices }) {
           <div className="app-header__controls">
             <ServiceModeBadge services={state.services ?? config?.services ?? null} />
             <FontSizeControl value={fontSize} onChange={setFontSize} />
+            <ThemeSwitch value={theme.preference} onChange={theme.setPreference} />
           </div>
         </div>
       </header>
