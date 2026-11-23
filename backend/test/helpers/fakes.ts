@@ -13,7 +13,6 @@ import type {
   TranslateOptions,
   TranslationRequest,
   TranslationResult,
-  Summarizer,
   Translator,
 } from '@p01/shared';
 import { parseConfig } from '../../src/config';
@@ -22,7 +21,7 @@ import { Session, type SessionDeps } from '../../src/session/session';
 import { SessionStore } from '../../src/storage/session-store';
 import { makeTmpDir } from './tmp';
 import type { ClientSink } from '../../src/session/types';
-import { FAKE_MODES, createFakeServices } from './fake-services';
+import { FAKE_MODES, FakeLiveNotes, FakeNotesGenerator, FakeNotesTranslator, createFakeServices } from './fake-services';
 
 export function err(code: ErrorInfo['code'], retryable = false, message = code): Error & ErrorInfo {
   return Object.assign(new Error(message), { code, retryable }) as Error & ErrorInfo;
@@ -173,6 +172,9 @@ export interface Harness {
   sink: CapturingSink;
   stt: FakeStt;
   translator: ManualTranslator;
+  notes: FakeNotesGenerator;
+  liveNotes: FakeLiveNotes;
+  notesTranslator: FakeNotesTranslator;
   services: SpeechServices;
   deps: SessionDeps;
   store: SessionStore;
@@ -183,26 +185,33 @@ export async function openHarness(
     env?: Record<string, string | undefined>;
     config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean }>;
     translator?: Translator;
-    summarizer?: Summarizer;
+    /** Replace the notes fakes (they stay reachable through the harness fields). */
+    notes?: FakeNotesGenerator;
+    liveNotes?: FakeLiveNotes;
+    notesTranslator?: FakeNotesTranslator;
+    notesLanguages?: Array<'tr' | 'en' | 'de'>;
     timeouts?: SessionDeps['timeouts'];
     supervisor?: SessionDeps['supervisor'];
   } = {},
 ): Promise<Harness> {
   const stt = new FakeStt();
   const translator = new ManualTranslator();
-  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, modes: FAKE_MODES, ...(opts.summarizer ? { summarizer: opts.summarizer } : {}) });
+  const notes = opts.notes ?? new FakeNotesGenerator();
+  const liveNotes = opts.liveNotes ?? new FakeLiveNotes();
+  const notesTranslator = opts.notesTranslator ?? new FakeNotesTranslator();
+  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new SessionStore(config.dataDir, silentLogger);
   const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
-    { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...opts.config },
+    { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },
     sink,
     deps,
   );
   await session.open();
   sink.clear();
-  return { session, sink, stt, translator, services, deps, store };
+  return { session, sink, stt, translator, notes, liveNotes, notesTranslator, services, deps, store };
 }
 
 /** Let queued microtasks / timers settle. */

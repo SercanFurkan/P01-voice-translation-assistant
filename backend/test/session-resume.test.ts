@@ -27,7 +27,7 @@ describe('detach / attach (resume)', () => {
     h.session.attach(sink2);
     expect(sink2.types.slice(0, 2)).toEqual(['session.snapshot', 'status']);
     const snap = sink2.ofType('session.snapshot')[0]!;
-    expect(snap).toMatchObject({ sessionId: h.session.id, state: 'active', summaryStatus: 'not_started', partial: null });
+    expect(snap).toMatchObject({ sessionId: h.session.id, state: 'active', notes: { variants: [{ language: 'tr', status: 'not_started' }] }, liveNotes: null, finalNotes: [], partial: null });
     expect(snap.segments).toHaveLength(1);
     expect(snap.segments[0]).toMatchObject({ id: 'seg-000001', text: 'Önce.', translation: { status: 'done', text: 'First.' } });
     expect(snap.downloads.markdown).toContain(h.session.id);
@@ -92,7 +92,7 @@ describe('detach / attach (resume)', () => {
 });
 
 describe('grace period and limits', () => {
-  it('auto-ends with reason resume_timeout when nobody resumes in time (transcript + summary still produced)', async () => {
+  it('auto-ends with reason resume_timeout when nobody resumes in time (transcript + notes still produced)', async () => {
     const h = await openHarness({ env: { SESSION_RESUME_GRACE_MS: '40' } });
     h.stt.current.final('Giden kullanıcı.', 'tr', 0, 500);
     await tick();
@@ -101,10 +101,10 @@ describe('grace period and limits', () => {
     await tick(120);
     await h.session.settled();
     expect(h.session.state).toBe('ended');
-    expect(h.session.summaryStatus).toBe('ready');
+    expect(h.session.notes.info().variants[0]!.status).toBe('ready');
     expect(h.session.endedAt).not.toBeNull();
     const rec = JSON.parse(await (await import('node:fs/promises')).readFile(`${h.deps.config.dataDir}/sessions/${h.session.id}/session.json`, 'utf8'));
-    expect(rec).toMatchObject({ state: 'ended', endReason: 'resume_timeout', summaryStatus: 'ready' });
+    expect(rec).toMatchObject({ state: 'ended', endReason: 'resume_timeout', notes: { variants: [{ status: 'ready' }] } });
   });
 
   it('attach cancels the grace timer', async () => {

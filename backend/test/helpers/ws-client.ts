@@ -119,7 +119,7 @@ export class TestClient {
 export function startMessage(over: Record<string, unknown> = {}): ClientMessage {
   return {
     type: 'session.start',
-    protocolVersion: 1,
+    protocolVersion: 2,
     config: { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] },
     audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 },
     ...over,

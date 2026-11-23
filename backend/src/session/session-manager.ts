@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { SessionConfigInput, SessionId, SpeechServices } from '@p01/shared';
+import type { LanguageCode, SessionConfigInput, SessionId, SpeechServices } from '@p01/shared';
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
@@ -22,7 +22,9 @@ export interface SessionManagerDeps {
 
 export const ENDED_SESSION_RETENTION_MS = 3_600_000;
 
-type SummaryRequestResult = ReturnType<Session['startSummary']> | 'not_found' | 'shutting_down';
+type NotesActionFailure = 'not_found' | 'shutting_down';
+type RegenerateNotesResult = ReturnType<Session['regenerateNotes']> | NotesActionFailure;
+type NotesLanguageResult = ReturnType<Session['requestNotesLanguage']> | NotesActionFailure;
 
 export class SessionManager {
   private readonly sessions = new Map<SessionId, Session>();
@@ -64,11 +66,20 @@ export class SessionManager {
     return session;
   }
 
-  async requestSummary(id: SessionId): Promise<SummaryRequestResult> {
+  /** POST /notes. */
+  async regenerateNotes(id: SessionId): Promise<RegenerateNotesResult> {
     if (this.shuttingDown) return 'shutting_down';
     const session = await this.getOrRestore(id);
     if (this.shuttingDown) return 'shutting_down';
-    return session ? session.startSummary() : 'not_found';
+    return session ? session.regenerateNotes() : 'not_found';
+  }
+
+  /** POST /notes/:lang. `language` is unvalidated input: anything but the session's source/target is "unsupported". */
+  async requestNotesLanguage(id: SessionId, language: string): Promise<NotesLanguageResult> {
+    if (this.shuttingDown) return 'shutting_down';
+    const session = await this.getOrRestore(id);
+    if (this.shuttingDown) return 'shutting_down';
+    return session ? session.requestNotesLanguage(language as LanguageCode) : 'not_found';
   }
 
   /**
@@ -95,14 +106,14 @@ export class SessionManager {
     return job;
   }
 
-  /** Forget an ended session after the retention time (waits while its summary is still being generated). */
+  /** Forget an ended session after the retention time (waits while its notes are still being generated). */
   private scheduleEviction(session: Session): void {
     const existing = this.evictionTimers.get(session.id);
     if (existing) clearTimeout(existing);
     const timer = setTimeout(() => {
       this.evictionTimers.delete(session.id);
       if (!session.hasEnded) return;
-      if (session.summaryStatus === 'pending') {
+      if (session.notes.isBusy) {
         this.scheduleEviction(session);
         return;
       }
@@ -126,7 +137,7 @@ export class SessionManager {
       }
       await session.end('server_shutdown');
     }));
-    const disposals = all.map((s) => s.dispose()); // cancels summaries that are still running
+    const disposals = all.map((s) => s.dispose()); // cancels notes calls that are still running
     await Promise.all([...disposals, ...all.map((s) => s.settled())]);
     for (const t of this.evictionTimers.values()) clearTimeout(t);
     this.evictionTimers.clear();

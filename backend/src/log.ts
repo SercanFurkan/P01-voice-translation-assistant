@@ -7,6 +7,9 @@ export const REDACTED = '[REDACTED]';
 /** Field names whose values are never logged. */
 const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|bearer|cookie)/i;
 
+/** Plain usage counters (numbers only) that merely contain the word "token". */
+const TOKEN_COUNT_KEY_RE = /^(input|output)Tokens$/;
+
 /** Env variable names whose values are treated as secrets and scrubbed from every string. */
 const SECRET_ENV_RE = /(API_KEY|SECRET|TOKEN|PASSWORD)/i;
 
@@ -70,7 +73,7 @@ export function redactValue(value: unknown, secrets: readonly string[], seen = n
   if (Array.isArray(value)) return value.map((v) => redactValue(v, secrets, seen, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = SECRET_KEY_RE.test(k) ? REDACTED : redactValue(v, secrets, seen, depth + 1);
+    out[k] = SECRET_KEY_RE.test(k) && !(TOKEN_COUNT_KEY_RE.test(k) && typeof v === 'number') ? REDACTED : redactValue(v, secrets, seen, depth + 1);
   }
   return out;
 }

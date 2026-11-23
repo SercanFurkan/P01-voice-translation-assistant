@@ -1,35 +1,20 @@
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { MeetingSummary, Summarizer, SummaryRequest } from '@p01/shared';
-import { generateSummary } from '../src/session/summary-call';
+import type { MeetingNotes, NotesRequest } from '@p01/shared';
 import { deferred, err, openHarness, tick } from './helpers/fakes';
+import { FakeNotesGenerator, fakeNotes } from './helpers/fake-services';
 
-function summaryFor(req: SummaryRequest): MeetingSummary {
-  return {
-    sessionId: req.sessionId,
-    language: req.language,
-    title: 'T',
-    overview: 'O',
-    keyPoints: [],
-    decisions: [{ text: 'D', sourceSegmentIds: [] }],
-    actionItems: [{ owner: 'A', task: 'Do it', due: null, sourceSegmentIds: [] }],
-    generatedAt: new Date().toISOString(),
-    model: 'fake',
+/** A notes generator whose calls stay pending until the test settles them. */
+function scriptedNotes() {
+  const calls: Array<{ req: NotesRequest; signal?: AbortSignal; result: ReturnType<typeof deferred<MeetingNotes>> }> = [];
+  const notes = new FakeNotesGenerator();
+  notes.impl = (req, options) => {
+    const result = deferred<MeetingNotes>();
+    calls.push({ req, ...(options?.signal ? { signal: options.signal } : {}), result });
+    return result.promise;
   };
-}
-
-function scriptedSummarizer() {
-  const calls: Array<{ req: SummaryRequest; signal?: AbortSignal; result: ReturnType<typeof deferred<MeetingSummary>> }> = [];
-  const summarizer: Summarizer = {
-    model: 'scripted',
-    summarize(req, options) {
-      const result = deferred<MeetingSummary>();
-      calls.push({ req, ...(options?.signal ? { signal: options.signal } : {}), result });
-      return result.promise;
-    },
-  };
-  return { summarizer, calls };
+  return { notes, calls };
 }
 
 const dirOf = (h: Awaited<ReturnType<typeof openHarness>>) => join(h.deps.config.dataDir, 'sessions', h.session.id);
@@ -61,9 +46,9 @@ describe('end flow: drain order', () => {
     expect((await h.store.load(h.session.id))?.segments.map((segment) => segment.text)).toEqual(['Trailing final.']);
   });
 
-  it('flushes trailing STT finals, waits for translations, then sends session.ended (and only then the summary)', async () => {
-    const { summarizer, calls } = scriptedSummarizer();
-    const h = await openHarness({ summarizer });
+  it('flushes trailing STT finals, waits for translations, then sends session.ended (and only then the final notes)', async () => {
+    const { notes, calls } = scriptedNotes();
+    const h = await openHarness({ notes });
     h.stt.current.final('Birinci.', 'tr', 0, 1000);
     h.stt.current.onEndEmit = () => h.stt.current.final('Son cümle.', 'tr', 1000, 2000); // arrives during end()
     await tick();
@@ -85,15 +70,17 @@ describe('end flow: drain order', () => {
     expect(h.stt.current.ended).toBe(true);
 
     const ended = h.sink.ofType('session.ended')[0]!;
-    expect(ended).toMatchObject({ sessionId: h.session.id, reason: 'user', segmentCount: 2, summaryStatus: 'pending' });
+    expect(ended).toMatchObject({ sessionId: h.session.id, reason: 'user', segmentCount: 2 });
+    expect(ended.notes.variants.map((v) => [v.language, v.status])).toEqual([['tr', 'pending']]);
     expect(ended.downloads.markdown).toBe(`/api/sessions/${h.session.id}/transcript?format=md`);
+    expect(ended.downloads.notes).toBe(`/api/sessions/${h.session.id}/notes?format=md`);
     expect(h.session.state).toBe('ended');
-    expect(calls).toHaveLength(1); // summary started after ended
-    expect(h.sink.ofType('summary.ready')).toHaveLength(0);
+    expect(calls).toHaveLength(1); // notes started after ended
+    expect(h.sink.ofType('notes.ready')).toHaveLength(0);
 
-    calls[0]!.result.resolve(summaryFor(calls[0]!.req));
+    calls[0]!.result.resolve(fakeNotes({ sessionId: h.session.id, language: 'tr' }));
     await h.session.settled();
-    expect(h.sink.types.indexOf('summary.ready')).toBeGreaterThan(iEnded);
+    expect(h.sink.types.indexOf('notes.ready')).toBeGreaterThan(iEnded);
   });
 
   it('translations still pending after the drain timeout become TRANSLATION_TIMEOUT before session.ended', async () => {
@@ -195,11 +182,11 @@ describe('end flow: persistence', () => {
     expect(md).toContain('> **(en)** Hello world.');
     expect(readFileSync(join(dir, 'transcript.txt'), 'utf8')).toContain('(en) Hello world.');
     const record = JSON.parse(readFileSync(join(dir, 'session.json'), 'utf8'));
-    expect(record).toMatchObject({ state: 'ended', endReason: 'user', segmentCount: 1, summaryStatus: 'pending' });
+    expect(record).toMatchObject({ state: 'ended', endReason: 'user', segmentCount: 1, notes: { variants: [{ language: 'tr', status: 'pending' }] } });
     await h.session.settled();
   });
 
-  it('writes summary.json/.md and rewrites transcript.md with the summary section when it is ready', async () => {
+  it('writes notes.json/notes.md and rewrites transcript.md with the notes section when they are ready', async () => {
     const h = await openHarness();
     h.stt.current.final('Merhaba.', 'tr');
     await tick();
@@ -207,29 +194,38 @@ describe('end flow: persistence', () => {
     await h.session.end('user');
     await h.session.settled();
 
-    const ready = h.sink.ofType('summary.ready')[0]!;
-    expect(ready.summary.sessionId).toBe(h.session.id);
+    const ready = h.sink.ofType('notes.ready')[0]!;
+    expect(ready.notes).toMatchObject({ sessionId: h.session.id, kind: 'final', language: 'tr' });
     const dir = dirOf(h);
-    expect(JSON.parse(readFileSync(join(dir, 'summary.json'), 'utf8')).title).toBe('Fake');
-    expect(readFileSync(join(dir, 'summary.md'), 'utf8')).toContain('# Fake');
-    expect(readFileSync(join(dir, 'transcript.md'), 'utf8')).toContain('## Summary');
-    expect(JSON.parse(readFileSync(join(dir, 'session.json'), 'utf8'))).toMatchObject({ summaryStatus: 'ready', endReason: 'user' });
-    expect(h.session.summaryStatus).toBe('ready');
+    expect(JSON.parse(readFileSync(join(dir, 'notes.json'), 'utf8')).final[0].title).toBe('Fake');
+    expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toContain('# Fake');
+    expect(readFileSync(join(dir, 'transcript.md'), 'utf8')).toContain('## Toplantı notları — Fake (Türkçe)');
+    expect(readFileSync(join(dir, 'transcript.txt'), 'utf8')).toContain('NOTES (Türkçe): Fake');
+    expect(JSON.parse(readFileSync(join(dir, 'session.json'), 'utf8'))).toMatchObject({
+      version: 2,
+      notes: { variants: [{ status: 'ready' }] },
+      endReason: 'user',
+    });
+    expect(existsSync(join(dir, 'summary.json'))).toBe(false); // v2 code never writes legacy files
   });
 
-  it('server_shutdown ends without calling the summarizer (summaryStatus not_started)', async () => {
-    const { summarizer, calls } = scriptedSummarizer();
-    const h = await openHarness({ summarizer });
+  it('server_shutdown ends without calling the notes generator (not_started); POST can start it later', async () => {
+    const { notes, calls } = scriptedNotes();
+    const h = await openHarness({ notes });
     h.stt.current.final('Bir.', 'tr');
     await tick();
     h.translator.calls[0]!.succeed();
     await h.session.end('server_shutdown');
     await h.session.settled();
     expect(calls).toHaveLength(0);
-    expect(h.sink.ofType('session.ended')[0]).toMatchObject({ reason: 'server_shutdown', summaryStatus: 'not_started' });
-    expect(h.session.startSummary()).toBe('started'); // can still be requested later
+    const ended = h.sink.ofType('session.ended')[0]!;
+    expect(ended).toMatchObject({ reason: 'server_shutdown' });
+    expect(ended.notes.variants[0]).toMatchObject({ status: 'not_started', error: null });
+    expect(h.session.regenerateNotes()).toBe('started');
     await tick();
     expect(calls).toHaveLength(1);
+    calls[0]!.result.resolve(fakeNotes({ sessionId: h.session.id, language: 'tr' }));
+    await h.session.settled();
   });
 
   it('a storage failure is reported once as a non-fatal STORAGE_FAILED warning', async () => {
@@ -242,53 +238,26 @@ describe('end flow: persistence', () => {
   });
 });
 
-describe('summary', () => {
-  it('empty meeting -> summary.failed TRANSCRIPT_EMPTY (not retryable), summarizer not called', async () => {
-    const { summarizer, calls } = scriptedSummarizer();
-    const h = await openHarness({ summarizer });
+describe('final notes: end flow', () => {
+  it('empty meeting: session.ended already carries primary failed TRANSCRIPT_EMPTY (not retryable); no calls; transcript still written', async () => {
+    const { notes, calls } = scriptedNotes();
+    const h = await openHarness({ notes, notesLanguages: ['tr', 'en'] });
     await h.session.end('user');
     await h.session.settled();
     expect(calls).toHaveLength(0);
-    expect(h.sink.ofType('summary.failed')[0]).toMatchObject({ error: { code: 'TRANSCRIPT_EMPTY', retryable: false } });
-    expect(h.session.summaryStatus).toBe('failed');
-    // transcript is still written
+    const ended = h.sink.ofType('session.ended')[0]!;
+    expect(ended.notes.variants).toEqual([
+      { language: 'tr', origin: 'generated', status: 'failed', error: expect.objectContaining({ code: 'TRANSCRIPT_EMPTY', retryable: false }) },
+      { language: 'en', origin: 'translated', status: 'not_started', error: null },
+    ]);
+    expect(h.sink.ofType('notes.ready')).toHaveLength(0);
     expect(readFileSync(join(dirOf(h), 'transcript.md'), 'utf8')).toContain('_No speech was transcribed._');
-    expect(JSON.parse(readFileSync(join(dirOf(h), 'session.json'), 'utf8')).summaryStatus).toBe('failed');
+    expect(JSON.parse(readFileSync(join(dirOf(h), 'session.json'), 'utf8')).notes.variants[0].status).toBe('failed');
   });
 
-  it('summarizer failure -> summary.failed with the provider error; transcript files exist; retry works', async () => {
-    const { summarizer, calls } = scriptedSummarizer();
-    const h = await openHarness({ summarizer });
-    h.stt.current.final('Bir.', 'tr');
-    await tick();
-    h.translator.calls[0]!.succeed();
-    await h.session.end('user');
-    await tick();
-    calls[0]!.result.reject(err('SUMMARY_TIMEOUT', true));
-    await h.session.settled();
-    expect(h.sink.ofType('summary.failed')[0]).toMatchObject({ error: { code: 'SUMMARY_TIMEOUT', retryable: true } });
-    expect(existsSync(join(dirOf(h), 'transcript.md'))).toBe(true);
-    expect(h.session.summaryError).toMatchObject({ code: 'SUMMARY_TIMEOUT' });
-
-    expect(h.session.startSummary()).toBe('started');
-    expect(h.session.summaryStatus).toBe('pending');
-    expect(h.session.startSummary()).toBe('already_pending');
-    await tick();
-    calls[1]!.result.resolve(summaryFor(calls[1]!.req));
-    await h.session.settled();
-    expect(h.sink.ofType('summary.ready')).toHaveLength(1);
-    expect(h.session.summaryStatus).toBe('ready');
-    expect(h.session.summaryError).toBeNull();
-  });
-
-  it('startSummary is invalid while the session is running', async () => {
-    const h = await openHarness();
-    expect(h.session.startSummary()).toBe('invalid_state');
-  });
-
-  it('passes all segments, summaryLanguage and times to the summarizer', async () => {
-    const { summarizer, calls } = scriptedSummarizer();
-    const h = await openHarness({ summarizer });
+  it('passes all segments, the primary language and times to the generator', async () => {
+    const { notes, calls } = scriptedNotes();
+    const h = await openHarness({ notes });
     h.stt.current.final('Bir.', 'tr');
     h.stt.current.final('İki.', 'tr');
     await tick();
@@ -297,19 +266,19 @@ describe('summary', () => {
     await h.session.end('user');
     await tick();
     const req = calls[0]!.req;
-    expect(req).toMatchObject({ sessionId: h.session.id, language: 'en', config: { sourceLanguage: 'tr' } });
+    expect(req).toMatchObject({ sessionId: h.session.id, language: 'tr', config: { sourceLanguage: 'tr', notesLanguages: ['tr'] } });
     expect(req.segments.map((s) => [s.id, s.translation!.status])).toEqual([
       ['seg-000001', 'done'],
       ['seg-000002', 'failed'],
     ]);
     expect(Date.parse(req.endedAt)).toBeGreaterThanOrEqual(Date.parse(req.startedAt));
-    calls[0]!.result.resolve(summaryFor(req));
+    calls[0]!.result.resolve(fakeNotes({ sessionId: h.session.id, language: 'tr' }));
     await h.session.settled();
   });
 
-  it('dispose() cancels a running summary and reports it as retryable failure', async () => {
-    const { summarizer, calls } = scriptedSummarizer();
-    const h = await openHarness({ summarizer });
+  it('dispose() aborts a running notes call and drops its result (no notes.ready afterwards)', async () => {
+    const { notes, calls } = scriptedNotes();
+    const h = await openHarness({ notes });
     h.stt.current.final('Bir.', 'tr');
     await tick();
     h.translator.calls[0]!.succeed();
@@ -318,37 +287,6 @@ describe('summary', () => {
     h.session.dispose();
     await h.session.settled();
     expect(calls[0]!.signal!.aborted).toBe(true);
-    expect(h.sink.ofType('summary.failed')[0]).toMatchObject({ error: { retryable: true } });
-  });
-});
-
-describe('generateSummary', () => {
-  const view = {
-    sessionId: 's',
-    startedAt: '2026-01-01T00:00:00.000Z',
-    endedAt: '2026-01-01T00:10:00.000Z',
-    config: { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, summaryLanguage: 'tr', audioSources: ['mic'], translatePartials: false },
-    segments: [{ id: 'seg-000001', index: 0, text: 'x', language: 'tr', startMs: 0, endMs: 1, source: 'mic', translation: null, finalizedAt: '' }],
-  } as const;
-
-  it('times out with SUMMARY_TIMEOUT even if the summarizer ignores the signal', async () => {
-    const hang: Summarizer = { model: 'h', summarize: () => new Promise(() => {}) };
-    const out = await generateSummary(hang, view as never, 30);
-    expect(out).toEqual({ ok: false, error: expect.objectContaining({ code: 'SUMMARY_TIMEOUT', retryable: true }) });
-  });
-
-  it('maps unknown errors to a generic SUMMARY_FAILED without leaking details', async () => {
-    const bad: Summarizer = { model: 'b', summarize: async () => { throw new Error('boom sk-ant-secret'); } };
-    const out = await generateSummary(bad, view as never, 1000);
-    expect(out.ok).toBe(false);
-    expect(JSON.stringify(out)).not.toContain('sk-ant');
-    expect(out).toMatchObject({ error: { code: 'SUMMARY_FAILED' } });
-  });
-
-  it('uses the summary language and returns the summary on success', async () => {
-    const spy = vi.fn(async (req: SummaryRequest) => summaryFor(req));
-    const out = await generateSummary({ model: 'ok', summarize: spy }, view as never, 1000);
-    expect(out.ok).toBe(true);
-    expect(spy.mock.calls[0]![0].language).toBe('tr');
+    expect(h.sink.ofType('notes.ready')).toHaveLength(0);
   });
 });

@@ -25,7 +25,7 @@ export function sessionInfo(view: SessionView): SessionInfoResponse {
     endedAt: view.endedAt,
     durationMs: view.durationMs,
     segmentCount: view.segments.length,
-    summaryStatus: view.summaryStatus,
+    notes: view.notes,
     downloads: downloadsFor(view.sessionId),
   };
 }

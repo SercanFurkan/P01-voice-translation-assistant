@@ -2,11 +2,11 @@ import type { Router } from '../router';
 import { registerConfigRoute } from './config';
 import { registerHealthRoute } from './health';
 import { registerSessionRoutes } from './sessions';
-import { registerSummaryRoutes } from './summary';
+import { registerNotesRoutes } from './notes';
 
 export function registerRoutes(router: Router): void {
   registerHealthRoute(router);
   registerConfigRoute(router);
   registerSessionRoutes(router);
-  registerSummaryRoutes(router);
+  registerNotesRoutes(router);
 }

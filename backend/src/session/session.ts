@@ -3,9 +3,10 @@ import {
   AUDIO_FORMAT,
   DEFAULT_BIDIRECTIONAL,
   type ErrorInfo,
+  type LiveNotesHealth,
+  type MeetingNotes,
+  type NotesInfo,
   type LanguageCode,
-  type MeetingSummary,
-  type SummaryStatus,
   type ServerMessage,
   type ServiceHealth,
   type SessionConfig,
@@ -24,13 +25,15 @@ import {
   type TranscriptSegment,
 } from '@p01/shared';
 import type { AppConfig } from '../config';
-import { errorInfo, toErrorInfo } from '../errors';
+import { AppError, errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
-import { renderSummaryDocument } from '../export/summary-md';
+import { renderNotesDocument, selectNotes } from '../export/notes-md';
 import { renderTranscriptMarkdown } from '../export/transcript-md';
 import { renderTranscriptText } from '../export/transcript-txt';
 import type { SessionStore } from '../storage/session-store';
-import { generateSummary } from './summary-call';
+import { NotesCoordinator, type LanguageRequestResult, type RegenerateResult } from './notes-coordinator';
+import { NotesUsageTotals } from './notes-call';
+import { resolveNotesLanguages } from './notes-languages';
 import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
 import { planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
@@ -74,17 +77,22 @@ export function downloadsFor(id: SessionId): TranscriptDownloads {
   return {
     markdown: `/api/sessions/${id}/transcript?format=md`,
     text: `/api/sessions/${id}/transcript?format=txt`,
+    notes: `/api/sessions/${id}/notes?format=md`,
   };
 }
 
-export function resolveConfig(input: SessionConfigInput, translatePartials: boolean): SessionConfig {
+/** Apply defaults (§12.3 notes languages rule) and the server feature flags. Throws UNSUPPORTED_LANGUAGE (fatal). */
+export function resolveConfig(input: SessionConfigInput, flags: { translatePartials: boolean; liveNotes: boolean }): SessionConfig {
+  const notes = resolveNotesLanguages(input.notesLanguages, input);
+  if (!notes.ok) throw new AppError('UNSUPPORTED_LANGUAGE', notes.reason);
   return {
     sourceLanguage: input.sourceLanguage,
     targetLanguage: input.targetLanguage,
     bidirectional: input.bidirectional ?? DEFAULT_BIDIRECTIONAL,
-    summaryLanguage: input.summaryLanguage ?? input.targetLanguage,
+    notesLanguages: notes.languages,
     audioSources: input.audioSources,
-    translatePartials,
+    translatePartials: flags.translatePartials,
+    liveNotes: flags.liveNotes,
   };
 }
 
@@ -107,10 +115,13 @@ export class Session {
   sttStatus: SttConnectionStatus = 'connecting';
   translationHealth: ServiceHealth = 'ok';
 
+  /** "off" when LIVE_NOTES is disabled for this session. Maintained by the live notes scheduler. */
+  liveNotesHealth: LiveNotesHealth;
+
   endedAt: Date | null = null;
-  summaryStatus: SummaryStatus = 'not_started';
-  summary: MeetingSummary | null = null;
-  summaryError: ErrorInfo | null = null;
+  /** Final notes (primary + translations) and the live draft. */
+  readonly notes: NotesCoordinator;
+  readonly notesUsage = new NotesUsageTotals();
 
   /** Final segments in index order. */
   readonly segments: TranscriptSegment[] = [];
@@ -138,8 +149,6 @@ export class Session {
   private restoredDurationMs: number | null = null;
   private endReason: string | null = null;
   private endPromise: Promise<void> | null = null;
-  private summaryRun: Promise<void> | null = null;
-  private readonly summaryAbort = new AbortController();
   /** Set when the session reached a terminal state (ended/failed); the manager schedules eviction. */
   onTerminal: ((session: Session) => void) | null = null;
 
@@ -155,17 +164,33 @@ export class Session {
   ) {
     this.id = restore?.sessionId ?? randomUUID();
     this.startedAt = restore ? new Date(restore.startedAt) : new Date();
-    this.config = restore ? restore.config : resolveConfig(input, deps.config.translatePartials);
+    this.config = restore ? restore.config : resolveConfig(input, deps.config);
     this.sink = sink;
     this.log = deps.log.child({ sessionId: this.id });
     this.queue = new TranslationQueue(deps.config.translationConcurrency);
+    this.liveNotesHealth = this.config.liveNotes ? 'ok' : 'off';
+    this.notes = new NotesCoordinator({
+      host: {
+        id: this.id,
+        config: this.config,
+        startedAt: this.startedAt,
+        endedAt: () => this.endedAt,
+        segments: () => this.segments,
+        send: (m) => this.send(m),
+        persist: () => this.persistNotes(),
+        persistLive: () => this.persistLiveNotes(),
+      },
+      services: deps.services,
+      appConfig: deps.config,
+      log: this.log,
+      totals: this.notesUsage,
+    });
     if (restore) {
       this.state = restore.state;
       this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
       this.endReason = restore.endReason;
-      this.summaryStatus = restore.summaryStatus;
-      this.summary = restore.summary;
-      this.summaryError = restore.summaryError;
+      this.notes.restore(restore.notes, restore.finalNotes, restore.liveNotes);
+      this.liveNotesHealth = 'off'; // a restored session never produces live drafts
       for (const seg of restore.segments) {
         this.segments.push(seg);
         this.segmentsById.set(seg.id, seg);
@@ -285,7 +310,9 @@ export class Session {
       startedAt: this.startedAt.toISOString(),
       segments: structuredClone(this.segments),
       partial: this.partial ? { ...this.partial } : null,
-      summaryStatus: this.summaryStatus,
+      notes: this.notes.info(),
+      liveNotes: this.notes.liveNotes(),
+      finalNotes: this.notes.finalNotes(),
       services: this.deps.services.modes,
       downloads: downloadsFor(this.id),
     });
@@ -298,7 +325,7 @@ export class Session {
   dispose(): Promise<void> | undefined {
     clearTimeout(this.graceTimer);
     clearTimeout(this.maxDurationTimer);
-    this.summaryAbort.abort();
+    this.notes.dispose();
     this.cancelDraft();
     this.queue.abortAll();
     const closingStt = this.supervisor?.abort();
@@ -317,6 +344,7 @@ export class Session {
       state: this.state,
       stt: this.sttStatus,
       translation: this.translationHealth,
+      liveNotes: this.liveNotesHealth,
       services: this.deps.services.modes,
     };
   }
@@ -585,9 +613,9 @@ export class Session {
       endReason: this.endReason,
       durationMs,
       segments: structuredClone(this.segments),
-      summaryStatus: this.summaryStatus,
-      summary: this.summaryStatus === 'ready' && this.summary ? structuredClone(this.summary) : null,
-      summaryError: this.summaryError,
+      notes: this.notes.info(),
+      liveNotes: this.notes.liveNotes(),
+      finalNotes: this.notes.finalNotes(),
     };
   }
 
@@ -611,7 +639,7 @@ export class Session {
   }
 
   /**
-   * Drain and persist the session, then announce `session.ended` and start the summary (in the background).
+   * Drain and persist the session, then announce `session.ended` and start the final notes (in the background).
    * Idempotent: later calls return the same promise. Resolves after `session.ended` was sent.
    */
   end(reason: EndReason): Promise<void> {
@@ -650,8 +678,7 @@ export class Session {
     // 3. Persist transcript + record, then announce.
     this.endedAt = new Date();
     this.state = 'ended';
-    const skipSummary = reason === 'server_shutdown';
-    this.summaryStatus = skipSummary ? 'not_started' : 'pending';
+    const startNotes = this.notes.prepareEnd(reason === 'server_shutdown');
     await this.persistFinal();
     this.logStats(reason);
     this.send({
@@ -662,12 +689,12 @@ export class Session {
       segmentCount: this.segments.length,
       reason,
       downloads: downloadsFor(this.id),
-      summaryStatus: this.summaryStatus,
+      notes: this.notes.info(),
     });
     this.onTerminal?.(this);
 
-    // 4. Summary runs in the background; the client gets summary.ready / summary.failed.
-    if (!skipSummary) this.summaryRun = this.runSummary();
+    // 4. Final notes run in the background; the client gets notes.ready / notes.status.
+    if (startNotes) this.notes.start();
   }
 
   private async closeStream(): Promise<void> {
@@ -706,54 +733,42 @@ export class Session {
   }
 
   /* ------------------------------------------------------------------ */
-  /* Summary                                                             */
+  /* Notes                                                               */
   /* ------------------------------------------------------------------ */
 
-  /**
-   * Start (or restart) summary generation for an ended session.
-   * Returns 'already_pending' if one is running, 'invalid_state' if the session has not ended yet.
-   */
-  startSummary(): 'started' | 'already_pending' | 'invalid_state' {
+  /** POST /notes: regenerate the primary notes (and re-translate the others). */
+  regenerateNotes(): RegenerateResult {
     if (!this.hasEnded) return 'invalid_state';
-    if (this.summaryStatus === 'pending') return 'already_pending';
-    this.summaryStatus = 'pending';
-    this.summaryError = null;
-    this.summaryRun = this.runSummary();
-    return 'started';
+    return this.notes.regenerate();
   }
 
-  /** Resolves when no summary is being generated (tests, shutdown). */
+  /** POST /notes/:lang: translate on demand. */
+  requestNotesLanguage(language: LanguageCode): LanguageRequestResult {
+    if (!this.hasEnded) return 'invalid_state';
+    return this.notes.requestLanguage(language);
+  }
+
+  /** Resolves when no notes are being generated (tests, shutdown). */
   async settled(): Promise<void> {
     await this.endPromise;
-    await this.summaryRun;
+    await this.notes.settled();
   }
 
-  private async runSummary(): Promise<void> {
-    const endedAt = (this.endedAt ?? new Date()).toISOString();
-    if (this.summaryStatus !== 'pending') this.summaryStatus = 'pending';
-    const outcome = await generateSummary(
-      this.deps.services.summarizer,
-      { sessionId: this.id, config: this.config, segments: structuredClone(this.segments), startedAt: this.startedAt.toISOString(), endedAt },
-      this.deps.config.summaryTimeoutMs,
-      this.summaryAbort.signal,
-    );
-    if (outcome.ok) {
-      this.summary = outcome.summary;
-      this.summaryStatus = 'ready';
-      this.summaryError = null;
-      const view = this.view();
-      const store = this.deps.store;
-      await store.writeSummary(this.id, outcome.summary, renderSummaryDocument(outcome.summary));
-      await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
-      await store.writeRecord(view);
-      this.send({ type: 'summary.ready', sessionId: this.id, summary: structuredClone(outcome.summary) });
-    } else {
-      this.summaryStatus = 'failed';
-      this.summaryError = outcome.error;
-      await this.deps.store.writeRecord(this.view());
-      this.log.warn('summary failed', { code: outcome.error.code });
-      this.send({ type: 'summary.failed', sessionId: this.id, error: outcome.error });
-    }
+  /** notes.json + notes.md + transcripts + session.json (after every final-notes state change). */
+  private async persistNotes(): Promise<void> {
+    const store = this.deps.store;
+    const view = this.view();
+    const selection = selectNotes(view, 'all');
+    await store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes }, selection ? renderNotesDocument(view, selection) : null);
+    await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
+    await store.writeRecord(view);
+    await store.flush(this.id);
+  }
+
+  /** notes.json only (a live draft changed). */
+  private async persistLiveNotes(): Promise<void> {
+    const view = this.view();
+    await this.deps.store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes });
     await this.deps.store.flush(this.id);
   }
 

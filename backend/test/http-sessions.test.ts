@@ -45,9 +45,9 @@ describe('GET /api/sessions/:id', () => {
       state: 'active',
       endedAt: null,
       segmentCount: 2,
-      summaryStatus: 'not_started',
+      notes: { variants: [{ language: 'tr', origin: 'generated', status: 'not_started', error: null }] },
       config: { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true },
-      downloads: { markdown: `/api/sessions/${id}/transcript?format=md`, text: `/api/sessions/${id}/transcript?format=txt` },
+      downloads: { markdown: `/api/sessions/${id}/transcript?format=md`, text: `/api/sessions/${id}/transcript?format=txt`, notes: `/api/sessions/${id}/notes?format=md` },
     });
     expect(info.durationMs).toBeGreaterThanOrEqual(0);
   });

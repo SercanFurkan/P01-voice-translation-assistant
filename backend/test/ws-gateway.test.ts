@@ -143,14 +143,16 @@ describe('session.start', () => {
       sourceLanguage: 'tr',
       targetLanguage: 'en',
       bidirectional: true,
-      summaryLanguage: 'en',
+      notesLanguages: ['tr'],
       audioSources: ['mic'],
       translatePartials: false,
+      liveNotes: true,
     });
     expect(started.services.stt.mode).toBe('mock');
     expect(started.downloads).toEqual({
       markdown: `/api/sessions/${started.sessionId}/transcript?format=md`,
       text: `/api/sessions/${started.sessionId}/transcript?format=txt`,
+      notes: `/api/sessions/${started.sessionId}/notes?format=md`,
     });
     expect(status).toMatchObject({ sessionId: started.sessionId, state: 'active', stt: 'connected', translation: 'ok' });
   });

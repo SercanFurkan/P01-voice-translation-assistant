@@ -204,7 +204,7 @@ class Connection implements ClientSink {
           this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
           return;
         }
-        // Idempotent; resolves after session.ended was sent. The summary follows in the background.
+        // Idempotent; resolves after session.ended was sent. The final notes follow in the background.
         await this.session.end('user');
         return;
     }

@@ -66,3 +66,15 @@ describe('logger redaction', () => {
     expect(JSON.parse(lines[0]!).a.self).toBe('[Circular]');
   });
 });
+
+describe('token usage counters', () => {
+  it('numeric inputTokens/outputTokens are logged, but a string under those keys is still redacted', () => {
+    const lines: string[] = [];
+    const log = createLogger({ level: 'info', sink: (l) => lines.push(l) });
+    log.info('notes call', { inputTokens: 12, outputTokens: 34, resumeToken: 'abc', accessToken: 'xyz' });
+    log.info('x', { inputTokens: 'sneaky' });
+    const first = JSON.parse(lines[0]!);
+    expect(first).toMatchObject({ inputTokens: 12, outputTokens: 34, resumeToken: '[REDACTED]', accessToken: '[REDACTED]' });
+    expect(JSON.parse(lines[1]!).inputTokens).toBe('[REDACTED]');
+  });
+});

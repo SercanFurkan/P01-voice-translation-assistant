@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createSpeechServices } from '@p01/speech';
-import type { ApiErrorResponse, SessionInfoResponse } from '@p01/shared';
+import type { ApiErrorResponse, NotesResponse, SessionInfoResponse } from '@p01/shared';
 import { startApp, type RunningApp } from '../src/app';
 import { silentLogger } from '../src/log';
 import { startTestApp } from './helpers/app';
@@ -29,7 +29,7 @@ async function start(app: RunningApp) {
   const started = await c.waitFor('session.started');
   return { c, started };
 }
-const resumeMsg = (sessionId: string, resumeToken: string) => ({ type: 'session.resume', protocolVersion: 1, sessionId, resumeToken });
+const resumeMsg = (sessionId: string, resumeToken: string) => ({ type: 'session.resume', protocolVersion: 2, sessionId, resumeToken });
 
 afterEach(async () => {
   for (const c of clients.splice(0)) c.close();
@@ -51,7 +51,7 @@ describe('session.resume', () => {
     c2.send(resumeMsg(started.sessionId, started.resumeToken));
     const snap = await c2.waitFor('session.snapshot');
     expect(c2.messages.map((m) => m.type).slice(0, 2)).toEqual(['session.snapshot', 'status']);
-    expect(snap).toMatchObject({ sessionId: started.sessionId, state: 'active', config: started.config, summaryStatus: 'not_started' });
+    expect(snap).toMatchObject({ sessionId: started.sessionId, state: 'active', config: started.config, notes: { variants: [{ language: 'tr', status: 'not_started' }] } });
     expect(snap.segments).toHaveLength(1);
     expect(snap.segments[0]).toMatchObject({ id: 'seg-000001', translation: { status: 'done' } });
     expect(snap.services.stt.mode).toBe('mock');
@@ -113,7 +113,7 @@ describe('session.resume', () => {
     expect(await c.waitFor('error')).toMatchObject({ fatal: false, error: { code: 'INVALID_STATE' } });
   });
 
-  it('grace expiry auto-ends the session; REST then serves transcript and summary', async () => {
+  it('grace expiry auto-ends the session; REST then serves transcript and notes', async () => {
     const app = await boot({ SESSION_RESUME_GRACE_MS: '80' });
     const { c, started } = await start(app);
     c.sendAudioMs(3000);
@@ -125,11 +125,12 @@ describe('session.resume', () => {
     const info = (await (await fetch(`${app.url}/api/sessions/${id}`)).json()) as SessionInfoResponse;
     expect(info.state).toBe('ended');
     expect(info.segmentCount).toBeGreaterThanOrEqual(1);
-    const summary = await (await fetch(`${app.url}/api/sessions/${id}/summary`)).json();
-    expect(summary).toMatchObject({ status: 'ready' });
+    const notes = (await (await fetch(`${app.url}/api/sessions/${id}/notes`)).json()) as NotesResponse;
+    expect(notes.notes.variants[0]).toMatchObject({ language: 'tr', status: 'ready' });
+    expect(notes.finalNotes).toHaveLength(1);
     const md = await (await fetch(`${app.url}/api/sessions/${id}/transcript?format=md`)).text();
     expect(md).toContain('Herkese günaydın');
-    expect(md).toContain('## Summary');
+    expect(md).toContain('## Toplantı notları');
 
     const c2 = await connect(app);
     c2.send(resumeMsg(id, started.resumeToken));
