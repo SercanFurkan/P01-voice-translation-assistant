@@ -232,12 +232,9 @@ describe('App: setup → live', () => {
     const h = harness();
     await renderApp(h);
     fireEvent.change(screen.getByLabelText('Konuşulan dil'), { target: { value: 'fr' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Yazı boyutu A++' }));
     expect(JSON.parse(localStorage.getItem('p01.settings.v1') ?? '{}')).toMatchObject({
       setup: { sourceLanguage: 'fr' },
-      fontSize: 'xlarge',
     });
-    expect(document.querySelector('.app')?.getAttribute('data-font')).toBe('xlarge');
   });
 });
 

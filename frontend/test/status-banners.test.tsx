@@ -4,7 +4,6 @@ import type { ErrorCode, ErrorInfo } from '@p01/shared';
 import { ERROR_CODES } from '@p01/shared';
 import { Banners } from '../src/ui/Banners';
 import { describeError, describeSummaryError, describeTranslationFailure } from '../src/ui/messages';
-import { FontSizeControl } from '../src/ui/FontSizeControl';
 import { ServiceModeBadge, StatusBar, mockServiceNames } from '../src/ui/StatusBar';
 import { mockServices, services } from './fixtures';
 
@@ -142,16 +141,5 @@ describe('Banners', () => {
     render(<Banners notices={[notice('AUDIO_DEVICE_NOT_FOUND')]} onAction={{ 'tab-only': tabOnly, retry: vi.fn() }} />);
     fireEvent.click(screen.getByRole('button', { name: 'Yalnızca sekme sesini kullan' }));
     expect(tabOnly).toHaveBeenCalled();
-  });
-});
-
-describe('FontSizeControl', () => {
-  it('marks the active size and reports changes', () => {
-    const onChange = vi.fn();
-    render(<FontSizeControl value="large" onChange={onChange} />);
-    expect(screen.getByRole('button', { name: 'Yazı boyutu A+' }).getAttribute('aria-pressed')).toBe('true');
-    expect(screen.getByRole('button', { name: 'Yazı boyutu A' }).getAttribute('aria-pressed')).toBe('false');
-    fireEvent.click(screen.getByRole('button', { name: 'Yazı boyutu A+++' }));
-    expect(onChange).toHaveBeenCalledWith('xxlarge');
   });
 });

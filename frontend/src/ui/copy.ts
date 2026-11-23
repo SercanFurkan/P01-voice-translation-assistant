@@ -17,8 +17,6 @@ export const copy = {
   app: {
     name: 'Meeting Translator',
     skip: 'Ana içeriğe geç',
-    fontSize: 'Altyazı boyutu',
-    size: (label: string) => `Yazı boyutu ${label}`,
   },
   theme: { label: 'Görünüm', system: 'Sistem', light: 'Açık', dark: 'Koyu' },
   actions: {

@@ -70,33 +70,44 @@ describe('settings storage', () => {
   it('round-trips', () => {
     const store = memory();
     saveSettings(
-      { setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true }, fontSize: 'xlarge' },
+      { setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true } },
       store,
     );
     expect(loadSettings(store)).toEqual({
       setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: false, mic: true, tab: true },
-      fontSize: 'xlarge',
     });
   });
 
   it('falls back on missing, corrupt or invalid data', () => {
-    const empty = { setup: null, fontSize: 'normal' };
+    const empty = { setup: null };
     expect(loadSettings(memory())).toEqual(empty);
     expect(loadSettings(null)).toEqual(empty);
     const bad = memory();
     bad.setItem('p01.settings.v1', '{nope');
     expect(loadSettings(bad)).toEqual(empty);
     const invalid = memory();
-    invalid.setItem('p01.settings.v1', JSON.stringify({ setup: { sourceLanguage: 'xx', targetLanguage: 'en' }, fontSize: 'huge' }));
+    invalid.setItem('p01.settings.v1', JSON.stringify({ setup: { sourceLanguage: 'xx', targetLanguage: 'en' } }));
     expect(loadSettings(invalid)).toEqual(empty);
+  });
+
+  it('ignores a legacy stored fontSize and does not write it back', () => {
+    const store = memory();
+    store.setItem(
+      'p01.settings.v1',
+      JSON.stringify({ setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false }, fontSize: 'xlarge' }),
+    );
+    const loaded = loadSettings(store);
+    expect(loaded).toEqual({ setup: { sourceLanguage: 'de', targetLanguage: 'en', bidirectional: true, mic: true, tab: false } });
+    saveSettings(loaded, store);
+    expect(store.getItem('p01.settings.v1')).not.toContain('fontSize');
   });
 
   it('never throws when storage is broken', () => {
     expect(() =>
-      saveSettings({ setup: null, fontSize: 'normal' }, { setItem: () => { throw new Error('quota'); } }),
+      saveSettings({ setup: null }, { setItem: () => { throw new Error('quota'); } }),
     ).not.toThrow();
     expect(
       loadSettings({ getItem: () => { throw new Error('denied'); } }),
-    ).toEqual({ setup: null, fontSize: 'normal' });
+    ).toEqual({ setup: null });
   });
 });

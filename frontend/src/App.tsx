@@ -5,11 +5,10 @@ import { useMeeting } from './state/use-meeting';
 import { Banners } from './ui/Banners';
 import { copy } from './ui/copy';
 import { EndPanel } from './ui/EndPanel';
-import { FontSizeControl } from './ui/FontSizeControl';
 import { Icon } from './ui/Icon';
 import { languageLabel } from './ui/messages';
 import { SessionToolbar } from './ui/SessionToolbar';
-import { loadSettings, saveSettings, type FontSize, type SetupValues } from './ui/settings';
+import { loadSettings, saveSettings, type SetupValues } from './ui/settings';
 import { SetupPanel, validateSetup } from './ui/SetupPanel';
 import { ServiceModeBadge, StatusBar } from './ui/StatusBar';
 import { SummaryPanel } from './ui/SummaryPanel';
@@ -24,7 +23,6 @@ export function App({ services }: { services: MeetingServices }) {
 
   const theme = useTheme();
   const stored = useMemo(() => loadSettings(), []);
-  const [fontSize, setFontSize] = useState<FontSize>(stored.fontSize);
   const [values, setValues] = useState<SetupValues>(
     () =>
       stored.setup ?? {
@@ -48,7 +46,7 @@ export function App({ services }: { services: MeetingServices }) {
     }
   }, [config, stored.setup]);
 
-  useEffect(() => saveSettings({ setup: values, fontSize }), [values, fontSize]);
+  useEffect(() => saveSettings({ setup: values }), [values]);
 
   const running = state.phase === 'starting' || state.phase === 'live' || state.phase === 'ending';
   useEffect(() => {
@@ -94,7 +92,7 @@ export function App({ services }: { services: MeetingServices }) {
   const stage = starting ? 'starting' : ending ? 'ending' : 'live';
 
   return (
-    <div className="app" data-font={fontSize} data-screen={screen}>
+    <div className="app" data-screen={screen}>
       <a className="skip-link" href="#main-content">{copy.app.skip}</a>
       <header className="app-header">
         <div className="app-header__inner">
@@ -104,7 +102,6 @@ export function App({ services }: { services: MeetingServices }) {
           </div>
           <div className="app-header__controls">
             <ServiceModeBadge services={state.services ?? config?.services ?? null} />
-            <FontSizeControl value={fontSize} onChange={setFontSize} />
             <ThemeSwitch value={theme.preference} onChange={theme.setPreference} />
           </div>
         </div>
