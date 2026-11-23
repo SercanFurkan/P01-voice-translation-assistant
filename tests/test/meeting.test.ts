@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppHandle } from '@p01/backend';
-import type { SessionInfoResponse, SummaryResponse } from '@p01/shared';
+import type { NotesResponse, SessionInfoResponse } from '@p01/shared';
 import { expect, it } from 'vitest';
 import { boot, MeetingClient, request, startMeeting } from './meeting-harness';
 
@@ -21,13 +21,13 @@ async function download(app: AppHandle, path: string, contentType: string) {
   return response.text();
 }
 
-it('streams audio and exports the translated meeting and summary', async () => {
+it('streams audio and exports the translated meeting and notes', async () => {
   const { app, dataDir } = await boot();
   const { client, started } = await startMeeting(app);
   const { sessionId } = started;
   const sessionDir = join(dataDir, 'sessions', sessionId);
   expect(started.services).toMatchObject({
-    stt: { mode: 'mock' }, translator: { mode: 'mock' }, summarizer: { mode: 'mock' },
+    stt: { mode: 'mock' }, translator: { mode: 'mock' }, notes: { mode: 'mock' }, liveNotes: { mode: 'mock' },
   });
 
   await client.streamAudio(SENTENCE_FRAMES);
@@ -42,17 +42,23 @@ it('streams audio and exports the translated meeting and summary', async () => {
 
   client.send({ type: 'session.end' });
   const ended = await client.waitFor('session.ended');
-  expect(ended).toMatchObject({ sessionId, reason: 'user', segmentCount: 1, summaryStatus: 'pending', downloads: started.downloads });
-  const { summary } = await client.waitFor('summary.ready');
-  expect(summary).toMatchObject({ sessionId, title: 'Mock summary', keyPoints: [segment.text] });
-  const sequence = ['session.started', 'transcript.partial', 'transcript.final', 'translation.final', 'session.ended', 'summary.ready'];
+  expect(ended).toMatchObject({ sessionId, reason: 'user', segmentCount: 1, downloads: started.downloads });
+  expect(ended.notes.variants).toEqual([{ language: 'tr', origin: 'generated', status: 'pending', error: null }]);
+  const { notes } = await client.waitFor('notes.ready');
+  expect(notes).toMatchObject({
+    sessionId, kind: 'final', language: 'tr', origin: 'generated', title: 'Mock notes', keyPoints: [{ text: segment.text }],
+  });
+  const status = await client.waitFor('notes.status', (message) => message.notes.variants[0]?.status === 'ready');
+  expect(client.messages.indexOf(status)).toBeGreaterThan(client.messages.indexOf(client.ofType('notes.ready')[0]!));
+  const sequence = ['session.started', 'transcript.partial', 'transcript.final', 'translation.final', 'session.ended', 'notes.ready'];
   expect(client.messages.map(({ type }) => type).filter((type, index, all) =>
     sequence.includes(type) && all.indexOf(type) === index,
   )).toEqual(sequence);
   expect(client.ofType('error')).toEqual([]);
 
   expect(JSON.parse(await readFile(join(sessionDir, 'session.json'), 'utf8'))).toMatchObject({
-    sessionId, state: 'ended', endReason: 'user', segmentCount: 1, summaryStatus: 'ready',
+    sessionId, state: 'ended', endReason: 'user', segmentCount: 1,
+    notes: { variants: [{ language: 'tr', status: 'ready' }] },
   });
   const eventLog = await readFile(join(sessionDir, 'segments.jsonl'), 'utf8');
   expect(eventLog.trimEnd().split('\n').map((line) => JSON.parse(line))).toMatchObject([
@@ -62,18 +68,21 @@ it('streams audio and exports the translated meeting and summary', async () => {
   const markdown = await download(app, ended.downloads.markdown, 'text/markdown');
   const text = await download(app, ended.downloads.text, 'text/plain');
   expect(markdown).toBe(await readFile(join(sessionDir, 'transcript.md'), 'utf8'));
-  expect(markdown).toContain(`## Transcript\n\n**[00:00:00] (tr)** ${segment.text}\n> **(en)** ${translation.text}`);
-  expect(markdown).toContain('## Summary\n\n**Mock summary**');
+  expect(markdown).toContain(`**[00:00:00] (tr)** ${segment.text}\n> **(en)** ${translation.text}`);
+  expect(markdown).toContain('Mock notes');
   expect(text).toBe(await readFile(join(sessionDir, 'transcript.txt'), 'utf8'));
   expect(text).toContain(translation.text);
-  expect(text).toContain('SUMMARY: Mock summary');
+  expect(text).toContain('NOTES (');
 
-  const summaryPath = `/api/sessions/${sessionId}/summary`;
-  expect(await json<SummaryResponse>(app, summaryPath)).toEqual({ status: 'ready', summary });
-  expect(JSON.parse(await readFile(join(sessionDir, 'summary.json'), 'utf8'))).toEqual(summary);
-  const summaryMarkdown = await download(app, `${summaryPath}?format=md`, 'text/markdown');
-  expect(summaryMarkdown).toBe(await readFile(join(sessionDir, 'summary.md'), 'utf8'));
-  expect(summaryMarkdown).toContain(`# ${summary.title}\n`);
+  const notesPath = `/api/sessions/${sessionId}/notes`;
+  const body = await json<NotesResponse>(app, notesPath);
+  expect(body.finalNotes).toEqual([notes]);
+  expect(body.notes.variants[0]).toMatchObject({ language: 'tr', status: 'ready' });
+  expect(JSON.parse(await readFile(join(sessionDir, 'notes.json'), 'utf8'))).toMatchObject({ version: 1, final: [notes] });
+  const notesMarkdown = await download(app, `${notesPath}?format=md`, 'text/markdown');
+  expect(notesMarkdown).toBe(await readFile(join(sessionDir, 'notes.md'), 'utf8'));
+  expect(notesMarkdown).toContain(`# ${notes.title}\n`);
+  expect(await download(app, ended.downloads.notes, 'text/markdown')).toBe(notesMarkdown);
 }, 10_000);
 
 it('replays audio across an STT drop without gaps or duplicate finals', async () => {
@@ -135,34 +144,36 @@ it('retries a failed translation and rejects retry of a provider refusal', async
   expect(client.ofType('translation.final')).toHaveLength(2);
 });
 
-it('publishes a summary failure and retries over REST before and after recovery', async () => {
-  const { app, dataDir } = await boot({ faults: { summaryError: 'SUMMARY_FAILED' } });
+it('publishes a notes failure and retries over REST before and after recovery', async () => {
+  const { app, dataDir } = await boot({ faults: { notesError: 'NOTES_FAILED' } });
   const { client, started } = await startMeeting(app);
   client.sendAudio(SENTENCE_FRAMES);
   const { text } = await client.waitFor('translation.final');
   client.send({ type: 'session.end' });
   const ended = await client.waitFor('session.ended');
-  const failed = await client.waitFor('summary.failed');
-  expect(failed).toMatchObject({ sessionId: started.sessionId, error: { code: 'SUMMARY_FAILED', retryable: true } });
+  const failed = await client.waitFor('notes.status', (message) => message.notes.variants[0]?.status === 'failed');
+  const error = failed.notes.variants[0]!.error;
+  expect(error).toMatchObject({ code: 'NOTES_FAILED', retryable: true });
+  expect(client.ofType('notes.ready')).toEqual([]);
   expect(await download(app, ended.downloads.markdown, 'text/markdown')).toContain(text);
 
-  const summaryPath = `/api/sessions/${started.sessionId}/summary`;
-  const retry = await request(app, summaryPath, 'POST');
+  const notesPath = `/api/sessions/${started.sessionId}/notes`;
+  const retry = await request(app, notesPath, 'POST');
   expect(retry.status).toBe(202);
-  expect(await retry.json()).toEqual({ status: 'pending' });
-  expect(await client.waitFor('summary.failed', () => true, failed)).toEqual(failed);
+  expect(await retry.json()).toMatchObject({ notes: { variants: [{ language: 'tr', status: 'pending' }] } });
+  await expect.poll(async () => (await json<NotesResponse>(app, notesPath)).notes.variants[0]?.status).toBe('failed');
   await app.close();
 
   // The mock error applies to every call. Restart without the fault and retry the persisted meeting.
   const { app: recovered } = await boot({ dataDir });
-  expect(await json<SummaryResponse>(recovered, summaryPath)).toEqual({ status: 'failed', error: failed.error });
-  const recovery = await request(recovered, summaryPath, 'POST');
+  const afterRestart = await json<NotesResponse>(recovered, notesPath);
+  expect(afterRestart.notes.variants[0]).toMatchObject({ status: 'failed', error });
+  const recovery = await request(recovered, notesPath, 'POST');
   expect(recovery.status).toBe(202);
-  expect(await recovery.json()).toEqual({ status: 'pending' });
-  await expect.poll(async () => {
-    const response = await request(recovered, summaryPath);
-    return response.json();
-  }).toMatchObject({ status: 'ready', summary: { sessionId: started.sessionId, title: 'Mock summary' } });
+  await expect.poll(async () => (await json<NotesResponse>(recovered, notesPath)).notes.variants[0]?.status).toBe('ready');
+  expect((await json<NotesResponse>(recovered, notesPath)).finalNotes[0]).toMatchObject({
+    sessionId: started.sessionId, title: 'Mock notes',
+  });
   expect(await download(recovered, ended.downloads.markdown, 'text/markdown')).toContain(text);
 });
 
@@ -189,7 +200,9 @@ it('resumes a disconnected meeting with its final segments and translations', as
     config: started.config,
     segments: [{ ...segment, translation: { status: 'done', language: translation.language, text: translation.text } }],
     partial: null,
-    summaryStatus: 'not_started',
+    notes: { variants: [{ language: 'tr', origin: 'generated', status: 'not_started', error: null }] },
+    liveNotes: null,
+    finalNotes: [],
     services: started.services,
     downloads: started.downloads,
   });
@@ -213,15 +226,15 @@ it('auto-ends a disconnected meeting when its resume grace expires', async () =>
 
   const sessionPath = `/api/sessions/${started.sessionId}`;
   await expect.poll(() => json<SessionInfoResponse>(app, sessionPath)).toMatchObject({
-    state: 'ended', segmentCount: 1, summaryStatus: 'ready',
+    state: 'ended', segmentCount: 1, notes: { variants: [{ status: 'ready' }] },
   });
   const record = join(dataDir, 'sessions', started.sessionId, 'session.json');
   await expect.poll(async () => JSON.parse(await readFile(record, 'utf8'))).toMatchObject({
-    endReason: 'resume_timeout', summaryStatus: 'ready',
+    endReason: 'resume_timeout', notes: { variants: [{ status: 'ready' }] },
   });
   const transcript = await download(app, started.downloads.markdown, 'text/markdown');
   expect(transcript).toContain(text);
-  expect(transcript).toContain('## Summary');
+  expect(transcript).toContain('Mock notes');
 
   const stale = await MeetingClient.connect(app);
   stale.resume(started);

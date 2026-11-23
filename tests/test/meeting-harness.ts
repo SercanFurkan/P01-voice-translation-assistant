@@ -12,8 +12,10 @@ import {
   WS_PATH,
   type ClientMessage,
   type MockFaults,
+  type LanguageCode,
   type ServerMessage,
   type SessionStartedMessage,
+  type SpeechServices,
 } from '@p01/shared';
 import { afterEach, expect } from 'vitest';
 import { WebSocket } from 'ws';
@@ -48,10 +50,17 @@ afterEach(async () => {
   }
 });
 
-export async function boot({ faults, graceMs, dataDir }: {
+/** Live notes tuned for tests: first run ~1 s after start, one new final is enough. */
+export const FAST_LIVE_NOTES = { LIVE_NOTES_INTERVAL_MS: '1000', LIVE_NOTES_MIN_NEW_SEGMENTS: '1' } as const;
+
+export async function boot({ faults, graceMs, dataDir, env, services }: {
   faults?: MockFaults;
   graceMs?: number;
   dataDir?: string;
+  /** Extra env vars (e.g. LIVE_NOTES_INTERVAL_MS). Never put secrets here. */
+  env?: Record<string, string>;
+  /** Replace the speech services (e.g. counting wrappers around the mocks). */
+  services?: SpeechServices;
 } = {}) {
   const dir = dataDir ?? await mkdtemp(join(tmpdir(), 'p01-integration-'));
   dataDirs.add(dir);
@@ -65,7 +74,9 @@ export async function boot({ faults, graceMs, dataDir }: {
       MOCK_FAULTS: JSON.stringify(faults),
       SESSION_RESUME_GRACE_MS: graceMs?.toString(),
       LOG_LEVEL: 'error',
+      ...env,
     },
+    ...(services ? { services } : {}),
   });
   apps.add(app);
   return { app, dataDir: dir };
@@ -73,6 +84,24 @@ export async function boot({ faults, graceMs, dataDir }: {
 
 export function request(app: AppHandle, path: string, method = 'GET') {
   return fetch(`${app.url}${path}`, { method, signal: AbortSignal.timeout(WAIT_MS) });
+}
+
+/** GET a JSON endpoint and assert 200. */
+export async function getJson<T>(app: AppHandle, path: string): Promise<T> {
+  const response = await request(app, path);
+  expect(response.status).toBe(200);
+  return await response.json() as T;
+}
+
+/** GET a download and assert status, content type and attachment disposition. Returns body and filename. */
+export async function getDownload(app: AppHandle, path: string, contentType: string) {
+  const response = await request(app, path);
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toBe(`${contentType}; charset=utf-8`);
+  const disposition = response.headers.get('content-disposition') ?? '';
+  const filename = /^attachment; filename="(.+)"$/.exec(disposition)?.[1];
+  expect(filename, `Content-Disposition: ${disposition}`).toBeTruthy();
+  return { body: await response.text(), filename: filename! };
 }
 
 export class MeetingClient {
@@ -119,12 +148,13 @@ export class MeetingClient {
     type: T,
     predicate: (message: Message<T>) => boolean = () => true,
     after?: ServerMessage,
+    timeoutMs = WAIT_MS,
   ): Promise<Message<T>> {
     const start = after ? this.messages.indexOf(after) + 1 : 0;
     const find = () => this.messages.slice(start).find((message): message is Message<T> =>
       message.type === type && predicate(message as Message<T>),
     );
-    await expect.poll(find, { interval: 10, timeout: WAIT_MS, message: `Waiting for ${type}` }).toBeDefined();
+    await expect.poll(find, { interval: 10, timeout: timeoutMs, message: `Waiting for ${type}` }).toBeDefined();
     return find()!;
   }
 
@@ -139,12 +169,18 @@ export class MeetingClient {
   }
 }
 
-export async function startMeeting(app: AppHandle) {
+export async function startMeeting(app: AppHandle, notesLanguages?: LanguageCode[]) {
   const client = await MeetingClient.connect(app);
   client.send({
     type: 'session.start',
     protocolVersion: PROTOCOL_VERSION,
-    config: { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, audioSources: ['mic'] },
+    config: {
+      sourceLanguage: 'tr',
+      targetLanguage: 'en',
+      bidirectional: true,
+      audioSources: ['mic'],
+      ...(notesLanguages ? { notesLanguages } : {}),
+    },
     audio: AUDIO_FORMAT,
   });
   const started = await client.waitFor('session.started');
