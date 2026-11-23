@@ -2,7 +2,8 @@
 
 Owner: **architect**. Exception: anyone may append one line to section 4,
 "Dependency log", when they add a dependency (CLAUDE.md rule). Only the architect
-edits sections 1–3. To change a decision, message the architect and the team lead.
+edits sections 1–3 and 5. To change a decision, message the architect and the team lead.
+New dependency lines go at the end of §4, directly above the §5 heading.
 
 Research date: **2026-11-20**. Prices and features change often, so check them again
 before committing money.
@@ -102,6 +103,11 @@ Do not use forced `tool_choice` (400) or the deprecated `output_format`.
 
 Estimated total running cost: **≈ $0.35 per meeting hour** (STT $0.12 + translation $0.03 + summary $0.20).
 
+> **Update 2026-11-23 (proposed, §5):** the end-of-meeting summary becomes *Smart meeting notes*. Re-estimated with the
+> current tokenizer, today's summary costs ≈ $0.33 per meeting hour, not $0.20 (the input repeats every sentence twice,
+> as the original and the translation). §5 makes the notes input compact, adds cheap live notes on Haiku 5.5, and brings
+> notes down to ≈ $0.22 per hour. Until the user approves §5, this section stays in force.
+
 ---
 
 ## 3. Stack
@@ -145,3 +151,126 @@ without a line here.
 - typescript, vitest, @types/node@20, concurrently (root, dev): installed in B1 for type-checking, the single `npm test` runner, Node 20 typings and `npm run dev` — backend, 2026-11-20
 - ws (backend, runtime) + @types/ws, tsx (backend, dev): WS gateway for browsers; run TS server code without a build step — backend, 2026-11-20
 - ws + @types/ws (speech, runtime/dev), @anthropic-ai/sdk (speech, runtime): installed as planned above — Soniox WS client with auth header; official Claude client for translation/summary — speech, 2026-11-20
+
+---
+
+## 5. Smart meeting notes — status: **proposed, pending user approval** (2026-11-23)
+
+The end-of-meeting summary (`MeetingSummary`: title, overview, key points, decisions, action items) becomes
+**Smart meeting notes**: the important parts of the meeting, not a general recap. Notes contain a short overview,
+**key points**, **decisions**, **action items** (who / what / when) and **open questions**. The user picks the notes
+language (source, target or both; default Turkish). Notes download as Markdown and stay inside `transcript.md`.
+Contract and plan: `ARCHITECTURE.md` §12. No new dependencies.
+
+Prices were checked on 2026-11-23 on the [official pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+and the [models overview](https://platform.claude.com/docs/en/about-claude/models/overview):
+
+| Model | Input / MTok | Output / MTok | Notes |
+|---|---|---|---|
+| Claude Opus 5.5 `claude-opus-5-5` | $4 | $20 | Adaptive thinking always on (`thinking: disabled` → 400). Default effort `medium`. 1M context |
+| Claude Sonnet 5.5 `claude-sonnet-5-5` | $2 | $10 | Default effort `high`. `disabled` is rejected; use `between_tools` to skip up-front thinking |
+| Claude Haiku 5.5 `claude-haiku-5-5` | $0.10 (≤ 100k-token prompt) / $0.50 (> 100k) | $0.50 / $2.50 | Fastest. `thinking: disabled` allowed at effort ≤ `high`. Structured outputs supported |
+
+Thinking tokens are billed as output. All three models support `output_config.format` (JSON schema) and `effort`.
+
+### 5.1 Token assumptions (used in every table below)
+- Speech: **150 words/min**, about **15 final segments/min** (≈ 10 words per segment).
+- Current tokenizer: about 1.6 tokens per English word and 2.6 per Turkish word (Turkish is agglutinative). A mixed
+  TR/EN meeting averages **≈ 2.1 tokens/word, so ≈ 315 tokens per minute of speech**. This is an estimate; task SN6 measures it.
+- **Today's input format** sends every segment twice, as the original and its translation, plus a long prefix:
+  `[seg-000123] [00:12:03] (tr) …` + `-> (en) …`. That's ≈ 1,000 tokens/min.
+- **Compact input format (new)** sends originals only, as `[123] (tr) …` (the backend maps indices back to segment ids):
+  ≈ 420 tokens/min. Opus reads every session language, so the machine translation adds no information, only cost.
+- Fixed overhead per call (system prompt + structured-output schema): ≈ 800 tokens.
+- Final notes output: visible JSON ≈ 1,300 tokens (30 min) / 1,800 (60 min). Thinking at `medium` is assumed ≈ 2,000 / 3,000.
+  Today's summary has no open questions: ≈ 1,200 / 1,600 visible tokens.
+- Live update (Haiku, thinking off), every 3 min: input ≈ 3,000 (overhead + previous notes + new segments + 3 context
+  lines), output ≈ 1,000. That's 10 calls per 30 min and 20 per 60 min.
+
+### 5.2 Options compared (60-min meeting; cost = notes only)
+
+| # | Method | Cost 60 min | Wait after "Stop" | Quality | Complexity | Verdict |
+|---|---|---|---|---|---|---|
+| A0 | **Today**: end only, Opus 5.5 `medium`, original + translation input | **$0.335** | ≈ 45–100 s, nothing shown meanwhile | High | Exists | Baseline |
+| A | End only, Opus 5.5 `medium`, **compact input** | $0.200 | ≈ 40–90 s, nothing shown meanwhile | High (same model, same transcript content) | Low | Good, but no live value |
+| B | Incremental only: rolling Haiku 5.5 updates, the last update is the final notes | $0.017 | ≈ 3–8 s | Medium. Rolling summaries drift, can't re-read early parts, and Haiku on a 1-hour synthesis misses or misattributes owners/deadlines | Medium | Rejected: notes are the meeting's lasting record, and quality matters most there |
+| C | **Hybrid**: Haiku 5.5 live notes every 3 min + one Opus 5.5 final pass over the compact full transcript | **$0.216** | **Draft visible at 0 s** (≤ 3 min old), final ≈ 40–90 s | **Highest**: the final pass reads everything once, independent of the drafts | Medium–high | **Chosen** |
+| D | End only, Sonnet 5.5 `medium`, compact | $0.100 | ≈ 20–45 s | Good (a little below Opus on long multi-speaker extraction) | Low | Fallback via env (`ANTHROPIC_SUMMARY_MODEL=claude-sonnet-5-5`) |
+| E | End only, Haiku 5.5, compact | $0.005 | ≈ 10–20 s | Medium | Low | Rejected for final notes |
+| F | Map-reduce (Haiku per chunk → Opus merge) | ≈ $0.12 | ≈ 30–60 s | High | High | Not needed: a 4-hour meeting is ≈ 100k compact tokens, far below the 1M context |
+
+Wait times are estimates from output size and typical throughput. They are not measured yet (task SN6 measures them).
+
+### 5.3 Decision
+1. **Hybrid (C).** During the meeting, **Haiku 5.5** (`thinking: disabled`, `effort: medium`, structured output) updates
+   a *live notes draft* at most every **3 min**, and only when ≥ 8 new final segments exist. There is one call at a
+   time and none during silence. Each call sends only the previous notes + new segments (+ 3 context lines). At the end,
+   **Opus 5.5** (`effort: medium`, structured output, server-side refusal fallback, as today) writes the **final notes**
+   from the full compact transcript. It doesn't see the draft, so draft errors can't leak into the final notes.
+2. **Compact transcript input** for every notes call: originals only, short numeric references, no timestamps.
+   The backend computes times from the referenced segments. This cuts input tokens by ≈ 58%. It is the main reason
+   the new design costs less than today while adding live notes and open questions.
+3. **Language**: the final notes are **generated once, in the primary notes language**. Any other language
+   (the "both" choice, or a change after the meeting) is produced by **translating the finished notes JSON with
+   Haiku 5.5** (`ANTHROPIC_TRANSLATION_MODEL`). The translator receives a flat list of strings; structure, owners'
+   names, ISO dates and source references are copied in code. Each translated variant is stored and never paid for twice.
+4. Env names stay as they are (`ANTHROPIC_SUMMARY_MODEL`, `SUMMARY_EFFORT`, `SUMMARY_TIMEOUT_MS`), so the user's `.env`
+   keeps working. They now configure the *final notes* call. `SUMMARY_TIMEOUT_MS` default 120 s → **240 s**
+   (a 4-hour meeting must fit). New vars: `LIVE_NOTES`, `ANTHROPIC_LIVE_NOTES_MODEL`, `LIVE_NOTES_INTERVAL_MS`,
+   `LIVE_NOTES_MIN_NEW_SEGMENTS`, `LIVE_NOTES_TIMEOUT_MS`, `NOTES_TRANSLATION_TIMEOUT_MS` (see `docs/env.example`).
+
+**Language semantics (exact):**
+- `notesLanguages` is an ordered list of 1–2 distinct languages, each equal to the session's source or target language.
+  `[0]` is the **primary** language (generated by Opus). `[1]`, if present, is translated from the primary.
+- **Default ("Turkish by default")**: if `tr` is the source or the target → `["tr"]`. Otherwise → `[targetLanguage]`.
+  The target is the language the user chose to *read*, and it was also the v1 summary default and the design brief's
+  choice (DESIGN-BRIEF §7.6). "Both" = `[default, the other session language]`, so tr⇄en gives `["tr","en"]`.
+- **"Both" = generate + translate, never one call.** The primary language arrives first (`notes.ready`). The second
+  language then shows as `pending` in `notes.status` and usually arrives **≈ 3–8 s later** (`notes.ready` again).
+  The UI shows a skeleton only in the second language's column/block. A failure affects only that column, which gets its own retry.
+- Chosen at setup. During the meeting it's read-only, and live notes are written in the primary language only
+  (no live translation cost). **After the meeting** the user can switch to any session language or to "both". A
+  missing variant is translated on demand (≈ $0.001, ≈ 3–8 s). The primary is never regenerated just because of a
+  language change. "Regenerate" (retry) regenerates the primary and re-translates the variants.
+
+### 5.4 Cost table (notes only, USD, list prices)
+
+| Item | 30 min | 60 min |
+|---|---|---|
+| **Today** (Opus 5.5, original + translation input): in 30.8k / 60.8k, out 3.2k / 4.6k | **$0.187** | **$0.335** |
+| Final notes (Opus 5.5 `medium`, compact): in 13.4k / 26.0k, out 3.3k / 4.8k | $0.120 | $0.200 |
+| Live notes (Haiku 5.5, thinking off): 10 / 20 calls × (3.0k in + 1.0k out) | $0.008 | $0.016 |
+| Second language ("both", or a switch after the meeting): Haiku translation ≈ 2.6k in + 2.0k out | $0.001 | $0.0013 |
+| **New total, one language** | **$0.128** | **$0.216** |
+| **New total, both languages** | **$0.129** | **$0.217** |
+| Rejected: Opus writes both languages in one call (+1.8k output, +≈ 30 s wait) | +$0.026 | +$0.036 |
+| Alternative D: Sonnet 5.5 final instead of Opus (incl. live) | $0.069 | $0.117 |
+
+Whole meeting, 60 min: STT $0.12 + translation ≈ $0.03 + notes $0.22 ≈ **$0.37** (today ≈ $0.49 when re-estimated).
+`LIVE_NOTES=false` saves $0.016/h. The longest meeting (240 min, compact ≈ 100k tokens) is ≈ $0.55 for final notes.
+
+### 5.5 Rationale
+- **Cost is lower than today** (−31% at 30 min, −35% at 60 min), even with live notes and open questions added, because
+  compact input removes the duplicated translation text. Live notes cost ≈ $0.016/h, about 4% of the meeting's
+  total cost, for a feature the user sees for the whole meeting.
+- **Perceived end-of-meeting wait drops to ~0 s**: on "Stop" the latest draft is on screen immediately, and the final
+  notes replace it ≈ 1 min later. The draft is also the **fallback** if the final call fails or times out (shown and
+  downloadable, labelled "draft").
+- **Quality stays at Opus level** for the artifact people keep. The final pass sees the whole transcript at once,
+  in the original languages, with no machine-translation noise.
+- **Translate instead of regenerate** for extra languages: ≈ 150× cheaper ($0.0013 vs ≈ $0.20) and ≈ 10× faster, with
+  essentially the same content. Translating a list of short, structured items is an easy task for Haiku.
+- Generate + translate also beats "one Opus call in two languages": that call would cost +$0.036, add ≈ 30 s and
+  produce two independent texts that may disagree.
+
+### 5.6 Risks and mitigations
+| Risk | Mitigation |
+|---|---|
+| Token estimates (Turkish tokens/word, thinking volume) are assumptions | SN6 measures real usage on a 30-min fixture transcript (≈ $0.15, needs user approval). Logs report token usage per notes call (numbers only) |
+| Opus final latency on long meetings | Draft is shown meanwhile; timeout raised to 240 s; levers: `SUMMARY_EFFORT=low`, or Sonnet 5.5 via env |
+| Haiku live drafts can be wrong (e.g. an owner guessed) | Always labelled "draft", replaced by the final notes; prompt forbids invention; the final pass never sees drafts |
+| Translated notes differ slightly from a native generation | Names, dates and references are copied in code, not by the model; "Regenerate" is still available |
+| Haiku price jumps 5× above 100k-token prompts | Live prompts are bounded by design (previous notes + ≤ 300 new segments ≈ ≤ 15k tokens). Notes translation is ≈ 3k |
+| Protocol change (v2) breaks a stale browser tab | `session.start` → `UNSUPPORTED_PROTOCOL_VERSION` → UI asks to reload. Frontend and backend ship together |
+| Old sessions on disk (`summary.json`, record v1) | Read-only conversion on load (ARCHITECTURE §12.7); old files are never rewritten |
+| More calls send transcript text to Anthropic during the meeting | Same data and provider as per-sentence translation already uses; no new data category; nothing new in logs |
