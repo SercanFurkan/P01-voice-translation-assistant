@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CapturingSink, openHarness, tick } from './helpers/fakes';
 
 describe('detach / attach (resume)', () => {
@@ -122,8 +122,8 @@ describe('grace period and limits', () => {
     h.stt.current.final('Uzun toplantı.', 'tr', 0, 500);
     await tick();
     h.translator.calls[0]!.succeed();
-    await tick(100);
-    expect(h.session.state).toBe('ended');
+    await vi.waitFor(() => expect(h.session.state).toBe('ended'), { timeout: 5000 });
+    await vi.waitFor(() => expect(h.sink.ofType('session.ended')).toHaveLength(1), { timeout: 5000 });
     expect(h.sink.ofType('session.ended')[0]).toMatchObject({ reason: 'max_duration' });
   });
 

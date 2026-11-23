@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSpeechServices } from '@p01/speech';
 import type { ApiErrorResponse, NotesResponse, SessionInfoResponse } from '@p01/shared';
 import { startApp, type RunningApp } from '../src/app';
@@ -120,9 +120,17 @@ describe('session.resume', () => {
     await c.waitFor('translation.final');
     c.close();
     const id = started.sessionId;
-    await new Promise((r) => setTimeout(r, 250));
+    const fetchInfo = async (): Promise<SessionInfoResponse> => (await (await fetch(`${app.url}/api/sessions/${id}`)).json()) as SessionInfoResponse;
+    await vi.waitFor(async () => expect((await fetchInfo()).state).toBe('ended'), { timeout: 5000, interval: 25 });
+    await vi.waitFor(
+      async () => {
+        const n = (await (await fetch(`${app.url}/api/sessions/${id}/notes`)).json()) as NotesResponse;
+        expect(n.notes.variants[0]!.status).toBe('ready');
+      },
+      { timeout: 5000, interval: 25 },
+    );
 
-    const info = (await (await fetch(`${app.url}/api/sessions/${id}`)).json()) as SessionInfoResponse;
+    const info = await fetchInfo();
     expect(info.state).toBe('ended');
     expect(info.segmentCount).toBeGreaterThanOrEqual(1);
     const notes = (await (await fetch(`${app.url}/api/sessions/${id}/notes`)).json()) as NotesResponse;

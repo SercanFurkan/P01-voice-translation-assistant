@@ -278,9 +278,8 @@ describe('message validation', () => {
     const c = await connect();
     c.send({ type: 'session.end' });
     c.send({ type: 'translation.retry', segmentId: 'seg-000001' });
-    await new Promise((r) => setTimeout(r, 100));
+    await vi.waitFor(() => expect(c.ofType('error')).toHaveLength(2), { timeout: 5000 });
     const errs = c.ofType('error');
-    expect(errs).toHaveLength(2);
     expect(errs.every((e) => e.error.code === 'INVALID_STATE' && !e.fatal)).toBe(true);
   });
 });

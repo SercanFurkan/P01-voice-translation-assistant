@@ -306,3 +306,65 @@ describe('NotesCoordinator: usage logging', () => {
     expect(h.session.notesUsage).toMatchObject({ finalCalls: 1, translationCalls: 1, inputTokens: 1234, outputTokens: 567 });
   });
 });
+
+describe('NotesCoordinator: publish ordering (§12.2)', () => {
+  it('a variant is never reported ready before its files are written: persist -> notes.ready -> notes.status', async () => {
+    const h = await endedMeeting({ notesLanguages: ['tr'] });
+    const events: string[] = [];
+    const seenAtWrite: string[] = [];
+    const writeNotes = h.store.writeNotes.bind(h.store);
+    h.store.writeNotes = async (...args: Parameters<typeof h.store.writeNotes>) => {
+      // Public state while the write is in flight: the new variant must not look ready yet.
+      seenAtWrite.push(statuses(h).join(','));
+      const ok = await writeNotes(...args);
+      events.push('persisted');
+      return ok;
+    };
+    const original = h.sink.send.bind(h.sink);
+    h.sink.send = (m) => {
+      if (m.type === 'notes.ready' || m.type === 'notes.status') events.push(m.type);
+      original(m);
+    };
+    await h.session.end('user');
+    await h.session.settled();
+    expect(seenAtWrite.length).toBeGreaterThan(0);
+    expect(seenAtWrite.every((x) => x !== 'tr:ready')).toBe(true);
+    expect(events.indexOf('persisted')).toBeGreaterThanOrEqual(0);
+    expect(events.indexOf('persisted')).toBeLessThan(events.indexOf('notes.ready'));
+    expect(events.indexOf('notes.ready')).toBeLessThan(events.indexOf('notes.status'));
+    expect(statuses(h)).toEqual(['tr:ready']);
+    expect(h.session.view().finalNotes).toHaveLength(1);
+    expect(existsSync(join(dirOf(h), 'notes.json'))).toBe(true);
+  });
+
+  it('a live draft accepted after the primary FAILED rewrites notes.md and is announced after the write', async () => {
+    const gen = new FakeNotesGenerator();
+    gen.impl = async () => {
+      throw err('NOTES_REFUSED', false);
+    };
+    const h = await endedMeeting({ notes: gen, notesLanguages: ['tr'] });
+    await h.session.end('user');
+    await h.session.settled();
+    expect(h.session.notes.info().variants[0]!.status).toBe('failed');
+    expect(existsSync(join(dirOf(h), 'notes.md')) ? readFileSync(join(dirOf(h), 'notes.md'), 'utf8') : '').not.toContain('Late draft');
+
+    const events: string[] = [];
+    const writeNotes = h.store.writeNotes.bind(h.store);
+    h.store.writeNotes = async (...args: Parameters<typeof h.store.writeNotes>) => {
+      const ok = await writeNotes(...args);
+      events.push('persisted');
+      return ok;
+    };
+    const original = h.sink.send.bind(h.sink);
+    h.sink.send = (m) => {
+      if (m.type === 'notes.live') events.push('notes.live');
+      original(m);
+    };
+    const draft = fakeNotes({ sessionId: h.session.id, language: 'tr', kind: 'live', title: 'Late draft' });
+    expect(h.session.notes.acceptLive(draft)).toBe(true);
+    await h.session.notes.persistLive();
+    expect(events).toEqual(['persisted', 'notes.live']);
+    expect(readFileSync(join(dirOf(h), 'notes.md'), 'utf8')).toContain('# Late draft');
+    expect(JSON.parse(readFileSync(join(dirOf(h), 'notes.json'), 'utf8')).live.title).toBe('Late draft');
+  });
+});

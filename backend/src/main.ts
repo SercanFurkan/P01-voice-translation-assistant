@@ -3,10 +3,15 @@ import { startApp } from './app';
 
 async function main(): Promise<void> {
   loadDotEnv();
-  const app = await startApp({ env: process.env });
-
+  // Handlers first: a signal that arrives while the server is still starting must not use the default (kill) action.
+  let app: Awaited<ReturnType<typeof startApp>> | null = null;
+  let pendingSignal = null as string | null;
   let stopping = false;
   const shutdown = (signal: string): void => {
+    if (!app) {
+      pendingSignal = signal;
+      return;
+    }
     if (stopping) return;
     stopping = true;
     app.context.log.info('shutting down', { signal });
@@ -17,8 +22,10 @@ async function main(): Promise<void> {
       () => process.exit(1),
     );
   };
-  process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  app = await startApp({ env: process.env });
+  if (pendingSignal) shutdown(pendingSignal);
 }
 
 main().catch((err: unknown) => {
