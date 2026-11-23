@@ -105,6 +105,21 @@ afterEach(() => {
 });
 
 describe('App: setup → live', () => {
+  it('server defaults never overwrite a value the user already changed (config reloaded later)', async () => {
+    const h = harness();
+    const { rerender } = render(<App services={h.services} />);
+    await waitFor(() => expect((screen.getByLabelText('Çeviri dili') as HTMLSelectElement).value).toBe('en'));
+    await waitFor(() => expect((screen.getByLabelText('Çeviri dili') as HTMLSelectElement).disabled).toBe(false));
+    fireEvent.change(screen.getByLabelText('Çeviri dili'), { target: { value: 'de' } });
+    // A new services object reloads /api/config; the new defaults object must not reset the choice.
+    h.api.getConfig.mockClear();
+    h.api.getConfig.mockImplementation(async () => ({ ...configResponse })); // a new object, as a real reload gives
+    rerender(<App services={{ ...h.services }} />);
+    await waitFor(() => expect(h.api.getConfig).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect((screen.getByLabelText('Çeviri dili') as HTMLSelectElement).value).toBe('de');
+  });
+
   it('starts capture first, then opens the session with the chosen languages', async () => {
     const h = harness();
     await renderApp(h);
