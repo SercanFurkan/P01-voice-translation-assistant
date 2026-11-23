@@ -437,6 +437,13 @@ describe('session end and notes', () => {
     expect(s.finalNotes.tr).toBeDefined();
   });
 
+  it('a late 202 body never downgrades a variant that is already ready', () => {
+    let s = live([ended, ready(), status()]);
+    s = sessionReducer(s, { type: 'local/notes-accepted', notes: pendingInfo });
+    expect(s.notes?.variants[0]?.status).toBe('ready');
+    expect(s.finalNotes.tr).toBeDefined();
+  });
+
   it('local/notes-failed marks one variant failed and keeps the others', () => {
     let s = live([ended, ready(), ready(notesEn), status(bothInfo)]);
     s = sessionReducer(s, { type: 'local/notes-failed', language: 'en', error: err('NOTES_TRANSLATION_FAILED') });
@@ -451,8 +458,9 @@ describe('session end and notes', () => {
     expect(s.notes).toEqual(bothInfo);
     expect(Object.keys(s.finalNotes).sort()).toEqual(['en', 'tr']);
     expect(s.liveNotes).toEqual(liveNotes);
+    s = sessionReducer(s, { type: 'local/notes-requested', scope: 'all', language: 'tr' });
     s = sessionReducer(s, { type: 'local/notes-accepted', notes: pendingInfo });
-    expect(s.notes).toEqual(pendingInfo);
+    expect(s.notes?.variants[0]?.status).toBe('pending');
     expect(s.finalNotes).toEqual({});
   });
 

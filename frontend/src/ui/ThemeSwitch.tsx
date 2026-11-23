@@ -31,6 +31,9 @@ export function ThemeSwitch({ value, onChange }: ThemeSwitchProps) {
     <div
       className="theme-switch"
       ref={root}
+      onBlur={(event) => {
+        if (open && !root.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && open) {
           event.stopPropagation();

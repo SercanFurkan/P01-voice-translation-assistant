@@ -93,7 +93,7 @@ export function NotesPanel({
     variant: variantOf(info, language),
     notes: finalNotes[language] ?? null,
   }));
-  const anyPending = columns.some(({ variant, notes }) => !notes && (variant === null || variant.status === 'pending'));
+  const anyPending = columns.some(({ variant, notes }) => !notes && variant?.status === 'pending');
   const anyReady = columns.some(({ notes, variant }) => notes && variant?.status === 'ready');
   const primaryFailed = columns.some(({ language, variant }) => language === primaryLanguage && variant?.status === 'failed');
   const failedTitle = primary?.status === 'failed' ? `${describeNotesError(primary.error).title}.` : '';
@@ -154,8 +154,10 @@ export function NotesPanel({
                   <p className="hint">{copy.notes.notStarted}</p>
                   {onRegenerate && <button type="button" className="btn" onClick={onRegenerate}>{copy.notes.create}</button>}
                 </div>
-              ) : (
+              ) : primary?.status === 'ready' || primary?.status === 'pending' ? (
                 <Skeleton label={copy.notes.generatingLanguage(name)} />
+              ) : (
+                <p className="hint">{copy.notes.needsPrimary}</p>
               );
             } else if (isPrimary && liveNotes) {
               body = (

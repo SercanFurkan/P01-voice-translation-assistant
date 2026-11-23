@@ -168,6 +168,7 @@ export const copy = {
     notStarted: 'Bu oturum için henüz not oluşturulmadı.',
     create: 'Notları oluştur',
     pendingHint: 'Bu işlem sürerken dökümü indirebilirsiniz.',
+    needsPrimary: 'Önce ana notların oluşturulması gerekiyor. Ana notlar hazır olunca bu dile çevrilebilir.',
     draftTitle: 'Taslak notlar',
     draftHint: 'Son notlar hazırlanırken toplantının şu ana kadarki taslağını okuyabilirsiniz.',
     draftFallback: 'Son notlar oluşturulamadığı için toplantı sırasındaki taslak gösteriliyor.',

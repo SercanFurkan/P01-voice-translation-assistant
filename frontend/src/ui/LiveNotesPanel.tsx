@@ -18,14 +18,22 @@ const ANNOUNCE_EVERY_MS = 60_000;
 function useThrottledAnnouncement(stamp: string | null): string {
   const [text, setText] = useState('');
   const lastAt = useRef<number | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     if (!stamp) return;
-    const now = Date.now();
-    if (lastAt.current !== null && now - lastAt.current < ANNOUNCE_EVERY_MS) return;
-    lastAt.current = now;
-    // A trailing no-break space makes the live region re-announce identical text.
-    setText((previous) => (previous === copy.notes.liveUpdated ? `${copy.notes.liveUpdated}\u00a0` : copy.notes.liveUpdated));
+    const announce = () => {
+      lastAt.current = Date.now();
+      timer.current = null;
+      // A trailing no-break space makes the live region re-announce identical text.
+      setText((previous) => (previous === copy.notes.liveUpdated ? `${copy.notes.liveUpdated}\u00a0` : copy.notes.liveUpdated));
+    };
+    const wait = lastAt.current === null ? 0 : ANNOUNCE_EVERY_MS - (Date.now() - lastAt.current);
+    if (wait <= 0) announce();
+    else if (timer.current === null) timer.current = setTimeout(announce, wait); // trailing announcement for the latest update
   }, [stamp]);
+  useEffect(() => () => {
+    if (timer.current) clearTimeout(timer.current);
+  }, []);
   return text;
 }
 

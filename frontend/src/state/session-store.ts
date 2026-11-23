@@ -295,8 +295,17 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       };
     }
 
-    case 'local/notes-accepted':
-      return { ...state, notes: action.notes, finalNotes: onlyReady(state.finalNotes, action.notes) };
+    case 'local/notes-accepted': {
+      // The HTTP answer can arrive after newer WebSocket messages: never downgrade a variant that is already ready.
+      const current = state.notes?.variants ?? [];
+      const notes: NotesInfo = {
+        variants: action.notes.variants.map((incoming) => {
+          const known = current.find((variant) => variant.language === incoming.language);
+          return known?.status === 'ready' && incoming.status !== 'ready' ? known : incoming;
+        }),
+      };
+      return { ...state, notes, finalNotes: onlyReady(state.finalNotes, notes) };
+    }
 
     case 'local/notes-failed': {
       const origin = state.notes?.variants.find((variant) => variant.language === action.language)?.origin;

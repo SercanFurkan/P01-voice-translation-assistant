@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { DownloadLinks, EndAside, EndHeading } from '../src/ui/EndPanel';
 import { DownloadMenu } from '../src/ui/DownloadMenu';
@@ -95,6 +95,20 @@ describe('NotesPanel', () => {
     expect(onRegenerate).toHaveBeenCalled();
   });
 
+  it('primary failed: other languages show a calm hint, never a skeleton, and nothing is busy', () => {
+    const info = { variants: [failedInfo('NOTES_FAILED').variants[0]] } as typeof bothInfo;
+    render(<NotesPanel {...baseProps} info={info} finalNotes={{}} languages={['tr', 'en']} />);
+    expect(screen.getByText(/Önce ana notların oluşturulması gerekiyor/)).toBeTruthy();
+    expect(document.querySelector('.skeleton')).toBeNull();
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
+  it('only pending variants are busy', () => {
+    const info = { variants: [bothInfo.variants[0], { ...bothInfo.variants[1], status: 'not_started' as const }] } as typeof bothInfo;
+    render(<NotesPanel {...baseProps} info={info} languages={['tr', 'en']} />);
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  });
+
   it('mock notes carry a note', () => {
     render(<NotesPanel {...baseProps} finalNotes={{ tr: { ...notes, model: 'mock' } }} />);
     expect(screen.getByText('Notlar simüle edildi.')).toBeTruthy();
@@ -137,6 +151,19 @@ describe('LiveNotesPanel', () => {
     expect(screen.getByText('Karar kaydedilmedi.')).toBeTruthy();
   });
 
+  it('announces the last update after the throttle window', () => {
+    vi.useFakeTimers();
+    try {
+      const { rerender } = render(<LiveNotesPanel notes={liveNotes} health="ok" startedAt={null} />);
+      rerender(<LiveNotesPanel notes={{ ...liveNotes, generatedAt: '2026-11-20T15:01:00.000Z' }} health="ok" startedAt={null} />);
+      const before = screen.getAllByRole('status')[0]?.textContent;
+      act(() => { vi.advanceTimersByTime(60_001); });
+      expect(screen.getAllByRole('status')[0]?.textContent).not.toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('is not a live region itself; announces updates politely once per minute', () => {
     const { rerender } = render(<LiveNotesPanel notes={liveNotes} health="ok" startedAt={null} />);
     const status = screen.getAllByRole('status');
@@ -170,6 +197,14 @@ describe('End screen parts / downloads', () => {
   it('renders nothing without downloads', () => {
     const { container } = render(<DownloadLinks downloads={null} />);
     expect(container.firstChild).toBeNull();
+  });
+
+  it('download menu and theme popover close when focus leaves them', () => {
+    render(<><DownloadMenu downloads={downloads} notesUrl={downloads.notes} /><button type="button">next</button></>);
+    fireEvent.click(screen.getByRole('button', { name: 'İndir' }));
+    expect(screen.getByRole('link', { name: 'Notları indir (.md)' })).toBeTruthy();
+    fireEvent.blur(screen.getAllByRole('link')[0] as HTMLElement, { relatedTarget: screen.getByRole('button', { name: 'next' }) });
+    expect(screen.queryAllByRole('link')).toHaveLength(0);
   });
 
   it('download menu: opens, lists links, closes on Escape and returns focus', () => {

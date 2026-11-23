@@ -285,7 +285,11 @@ export function useMeeting(services: MeetingServices): Meeting {
           // 200 = the variant already exists on the server but we may not hold its text yet.
           const variant = accepted.notes.variants.find((item) => item.language === language);
           if (variant?.status === 'ready' && !stateRef.current.finalNotes[language]) {
-            dispatch({ type: 'local/notes-polled', response: await services.api.getNotes(id) });
+            try {
+              dispatch({ type: 'local/notes-polled', response: await services.api.getNotes(id) });
+            } catch {
+              /* transient: WebSocket messages or polling refresh the state; the variant is not failed */
+            }
           }
         })
         .catch((e: unknown) => notesRequestFailed(language, e));

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_BIDIRECTIONAL, DEFAULT_SOURCE_LANGUAGE, DEFAULT_TARGET_LANGUAGE } from '@p01/shared';
+import { isChoiceValidFor } from './state/notes-language';
 import type { MeetingServices } from './state/services';
 import { useMeeting } from './state/use-meeting';
 import { AppBar } from './ui/AppBar';
@@ -43,9 +44,17 @@ export function App({ services }: { services: MeetingServices }) {
       },
   );
 
-  // Server defaults apply only if the user never chose anything.
+  // Server defaults apply once, and only if nobody (stored settings or the user) chose anything yet.
+  const userChose = useRef(false);
+  const changeValues = (next: SetupValues) => {
+    userChose.current = true;
+    // A stored notes-language choice that no longer fits the language pair goes back to the default.
+    setValues(
+      isChoiceValidFor(next.notesLanguage, next.sourceLanguage, next.targetLanguage) ? next : { ...next, notesLanguage: null },
+    );
+  };
   useEffect(() => {
-    if (config && !stored.setup) {
+    if (config && !stored.setup && !userChose.current) {
       setValues((previous) => ({
         ...previous,
         sourceLanguage: config.defaults.sourceLanguage,
@@ -96,7 +105,7 @@ export function App({ services }: { services: MeetingServices }) {
     'tab-only': showSetup && browser.canCaptureTab
       ? () => {
           const next = { ...values, mic: false, tab: true };
-          setValues(next);
+          changeValues(next);
           void meeting.start(next);
         }
       : undefined,
@@ -113,13 +122,8 @@ export function App({ services }: { services: MeetingServices }) {
 
   const liveNotesAvailable = Boolean(state.config?.liveNotes) && state.liveNotesHealth !== 'off';
   const showLiveNotes = running && !starting && liveNotesAvailable;
-  const notesOpen = panelOpen;
-  const toggleNotes = () => {
-    setPanelOpen((open) => {
-      saveLiveNotesPanel(!open);
-      return !open;
-    });
-  };
+  const toggleNotes = () => setPanelOpen((open) => !open);
+  useEffect(() => saveLiveNotesPanel(panelOpen), [panelOpen]);
   const notesPanel = (
     <LiveNotesPanel notes={state.liveNotes} health={state.liveNotesHealth} startedAt={state.startedAt} />
   );
@@ -152,7 +156,7 @@ export function App({ services }: { services: MeetingServices }) {
             busy={meeting.starting}
             headingRef={heading}
             notices={banners}
-            onChange={setValues}
+            onChange={changeValues}
             onStart={(next) => void meeting.start(next)}
             onRetryConfig={meeting.reloadConfig}
           />
@@ -221,7 +225,7 @@ export function App({ services }: { services: MeetingServices }) {
                   canReshareTab={canReshare && meeting.sources.tabRequested && !meeting.sources.tab}
                   downloads={state.downloads}
                   audioLevel={meeting.audioLevel}
-                  liveNotes={showLiveNotes ? { open: notesOpen, onToggle: toggleNotes } : null}
+                  liveNotes={showLiveNotes ? { open: panelOpen, onToggle: toggleNotes } : null}
                   onStop={meeting.stop}
                   onToggleMic={meeting.toggleMic}
                   onReshareTab={() => void meeting.reshareTab()}

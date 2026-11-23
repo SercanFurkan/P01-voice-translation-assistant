@@ -30,6 +30,9 @@ export function DownloadMenu({ downloads, notesUrl }: DownloadMenuProps) {
     <div
       className="download-menu"
       ref={root}
+      onBlur={(event) => {
+        if (open && !root.current?.contains(event.relatedTarget as Node | null)) setOpen(false);
+      }}
       onKeyDown={(event) => {
         if (event.key === 'Escape' && open) {
           event.stopPropagation();
@@ -59,7 +62,7 @@ export function DownloadMenu({ downloads, notesUrl }: DownloadMenuProps) {
             <Icon name="download" />{copy.end.transcriptTxt}
           </a>
           {notesUrl && (
-            <a href={notesUrl} download onClick={() => setOpen(false)}>
+            <a href={notesUrl} download aria-label={copy.notes.download} onClick={() => setOpen(false)}>
               <Icon name="download" />{copy.end.notesMarkdown}
             </a>
           )}

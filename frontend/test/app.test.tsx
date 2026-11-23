@@ -108,6 +108,7 @@ describe('App: setup → live', () => {
   it('starts capture first, then opens the session with the chosen languages', async () => {
     const h = harness();
     await renderApp(h);
+    await waitFor(() => expect((screen.getByLabelText('Çeviri dili') as HTMLSelectElement).value).toBe('en'));
     fireEvent.change(screen.getByLabelText('Çeviri dili'), { target: { value: 'de' } });
     fireEvent.click(screen.getByRole('button', { name: 'Çeviriyi başlat' }));
 
@@ -603,6 +604,18 @@ describe('App: end flow', () => {
     expect(h.api.requestNotesLanguage).toHaveBeenCalledTimes(1);
   });
 
+  it('a failing follow-up GET after a 200 does not mark the variant failed', async () => {
+    const h = harness();
+    await startSession(h);
+    serve(final(0), ended, notesReady(), notesStatus());
+    h.api.requestNotesLanguage.mockResolvedValueOnce({ notes: bothInfo });
+    h.api.getNotes.mockRejectedValueOnce(new Error('offline'));
+    fireEvent.click(screen.getByRole('radio', { name: 'İngilizce' }));
+    await waitFor(() => expect(h.api.getNotes).toHaveBeenCalled());
+    await act(async () => undefined);
+    expect(screen.queryByText('İngilizce notlar hazırlanamadı')).toBeNull();
+  });
+
   it('a failed second language shows its own retry without touching the primary', async () => {
     const h = harness();
     await startSession(h);
@@ -811,6 +824,19 @@ describe('App: live notes panel', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('App: notes language reset', () => {
+  it('a stored choice that no longer fits the new pair is reset to the default', async () => {
+    const h = harness();
+    await renderApp(h);
+    fireEvent.change(screen.getByLabelText('Konuşulan dil'), { target: { value: 'de' } });
+    fireEvent.change(screen.getByLabelText('Çeviri dili'), { target: { value: 'en' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Almanca' }));
+    expect(JSON.parse(localStorage.getItem('p01.settings.v1') ?? '{}').setup.notesLanguage).toBe('de');
+    fireEvent.change(screen.getByLabelText('Konuşulan dil'), { target: { value: 'fr' } });
+    expect(JSON.parse(localStorage.getItem('p01.settings.v1') ?? '{}').setup.notesLanguage).toBeNull();
   });
 });
 
