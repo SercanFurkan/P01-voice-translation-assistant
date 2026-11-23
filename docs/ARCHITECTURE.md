@@ -1,8 +1,8 @@
 # Architecture — P01 Voice Translation Meeting Assistant
 
-Owner: **architect**. Status: v1 (MVP, implemented) 2026-11-20 · **v2 "Smart meeting notes" (§12) proposed, pending
-user approval, 2026-11-23**. Until v2 is approved and `protocol.ts` is updated (Phase C), §1–§11 describe the code as it is.
-Sections that v2 replaces are marked "→ v2: §12…".
+Owner: **architect**. Status: v1 (MVP, implemented) 2026-11-20 · **v2 "Smart meeting notes" (§12) approved by the user
+2026-11-23; contract applied to `protocol.ts` (task C0), implementation in progress on branch `feat/notes-redesign`.**
+Where §1–§11 and §12 disagree, **§12 wins**. Sections that v2 replaces are marked "→ v2: §12…".
 Shared contract (source of truth for every interface): **`shared/src/protocol.ts`** (package `@p01/shared`).
 Decisions and their rationale: `docs/DECISIONS.md`. Env template: `docs/env.example` (to be copied to `/.env.example`).
 
@@ -242,7 +242,7 @@ All types live in `shared/src/protocol.ts`. This section explains the semantics.
 | `session.start` | First message after connect | Validates the version, languages and audio format, opens STT, replies `session.started` + `status`. Errors (fatal): `UNSUPPORTED_PROTOCOL_VERSION`, `UNSUPPORTED_LANGUAGE`, `INVALID_AUDIO_FORMAT`, `STT_AUTH_FAILED`, `STT_QUOTA_EXCEEDED`, `SESSION_LIMIT_REACHED` |
 | *(binary)* | After `session.started`/`session.snapshot` | Writes to the STT. Before that → `INVALID_STATE` (non-fatal, frame dropped) |
 | `session.resume` | First message after a reconnect | Valid id + token and state `detached` → `session.snapshot` + `status`. Otherwise `SESSION_NOT_FOUND` / `RESUME_REJECTED` / `SESSION_ENDED` (fatal) |
-| `session.end` | User pressed Stop | Drain, persist → `session.ended` → `summary.ready`/`summary.failed`. The socket stays open until summary messages are sent (or the client closes) |
+| `session.end` | User pressed Stop | Drain, persist → `session.ended` → `summary.ready`/`summary.failed`. The socket stays open until summary messages are sent (or the client closes). → v2: `notes.ready`/`notes.status` (§12.5) |
 | `translation.retry` | User clicked retry on a failed translation | Re-queues it. Unknown/not-failed segment → `INVALID_STATE` (non-fatal) |
 | `ping` | Every 10 s | `pong {t, serverTime}` |
 
@@ -260,8 +260,8 @@ All types live in `shared/src/protocol.ts`. This section explains the semantics.
 | `translation.final` | Done. Includes `translationMs` and `pipelineMs` (estimated end of speech → translation done) |
 | `translation.failed` | `error` (code + retryable). The UI shows the original with "translation unavailable" (+ retry) |
 | `error` | `error` + `fatal`. Fatal means the session/operation is over. Non-fatal is a warning banner/toast |
-| `session.ended` | `reason`, `durationMs`, `segmentCount`, `downloads`, `summaryStatus` |
-| `summary.ready` / `summary.failed` | Summary result. Failure includes `retryable` (the UI shows a "Retry summary" button → REST POST) |
+| `session.ended` | `reason`, `durationMs`, `segmentCount`, `downloads`, `summaryStatus` (→ v2: `notes: NotesInfo`) |
+| `summary.ready` / `summary.failed` | Summary result. Failure includes `retryable` (the UI shows a "Retry summary" button → REST POST). → v2: **removed**; replaced by `notes.live` / `notes.ready` / `notes.status` (§12.5) |
 | `pong` | Heartbeat reply |
 
 **Ordering guarantees (server):** for a given segment, `transcript.partial*` comes before `transcript.final`, which comes before
@@ -278,9 +278,9 @@ All JSON errors use the `ApiErrorResponse` shape. There is no auth in the MVP: t
 | `GET /api/config` | 200 `ConfigResponse` | Languages, defaults, audio format, feature flags, limits |
 | `GET /api/sessions/:id` | 200 `SessionInfoResponse` / 404 `NOT_FOUND` | Works for in-memory sessions and for sessions rebuilt from `DATA_DIR` |
 | `GET /api/sessions/:id/transcript?format=md\|txt` | 200 `text/markdown; charset=utf-8` or `text/plain; charset=utf-8`, `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>.<ext>"` / 400 / 404 | Available **during** (current state) and after the session. Includes the summary section if ready |
-| `GET /api/sessions/:id/summary` | 200 `SummaryResponse` (`ready` or `failed`), 202 (`not_started` or `pending`), 404 | JSON |
-| `GET /api/sessions/:id/summary?format=md` | 200 `text/markdown` attachment / 404 if not ready | |
-| `POST /api/sessions/:id/summary` | 202 `SummaryRequestAccepted` / 409 `INVALID_STATE` if the session hasn't ended / 404 | (Re)generates. Result is pushed over WS if connected and is always available via GET |
+| `GET /api/sessions/:id/summary` | 200 `SummaryResponse` (`ready` or `failed`), 202 (`not_started` or `pending`), 404 | JSON. → v2: removed, use `GET /notes` (§12.6) |
+| `GET /api/sessions/:id/summary?format=md` | 200 `text/markdown` attachment / 404 if not ready | → v2: removed, use `GET /notes?format=md` |
+| `POST /api/sessions/:id/summary` | 202 `SummaryRequestAccepted` / 409 `INVALID_STATE` if the session hasn't ended / 404 | (Re)generates. Result is pushed over WS if connected and is always available via GET. → v2: `POST /notes`, `POST /notes/:lang` |
 
 Transcript formats (`backend/src/export/`; pure functions with golden-file tests):
 
@@ -325,7 +325,7 @@ Defined in `protocol.ts` §9: `SttProvider`/`SttStream`/`SttStreamHandlers`, `Tr
   Context lines are for reference only; do not translate them." Context goes into the user message (clearly delimited), and the
   sentence to translate comes last. No assistant prefill. If `stop_reason` is `max_tokens`, still return the text. If it is `refusal`,
   raise `TRANSLATION_REFUSED`. Return trimmed text with no quotes or labels.
-- **Summarizer implementation notes (speech):** model `ANTHROPIC_SUMMARY_MODEL` (default `claude-opus-5-5`),
+- **Summarizer implementation notes (speech):** (→ v2: superseded by the notes calls in §12.9 and the mocks in §12.11) model `ANTHROPIC_SUMMARY_MODEL` (default `claude-opus-5-5`),
   `output_config: {effort: SUMMARY_EFFORT, format: {type:"json_schema", schema}}` with the schema mirroring `MeetingSummary` minus
   server fields (`sessionId`, `generatedAt`, `model`, `language`, which the code fills in). Uses beta `server-side-fallback-2026-07-01` with
   `fallbacks: "default"`, streaming + `.finalMessage()`, `SUMMARY_TIMEOUT_MS`. Check `stop_reason` before parsing, and validate the parsed
@@ -442,6 +442,8 @@ of the last 10 s of audio. On a drop it opens a new stream, sets `streamOffsetMs
 3. Write `transcript.md`, `transcript.txt`, `session.json` (state `ended`) → send `session.ended`.
 4. Run the summary (`SUMMARY_TIMEOUT_MS`) → write `summary.json` + `summary.md`, rewrite `transcript.md` with the summary section →
    send `summary.ready` (or `summary.failed`).
+   → v2: final notes in the primary language, then translated variants. Files `notes.json`/`notes.md`, messages
+   `notes.ready` → `notes.status` (§12.2, §12.10).
 
 ### 9.4 Storage layout (`DATA_DIR`, default `./data`, **gitignored**)
 ```
@@ -513,10 +515,16 @@ Dependencies between roles are noted as "needs".
 
 ---
 
-## 12. Smart meeting notes (protocol v2): status **proposed, pending user approval** (2026-11-23)
+## 12. Smart meeting notes (protocol v2): status **approved 2026-11-23**
 
 Decision, options, cost table and risks: `DECISIONS.md` §5. This section is the contract and the plan.
-Nothing here is implemented yet. `protocol.ts` changes in Phase C (task C0) after approval.
+The user approved it on 2026-11-23. `shared/src/protocol.ts` implements §12.4 (task C0, done). The other Phase C tasks are in progress.
+
+**User answers (2026-11-23):**
+1. Live notes are **on by default** (`LIVE_NOTES=true`).
+2. The notes language **can't be changed during the meeting**. Live notes stay in the primary language, and every
+   session language is available after the meeting (§12.3).
+3. The System/Light/Dark theme selector is approved (frontend-only, §12.15).
 
 ### 12.1 What changes
 - `MeetingSummary` → **`MeetingNotes`**: title, short overview, **key points, decisions, action items (owner / task / due),
@@ -1152,7 +1160,7 @@ ends with `npm test` and `npm run typecheck` green, and no `.env` or network nee
 **architect**
 | # | Goal | Files | Acceptance | Needs |
 |---|---|---|---|---|
-| C0 | Apply §12.4 to the shared contract | `shared/src/protocol.ts`, `docs/*` | Typecheck of `shared` passes. Other workspaces are expected to break until their tasks land (the lead merges C0 together with SN1 + BN1 + FN1 on one branch, or accepts red typecheck between commits) | User approval |
+| C0 ✅ | Apply §12.4 to the shared contract | `shared/src/protocol.ts`, `docs/*` | Typecheck of `shared` passes. Other workspaces are expected to break until their tasks land (the lead merges C0 together with SN1 + BN1 + FN1 on one branch, or accepts red typecheck between commits) | User approval |
 
 **speech** (owns `speech/`)
 | # | Goal | Files | Acceptance | Needs |
@@ -1195,10 +1203,8 @@ touches the same files at the same time, the lead sequences them)
 **Parallelism:** C0 → (SN1 ∥ SN2 ∥ BN2 ∥ BN3 ∥ FN1 ∥ FN5) → (SN3 ∥ SN4 ∥ SN5 ∥ BN1 ∥ BN4 ∥ BN5 ∥ FN2 ∥ FN3) → (BN6 ∥ FN4)
 → QN1–QN4 → SN6 (with keys, after user approval).
 
-**Open questions for the user (do not block the proposal):**
-1. Live notes on by default (`LIVE_NOTES=true`, ≈ $0.016/h)? Proposed: yes.
-2. Should the notes language be changeable *during* the meeting? Proposed: no. Live notes stay in the primary language,
-   and every language is available right after the meeting.
+**Former open questions:** answered by the user on 2026-11-23 (see the top of §12): live notes on by default, and the
+notes language is fixed during the meeting.
 
 ### 12.15 Answers to DESIGN-BRIEF §13 open questions (2026-11-23)
 1. **Live notes: yes (incremental).** Build DESIGN-BRIEF §7.4. Data comes from `notes.live` / `snapshot.liveNotes` /

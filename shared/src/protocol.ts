@@ -1,20 +1,20 @@
 /**
- * P01 — Voice Translation Meeting Assistant: shared contract.
+ * P01 — Voice Translation Meeting Assistant: shared contract (protocol v2, "Smart meeting notes").
  *
  * OWNER: architect. Types only (plus a few small constant arrays/objects).
  * No runtime logic. Every role imports from "@p01/shared".
  * Changing anything here requires a message to architect + team-lead first
- * (see docs/ARCHITECTURE.md, section "Interface contracts").
+ * (see docs/ARCHITECTURE.md, sections 6 and 12).
  *
  * Sections:
  *   1. Protocol constants
  *   2. Languages
  *   3. Audio format
  *   4. Error codes
- *   5. Domain model (session, segments, translations, summary)
+ *   5. Domain model (session, segments, translations, meeting notes)
  *   6. WebSocket messages: client -> server
  *   7. WebSocket messages: server -> client
- *   8. REST response types
+ *   8. REST request/response types
  *   9. Internal provider interfaces (backend <-> speech)
  *  10. Mock mode / fault injection
  */
@@ -23,7 +23,8 @@
 /* 1. Protocol constants                                               */
 /* ------------------------------------------------------------------ */
 
-export const PROTOCOL_VERSION = 1 as const;
+/** v2: summary -> smart meeting notes (ARCHITECTURE §12). */
+export const PROTOCOL_VERSION = 2 as const;
 export type ProtocolVersion = typeof PROTOCOL_VERSION;
 
 /** WebSocket path on the backend (same origin as the REST API). */
@@ -71,6 +72,11 @@ export const LANGUAGES: readonly LanguageInfo[] = [
 export const DEFAULT_SOURCE_LANGUAGE: LanguageCode = 'tr';
 export const DEFAULT_TARGET_LANGUAGE: LanguageCode = 'en';
 export const DEFAULT_BIDIRECTIONAL = true;
+
+/** Preferred notes language. Rule: tr ∈ {source, target} ? ["tr"] : [target]  (ARCHITECTURE §12.3). */
+export const DEFAULT_NOTES_LANGUAGE: LanguageCode = 'tr';
+/** "Both" = 2. */
+export const MAX_NOTES_LANGUAGES = 2;
 
 /* ------------------------------------------------------------------ */
 /* 3. Audio format                                                     */
@@ -139,10 +145,11 @@ export const ERROR_CODES = [
   'TRANSLATION_TIMEOUT',
   'TRANSLATION_RATE_LIMITED',
   'TRANSLATION_REFUSED',
-  // Summary (LLM)
-  'SUMMARY_FAILED',
-  'SUMMARY_TIMEOUT',
-  'SUMMARY_REFUSED',
+  // Notes (LLM)
+  'NOTES_FAILED',
+  'NOTES_TIMEOUT',
+  'NOTES_REFUSED',
+  'NOTES_TRANSLATION_FAILED',
   'TRANSCRIPT_EMPTY',
   // Shared LLM
   'LLM_AUTH_FAILED',
@@ -179,8 +186,12 @@ export interface SessionConfigInput {
   targetLanguage: LanguageCode;
   /** Default true: segments detected in targetLanguage are translated into sourceLanguage. */
   bidirectional?: boolean;
-  /** Default: targetLanguage. */
-  summaryLanguage?: LanguageCode;
+  /**
+   * Ordered, 1–2 distinct languages, each equal to sourceLanguage or targetLanguage.
+   * [0] = primary (final notes are generated in it), [1] = translated from the primary.
+   * Omitted or empty -> default rule (ARCHITECTURE §12.3).
+   */
+  notesLanguages?: LanguageCode[];
   /** Informational: which sources the client mixed into the stream. */
   audioSources: AudioSourceKind[];
 }
@@ -190,22 +201,23 @@ export interface SessionConfig {
   sourceLanguage: LanguageCode;
   targetLanguage: LanguageCode;
   bidirectional: boolean;
-  summaryLanguage: LanguageCode;
+  /** Effective notes languages, never empty. May grow after the meeting (POST /notes/:lang). */
+  notesLanguages: LanguageCode[];
   audioSources: AudioSourceKind[];
   /** Server feature flag (TRANSLATE_PARTIALS): draft translations of partials are sent. */
   translatePartials: boolean;
+  /** Server feature flag (LIVE_NOTES): live notes drafts are produced during the meeting. */
+  liveNotes: boolean;
 }
 
 /**
  * active    — client connected, audio flowing.
  * detached  — client WS dropped; waiting up to SESSION_RESUME_GRACE_MS for session.resume.
  * ending    — end requested; draining STT and pending translations.
- * ended     — transcript persisted; summary may still be pending (see SummaryStatus).
+ * ended     — transcript persisted; notes may still be pending (see NotesInfo).
  * failed    — unrecoverable error; whatever was transcribed is still persisted.
  */
 export type SessionState = 'active' | 'detached' | 'ending' | 'ended' | 'failed';
-
-export type SummaryStatus = 'not_started' | 'pending' | 'ready' | 'failed';
 
 /**
  * pending   — final segment received, translation requested.
@@ -254,9 +266,18 @@ export interface TranscriptPartial {
   startMs: number;
 }
 
-export interface SummaryDecision {
+/* ---- Smart meeting notes (ARCHITECTURE §12) ---- */
+
+export type NotesStatus = 'not_started' | 'pending' | 'ready' | 'failed';
+/** live = draft updated during the meeting; final = end-of-meeting notes from the full transcript. */
+export type NotesKind = 'live' | 'final';
+/** generated = written from the transcript; translated = translated from the primary-language final notes. */
+export type NotesOrigin = 'generated' | 'translated';
+
+/** One bullet: a key point, a decision or an open question. */
+export interface NoteItem {
   text: string;
-  /** Segments that support this item (may be empty). */
+  /** Supporting segments in transcript order (may be empty). */
   sourceSegmentIds: SegmentId[];
 }
 
@@ -269,20 +290,43 @@ export interface ActionItem {
   sourceSegmentIds: SegmentId[];
 }
 
-export interface MeetingSummary {
+/** Smart meeting notes in ONE language. */
+export interface MeetingNotes {
   sessionId: SessionId;
-  /** Language the summary is written in (SessionConfig.summaryLanguage). */
+  kind: NotesKind;
   language: LanguageCode;
-  /** Short title for the meeting. */
+  origin: NotesOrigin;
+  /** Language of the notes this one was translated from; null when origin is "generated". */
+  translatedFrom: LanguageCode | null;
+  /** Short title (≤ ~10 words). */
   title: string;
-  /** 3–8 sentence overview. */
+  /** 2–4 sentences (live: ≤ 3). */
   overview: string;
-  keyPoints: string[];
-  decisions: SummaryDecision[];
+  keyPoints: NoteItem[];
+  decisions: NoteItem[];
   actionItems: ActionItem[];
+  openQuestions: NoteItem[];
+  /** The notes cover final segments with index < coveredSegmentCount. */
+  coveredSegmentCount: number;
   generatedAt: IsoDateString;
-  /** Model id that produced the summary (or "mock"). */
+  /** Model id that produced this variant (translator model for translated ones), or "mock". */
   model: string;
+}
+
+/** State of the FINAL notes in one language. */
+export interface NotesVariantState {
+  language: LanguageCode;
+  /** variants[0] is always "generated"; the others are "translated". */
+  origin: NotesOrigin;
+  status: NotesStatus;
+  /** Non-null iff status is "failed". */
+  error: ErrorInfo | null;
+}
+
+/** Notes state of a session. */
+export interface NotesInfo {
+  /** Same order as SessionConfig.notesLanguages; variants[0] = primary. */
+  variants: NotesVariantState[];
 }
 
 export type ServiceMode = 'real' | 'mock';
@@ -290,16 +334,23 @@ export type ServiceMode = 'real' | 'mock';
 export interface ServiceModes {
   stt: { provider: string; mode: ServiceMode };
   translator: { model: string; mode: ServiceMode };
-  summarizer: { model: string; mode: ServiceMode };
+  /** Final notes (replaces "summarizer"). Notes translation uses the translator model. */
+  notes: { model: string; mode: ServiceMode };
+  /** Live drafts. enabled=false when LIVE_NOTES=false. */
+  liveNotes: { model: string; mode: ServiceMode; enabled: boolean };
 }
 
 export type SttConnectionStatus = 'connecting' | 'connected' | 'reconnecting' | 'down';
 export type ServiceHealth = 'ok' | 'degraded' | 'down';
+/** "off" = live notes disabled for this session. */
+export type LiveNotesHealth = ServiceHealth | 'off';
 
 export interface TranscriptDownloads {
   /** Relative URL, e.g. "/api/sessions/<id>/transcript?format=md". */
   markdown: string;
   text: string;
+  /** "/api/sessions/<id>/notes?format=md" (all ready languages). Append "&lang=<code>" for one language. */
+  notes: string;
 }
 
 /* ------------------------------------------------------------------ */
@@ -310,6 +361,7 @@ export interface TranscriptDownloads {
  * <= MAX_AUDIO_FRAME_BYTES, only accepted while the session is "active"
  * on this connection (after session.started / session.snapshot).
  * Binary frames received before that are dropped with an INVALID_STATE error.
+ * Notes actions (regenerate, add a language) go over REST, not WS.
  */
 
 export interface SessionStartMessage {
@@ -327,7 +379,7 @@ export interface SessionResumeMessage {
   resumeToken: string;
 }
 
-/** User pressed "Stop". Server drains, persists and starts the summary. */
+/** User pressed "Stop". Server drains, persists and starts the final notes. */
 export interface SessionEndMessage {
   type: 'session.end';
 }
@@ -377,7 +429,10 @@ export interface SessionSnapshotMessage {
   startedAt: IsoDateString;
   segments: TranscriptSegment[];
   partial: TranscriptPartial | null;
-  summaryStatus: SummaryStatus;
+  notes: NotesInfo;
+  liveNotes: MeetingNotes | null;
+  /** Ready final variants, NotesInfo.variants order. */
+  finalNotes: MeetingNotes[];
   services: ServiceModes;
   downloads: TranscriptDownloads;
 }
@@ -441,6 +496,7 @@ export interface StatusMessage {
   state: SessionState;
   stt: SttConnectionStatus;
   translation: ServiceHealth;
+  liveNotes: LiveNotesHealth;
   services: ServiceModes;
 }
 
@@ -464,19 +520,28 @@ export interface SessionEndedMessage {
   /** Why it ended. */
   reason: 'user' | 'resume_timeout' | 'max_duration' | 'server_shutdown' | 'error';
   downloads: TranscriptDownloads;
-  summaryStatus: SummaryStatus;
+  notes: NotesInfo;
 }
 
-export interface SummaryReadyMessage {
-  type: 'summary.ready';
+/** Latest live draft (kind "live", primary language). Replaces the previous draft. */
+export interface NotesLiveMessage {
+  type: 'notes.live';
   sessionId: SessionId;
-  summary: MeetingSummary;
+  notes: MeetingNotes;
 }
 
-export interface SummaryFailedMessage {
-  type: 'summary.failed';
+/** Final notes in one language are ready (kind "final"). Always followed by notes.status. */
+export interface NotesReadyMessage {
+  type: 'notes.ready';
   sessionId: SessionId;
-  error: ErrorInfo;
+  notes: MeetingNotes;
+}
+
+/** NotesInfo changed (any variant became pending / ready / failed). Full replace. */
+export interface NotesStatusMessage {
+  type: 'notes.status';
+  sessionId: SessionId;
+  notes: NotesInfo;
 }
 
 export interface PongMessage {
@@ -498,14 +563,15 @@ export type ServerMessage =
   | StatusMessage
   | ErrorMessage
   | SessionEndedMessage
-  | SummaryReadyMessage
-  | SummaryFailedMessage
+  | NotesLiveMessage
+  | NotesReadyMessage
+  | NotesStatusMessage
   | PongMessage;
 
 export type ServerMessageType = ServerMessage['type'];
 
 /* ------------------------------------------------------------------ */
-/* 8. REST response types                                              */
+/* 8. REST request/response types                                      */
 /* ------------------------------------------------------------------ */
 
 /** Body of every non-2xx JSON response. */
@@ -529,10 +595,12 @@ export interface ConfigResponse {
     sourceLanguage: LanguageCode;
     targetLanguage: LanguageCode;
     bidirectional: boolean;
+    /** = DEFAULT_NOTES_LANGUAGE; the UI applies the §12.3 rule with it. */
+    notesLanguage: LanguageCode;
   };
   audio: AudioFormat & { frameDurationMs: number };
-  features: { translatePartials: boolean };
-  limits: { maxSessionMinutes: number; resumeGraceMs: number };
+  features: { translatePartials: boolean; liveNotes: boolean };
+  limits: { maxSessionMinutes: number; resumeGraceMs: number; liveNotesIntervalMs: number };
   services: ServiceModes;
 }
 
@@ -545,20 +613,26 @@ export interface SessionInfoResponse {
   endedAt: IsoDateString | null;
   durationMs: number;
   segmentCount: number;
-  summaryStatus: SummaryStatus;
+  notes: NotesInfo;
   downloads: TranscriptDownloads;
 }
 
-/** GET /api/sessions/:id/summary (JSON). HTTP 200 for ready, 202 for not_started/pending, 200 for failed. */
-export type SummaryResponse =
-  | { status: 'not_started' | 'pending' }
-  | { status: 'ready'; summary: MeetingSummary }
-  | { status: 'failed'; error: ErrorInfo };
-
-/** POST /api/sessions/:id/summary — (re)generate. HTTP 202. */
-export interface SummaryRequestAccepted {
-  status: 'pending';
+/** GET /api/sessions/:id/notes (JSON). Always HTTP 200 for an existing session. */
+export interface NotesResponse {
+  notes: NotesInfo;
+  /** Ready final variants, NotesInfo.variants order. */
+  finalNotes: MeetingNotes[];
+  /** Latest live draft; kept after the meeting (fallback when the final notes failed). */
+  liveNotes: MeetingNotes | null;
 }
+
+/** POST /api/sessions/:id/notes and POST /api/sessions/:id/notes/:lang. */
+export interface NotesRequestAccepted {
+  notes: NotesInfo;
+}
+
+/** `lang` query parameter of GET /api/sessions/:id/notes?format=md. */
+export type NotesDownloadLanguage = LanguageCode | 'all';
 
 export type TranscriptFormat = 'md' | 'txt';
 
@@ -688,30 +762,73 @@ export interface Translator {
   translate(request: TranslationRequest, options?: TranslateOptions): Promise<TranslationResult>;
 }
 
-/* ---- Summary ---- */
+/* ---- Meeting notes ---- */
 
-export interface SummaryRequest {
+export interface NotesRequest {
   sessionId: SessionId;
-  /** Language the summary must be written in. */
+  /** Primary notes language. */
   language: LanguageCode;
   config: SessionConfig;
-  /** All final segments in order, including translations where available. */
+  /** All final segments in index order (translations included but not sent to the model). */
   segments: TranscriptSegment[];
   startedAt: IsoDateString;
   endedAt: IsoDateString;
 }
 
-export interface SummarizeOptions {
+export interface LiveNotesRequest {
+  sessionId: SessionId;
+  language: LanguageCode;
+  config: SessionConfig;
+  /** All final segments so far, index order. Only the uncovered tail (+ ≤ 3 context lines) goes to the model. */
+  segments: TranscriptSegment[];
+  /** Previous draft (null for the first update). Segments with index < previous.coveredSegmentCount are covered. */
+  previous: MeetingNotes | null;
+  startedAt: IsoDateString;
+}
+
+export interface NotesTranslationRequest {
+  /** Final, generated notes (the primary). */
+  notes: MeetingNotes;
+  targetLanguage: LanguageCode;
+}
+
+export interface NotesUsage {
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface NotesCallOptions {
   signal?: AbortSignal;
+  /** Called once per successful API response with token usage (numbers only; for cost logging). */
+  onUsage?: (usage: NotesUsage) => void;
 }
 
 /**
- * Rejects with ProviderError: TRANSCRIPT_EMPTY | SUMMARY_TIMEOUT | SUMMARY_REFUSED |
- * LLM_AUTH_FAILED | SUMMARY_FAILED.
+ * Final notes (kind "final", origin "generated"). Owns its timeout and 1 automatic retry (not for timeouts).
+ * Rejects with ProviderError: TRANSCRIPT_EMPTY | NOTES_TIMEOUT | NOTES_REFUSED | LLM_AUTH_FAILED | NOTES_FAILED.
  */
-export interface Summarizer {
+export interface NotesGenerator {
   readonly model: string;
-  summarize(request: SummaryRequest, options?: SummarizeOptions): Promise<MeetingSummary>;
+  generate(request: NotesRequest, options?: NotesCallOptions): Promise<MeetingNotes>;
+}
+
+/**
+ * Live drafts (kind "live"). No automatic retry (the next interval is the retry).
+ * Rejects with ProviderError: NOTES_TIMEOUT | NOTES_REFUSED | LLM_AUTH_FAILED | NOTES_FAILED.
+ */
+export interface LiveNotesUpdater {
+  readonly model: string;
+  update(request: LiveNotesRequest, options?: NotesCallOptions): Promise<MeetingNotes>;
+}
+
+/**
+ * Translates final notes (result: origin "translated"; structure, owners' names, ISO dates and sourceSegmentIds copied).
+ * 1 automatic retry for retryable errors.
+ * Rejects with ProviderError: NOTES_TIMEOUT | NOTES_REFUSED | LLM_AUTH_FAILED | NOTES_TRANSLATION_FAILED.
+ */
+export interface NotesTranslator {
+  readonly model: string;
+  translateNotes(request: NotesTranslationRequest, options?: NotesCallOptions): Promise<MeetingNotes>;
 }
 
 /* ---- Factory (exported by the speech package) ---- */
@@ -719,7 +836,9 @@ export interface Summarizer {
 export interface SpeechServices {
   stt: SttProvider;
   translator: Translator;
-  summarizer: Summarizer;
+  notes: NotesGenerator;
+  liveNotes: LiveNotesUpdater;
+  notesTranslator: NotesTranslator;
   modes: ServiceModes;
 }
 
@@ -749,6 +868,14 @@ export interface MockFaults {
   translateRefuseEvery?: number;
   /** Artificial translation delay (ms). */
   translateDelayMs?: number;
-  /** Summarizer rejects with this code (e.g. "SUMMARY_FAILED"). */
-  summaryError?: ErrorCode;
+  /** Final notes generator rejects with this code (e.g. "NOTES_FAILED"). */
+  notesError?: ErrorCode;
+  /** Artificial final-notes delay (ms); lets tests observe the draft while final notes are pending. */
+  notesDelayMs?: number;
+  /** Every live update rejects with this code. */
+  liveNotesError?: ErrorCode;
+  /** Every Nth live update fails with NOTES_FAILED (retryable). */
+  liveNotesFailEvery?: number;
+  /** Notes translator rejects with this code (e.g. "NOTES_TRANSLATION_FAILED"). */
+  notesTranslateError?: ErrorCode;
 }

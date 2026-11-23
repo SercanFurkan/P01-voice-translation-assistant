@@ -103,10 +103,10 @@ Do not use forced `tool_choice` (400) or the deprecated `output_format`.
 
 Estimated total running cost: **≈ $0.35 per meeting hour** (STT $0.12 + translation $0.03 + summary $0.20).
 
-> **Update 2026-11-23 (proposed, §5):** the end-of-meeting summary becomes *Smart meeting notes*. Re-estimated with the
+> **Update 2026-11-23 (approved, §5):** the end-of-meeting summary becomes *Smart meeting notes*. Re-estimated with the
 > current tokenizer, today's summary costs ≈ $0.33 per meeting hour, not $0.20 (the input repeats every sentence twice,
 > as the original and the translation). §5 makes the notes input compact, adds cheap live notes on Haiku 5.5, and brings
-> notes down to ≈ $0.22 per hour. Until the user approves §5, this section stays in force.
+> notes down to ≈ $0.22 per hour. For the summary/notes row, §5 replaces this table.
 
 ---
 
@@ -151,10 +151,14 @@ without a line here.
 - typescript, vitest, @types/node@20, concurrently (root, dev): installed in B1 for type-checking, the single `npm test` runner, Node 20 typings and `npm run dev` — backend, 2026-11-20
 - ws (backend, runtime) + @types/ws, tsx (backend, dev): WS gateway for browsers; run TS server code without a build step — backend, 2026-11-20
 - ws + @types/ws (speech, runtime/dev), @anthropic-ai/sdk (speech, runtime): installed as planned above — Soniox WS client with auth header; official Claude client for translation/summary — speech, 2026-11-20
+- playwright (tests, dev): Playwright e2e click-through exploration of the UI in real Chrome, mock mode; not part of `npm test` — lead/qa, 2026-11-23
+- @fontsource-variable/geist, @fontsource-variable/literata (frontend, runtime): self-hosted UI/heading fonts from DESIGN-BRIEF; OFL; no runtime request to Google — frontend, 2026-11-23
 
 ---
 
-## 5. Smart meeting notes — status: **proposed, pending user approval** (2026-11-23)
+## 5. Smart meeting notes — status: **approved by the user 2026-11-23**
+
+User answers: live notes are on by default (`LIVE_NOTES=true`); the notes language can't be changed during the meeting.
 
 The end-of-meeting summary (`MeetingSummary`: title, overview, key points, decisions, action items) becomes
 **Smart meeting notes**: the important parts of the meeting, not a general recap. Notes contain a short overview,
