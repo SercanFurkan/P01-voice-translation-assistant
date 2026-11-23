@@ -45,6 +45,7 @@ export function DownloadMenu({ downloads, notesUrl }: DownloadMenuProps) {
         ref={trigger}
         type="button"
         className="btn"
+        aria-label={copy.live.download}
         aria-expanded={open}
         aria-controls={open ? popoverId : undefined}
         onClick={() => setOpen((previous) => !previous)}

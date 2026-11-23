@@ -626,7 +626,8 @@ describe('App: end flow', () => {
     serve(final(0), ended, notesReady(), notesStatus(mixed));
     fireEvent.click(screen.getByRole('radio', { name: 'İki dilde' }));
     expect(screen.getByText('Lansman 1 Aralık')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Notları tekrar oluştur' }));
+    expect(screen.queryByRole('button', { name: 'Notları tekrar oluştur' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Tekrar dene' }));
     expect(h.api.requestNotesLanguage).toHaveBeenCalledWith('s1', 'en');
     expect(h.api.requestNotes).not.toHaveBeenCalled();
   });

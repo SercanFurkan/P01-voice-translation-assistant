@@ -54,6 +54,7 @@ export function SessionToolbar({
               type="button"
               className={`btn dock__mic${micMuted ? ' dock__mic--muted' : ''}`}
               aria-pressed={!micMuted}
+              aria-label={copy.setup.microphone}
               title={micMuted ? copy.live.unmute : copy.live.mute}
               onClick={onToggleMic}
             >
@@ -69,7 +70,7 @@ export function SessionToolbar({
             </span>
           )}
           {canReshareTab ? (
-            <button type="button" className="btn" onClick={onReshareTab}>
+            <button type="button" className="btn" aria-label={copy.actions.reshare} onClick={onReshareTab}>
               <Icon name="tab" /><span className="btn__label">{copy.actions.reshare}</span>
             </button>
           ) : tabRequested && !tabActive && (
@@ -96,6 +97,7 @@ export function SessionToolbar({
           <button
             type="button"
             className="btn"
+            aria-label={copy.notes.toggleLive}
             aria-pressed={liveNotes.open}
             title={copy.notes.toggleLive}
             onClick={liveNotes.onToggle}

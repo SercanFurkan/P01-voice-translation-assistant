@@ -103,6 +103,13 @@ describe('NotesPanel', () => {
     expect(document.querySelector('[aria-busy="true"]')).toBeNull();
   });
 
+  it('per-language retry says "Tekrar dene"; the header keeps "Notları yeniden oluştur" as a real button', () => {
+    const info = { variants: [bothInfo.variants[0], { language: 'en' as const, origin: 'translated' as const, status: 'failed' as const, error: { code: 'NOTES_TRANSLATION_FAILED' as const, message: 'x', retryable: true } }] };
+    render(<NotesPanel {...baseProps} info={info} finalNotes={{ tr: notes }} languages={['tr', 'en']} onRegenerate={vi.fn()} onRetryLanguage={vi.fn()} />);
+    expect(screen.getByRole('button', { name: 'Tekrar dene' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Notları yeniden oluştur' }).className).not.toContain('ghost');
+  });
+
   it('only pending variants are busy', () => {
     const info = { variants: [bothInfo.variants[0], { ...bothInfo.variants[1], status: 'not_started' as const }] } as typeof bothInfo;
     render(<NotesPanel {...baseProps} info={info} languages={['tr', 'en']} />);
@@ -266,6 +273,13 @@ describe('SessionToolbar', () => {
     onToggleMic: vi.fn(),
     onReshareTab: vi.fn(),
   };
+
+  it('icon-only dock buttons keep an accessible name', () => {
+    render(<SessionToolbar {...props} canReshareTab tabRequested liveNotes={{ open: true, onToggle: vi.fn() }} />);
+    for (const name of ['İndir', 'Mikrofon', 'Sekme sesini paylaş', 'Canlı notlar']) {
+      expect(screen.getByRole('button', { name }).getAttribute('aria-label')).toBe(name);
+    }
+  });
 
   it('stop, mic toggle and downloads are available during the session', () => {
     render(<SessionToolbar {...props} />);

@@ -39,7 +39,8 @@ function Skeleton({ label }: { label: string }) {
   );
 }
 
-function Failure({ error, language, languageName, retry }: {
+function Failure({ error, language, languageName, retry, retryLabel }: {
+  retryLabel: string;
   error: ErrorInfo | null;
   language: LanguageCode;
   languageName: string;
@@ -55,7 +56,7 @@ function Failure({ error, language, languageName, retry }: {
         <span>{message.body}</span>
         {message.retryable && retry && (
           <div className="banner__actions">
-            <button type="button" className="btn" onClick={retry}>{copy.notes.retry}</button>
+            <button type="button" className="btn" onClick={retry}>{retryLabel}</button>
           </div>
         )}
       </div>
@@ -116,7 +117,7 @@ export function NotesPanel({
           <h2 id="notes-title" tabIndex={-1} ref={heading}>{copy.notes.title}</h2>
           <div className="notes-sheet__actions">
             {anyReady && onRegenerate && primary?.status === 'ready' && (
-              <button type="button" className="btn btn--ghost" onClick={onRegenerate}>{copy.notes.regenerate}</button>
+              <button type="button" className="btn" onClick={onRegenerate}>{copy.notes.regenerate}</button>
             )}
             {anyReady && downloadUrl && (
               <a className="btn" href={downloadUrl} download><Icon name="download" />{copy.notes.download}</a>
@@ -139,7 +140,7 @@ export function NotesPanel({
             } else if (variant?.status === 'failed') {
               body = (
                 <>
-                  <Failure error={variant.error} language={language} languageName={name} retry={() => retry(language)} />
+                  <Failure error={variant.error} language={language} languageName={name} retry={() => retry(language)} retryLabel={isPrimary ? copy.notes.retry : copy.notes.retryLanguage} />
                   {isPrimary && liveNotes && (
                     <>
                       <p className="hint">{copy.notes.draftFallback}</p>
