@@ -114,6 +114,8 @@ async function newPage(browser: Browser, url: string, vw: number, scheme: 'light
     acceptDownloads: true,
     permissions: opts.deny ? [] : ['microphone'],
   });
+  // tsx wraps named functions with __name(); page.evaluate bodies need it defined in the page.
+  await ctx.addInitScript('window.__name = (f) => f;');
   if (opts.denyMic) await ctx.addInitScript(() => {
     const md = navigator.mediaDevices;
     const orig = md.getUserMedia.bind(md);
@@ -170,7 +172,8 @@ async function startLive(page: Page, ms = 15000) {
 }
 /** Select a notes-language option in the setup/ended radio group. */
 async function pickNotesLanguage(page: Page, name: string | RegExp) {
-  await page.getByRole('radiogroup', { name: T.notesLanguage }).getByText(name, { exact: typeof name === 'string' }).first().click();
+  // Click the <label>: the native radio sits on top of its text, so the text itself is not the hit target.
+  await page.getByRole('radiogroup', { name: T.notesLanguage }).locator('label').filter({ hasText: typeof name === 'string' ? new RegExp(`^\\s*${name}\\s*$`) : name }).first().click();
 }
 const htmlTheme = (page: Page) => page.evaluate(() => document.documentElement.getAttribute('data-theme'));
 const bgColor = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
@@ -206,7 +209,7 @@ async function scenarioMain(browser: Browser, url: string) {
     const initial = await bgColor(page);
     for (const [label, expected] of [[T.themeDark, 'dark'], [T.themeLight, 'light'], [T.themeSystem, 'light']] as const) {
       await page.getByRole('button', { name: T.theme }).click();
-      await page.getByRole('radiogroup', { name: T.theme }).getByText(label, { exact: true }).click();
+      await page.getByRole('radiogroup', { name: T.theme }).locator('label').filter({ hasText: label }).click();
       await sleep(250);
       const t = await htmlTheme(page);
       ok(`theme ${label}`, t === expected ? `OK (data-theme=${t})` : `BUG data-theme=${t}, expected ${expected}`);
@@ -215,7 +218,7 @@ async function scenarioMain(browser: Browser, url: string) {
       await page.keyboard.press('Escape');
     }
     await page.getByRole('button', { name: T.theme }).click();
-    await page.getByRole('radiogroup', { name: T.theme }).getByText(T.themeDark, { exact: true }).click();
+    await page.getByRole('radiogroup', { name: T.theme }).locator('label').filter({ hasText: T.themeDark }).click();
     await page.reload(); await page.waitForSelector('h1');
     const after = await htmlTheme(page);
     ok('theme persists after reload', after === 'dark' ? 'OK' : `BUG data-theme=${after}`);
@@ -254,7 +257,7 @@ async function scenarioMain(browser: Browser, url: string) {
     await src.selectOption('en');
     const startBtn = startButton(page);
     const dis = await startBtn.isDisabled();
-    const msg = await page.getByRole('status').filter({ hasText: 'iki farklı dil' }).first().textContent().catch(() => null);
+    const msg = await page.getByRole('status').filter({ hasText: /farklı dil/i }).first().textContent().catch(() => null);
     await shot(page, `baseline/setup-same-language-${vw}.png`);
     if (dis && msg) ok(`same-language validation @${vw}`, `OK ("${msg}")`); else await bug(page, 'same-lang', `start enabled with same languages (disabled=${dis})`);
     await src.selectOption('tr');
@@ -278,7 +281,7 @@ async function scenarioMain(browser: Browser, url: string) {
 
 /** Live session with live notes, end, final notes in both languages, downloads (1440 light + 390 dark). */
 async function scenarioNotes(browser: Browser, url: string) {
-  for (const [vw, scheme] of [[1440, 'light'], [390, 'dark']] as const) {
+  for (const [vw, scheme] of [[1440, 'light'], [1440, 'dark'], [390, 'light'], [390, 'dark']] as const) {
     const { ctx, page, w } = await newPage(browser, url, vw, scheme);
     const pipeline: number[] = [];
     page.on('websocket', (ws) => ws.on('framereceived', (f) => {
@@ -319,7 +322,7 @@ async function scenarioNotes(browser: Browser, url: string) {
     const micBtn = page.getByRole('button', { name: new RegExp(`^${T.mic}`) });
     if (await micBtn.count()) {
       const a = await micBtn.getAttribute('aria-pressed'); await micBtn.click();
-      const b = await micBtn.getAttribute('aria-pressed'); await shot(page, `baseline/live-muted-${vw}.png`); await micBtn.click();
+      const b = await micBtn.getAttribute('aria-pressed'); await shot(page, `baseline/live-muted-${vw}-${scheme}.png`); await micBtn.click();
       const c = await micBtn.getAttribute('aria-pressed');
       const good = a === 'true' && b === 'false' && c === 'true';
       ok(`mute/unmute @${vw}`, good ? 'OK' : `BUG ${a}/${b}/${c}`);
@@ -327,7 +330,8 @@ async function scenarioNotes(browser: Browser, url: string) {
     } else await bug(page, 'no-mic-button', 'mic control missing in live');
 
     // Download menu in live
-    await page.getByRole('button', { name: T.download }).click();
+    // At <48rem the label is display:none; fall back to the menu's own trigger so the scenario can continue (audit reports the missing name).
+    await page.locator('.download-menu > button').click();
     const menu = page.getByRole('group', { name: 'İndirme seçenekleri' });
     const links = await menu.getByRole('link').count();
     ok(`download menu @${vw}`, links >= 2 ? `OK (${links} links)` : `BUG ${links} links`);
@@ -350,14 +354,14 @@ async function scenarioNotes(browser: Browser, url: string) {
     // stop → notes
     await stopButton(page).click();
     await sleep(150);
-    await shot(page, `baseline/ending-${vw}.png`);
+    await shot(page, `baseline/ending-${vw}-${scheme}.png`);
     const endedOk = await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
     if (!endedOk) { await bug(page, 'no-end', 'ended heading not shown within 30s'); await ctx.close(); continue; }
     ok(`stop @${vw}`, 'OK');
     const focusOk = await page.evaluate(() => document.activeElement?.tagName === 'H1');
     ok(`focus on ended heading @${vw}`, focusOk ? 'OK' : 'BUG');
     if (!focusOk) await bug(page, 'focus-after-end', 'focus is not on the ended heading');
-    await page.getByText(T.notesPending).first().waitFor({ timeout: 1500 }).then(() => shot(page, `baseline/ended-notes-pending-${vw}.png`)).catch(() => undefined);
+    await page.getByText(T.notesPending).first().waitFor({ timeout: 1500 }).then(() => shot(page, `baseline/ended-notes-pending-${vw}-${scheme}.png`)).catch(() => undefined);
     const final = await page.getByRole('heading', { name: T.keyPoints }).first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
     if (!final) await bug(page, 'no-final-notes', 'final notes did not appear within 30s');
     // both columns (tr + en) are rendered
@@ -376,7 +380,7 @@ async function scenarioNotes(browser: Browser, url: string) {
       await pickNotesLanguage(page, label); await sleep(500);
       const cc = await page.locator('.notes-column[lang]').count();
       ok(`notes view "${label}" @${vw}`, cc >= 1 ? `OK (${cc} column(s))` : 'BUG no notes');
-      await shot(page, `baseline/ended-view-${label}-${vw}.png`);
+      await shot(page, `baseline/ended-view-${label}-${vw}-${scheme}.png`);
     }
 
     // item time link scrolls the transcript to its source segment
@@ -458,7 +462,8 @@ async function scenarioNotesTranslateFail(browser: Browser, url: string) {
   await stopButton(page).click();
   await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 });
   await page.getByRole('heading', { name: T.keyPoints }).first().waitFor({ timeout: 30000 }).catch(() => undefined);
-  const retry = page.locator('.notes-column[lang="en"]').getByRole('button', { name: T.retry });
+  // The per-language retry button is labelled "Notları tekrar oluştur" (copy), not "Tekrar dene".
+  const retry = page.locator('.notes-column[lang="en"]').getByRole('button', { name: /[Tt]ekrar/ });
   const has = await retry.waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
   await shot(page, 'baseline/ended-notes-translate-failed-1440.png');
   await audit(page, 'notes-translate-failed');
