@@ -8,6 +8,7 @@ import type {
 import { SpeechError } from '../errors';
 import { DEFAULTS } from '../env';
 import { abortedError, mapAnthropicError } from '../llm-errors';
+import { unescapeAngles } from '../notes/compact';
 import { buildSystemPrompt, buildUserMessage, cleanTranslation } from './prompt';
 
 /* ------------------------------------------------------------------ */
@@ -152,7 +153,7 @@ export class ClaudeTranslator implements Translator {
         const onPartial = options.onPartial;
         stream.on('text', (_delta, snapshot) => {
           try {
-            onPartial(snapshot.trim());
+            onPartial(unescapeAngles(snapshot).trim());
           } catch {
             // never let a consumer callback break the request
           }
@@ -169,7 +170,7 @@ export class ClaudeTranslator implements Translator {
         .filter((b) => b.type === 'text')
         .map((b) => b.text ?? '')
         .join('');
-      const text = cleanTranslation(raw, request.text);
+      const text = unescapeAngles(cleanTranslation(raw, request.text));
       if (text.length === 0) {
         throw new SpeechError('TRANSLATION_FAILED', 'The translation model returned an empty result', { retryable: true });
       }

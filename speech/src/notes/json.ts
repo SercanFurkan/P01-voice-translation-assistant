@@ -1,5 +1,11 @@
+import { unescapeAnglesDeep } from './compact';
+
 /** Parse model text as JSON; tolerates a Markdown code fence or text around one JSON object. */
 export function parseJsonLoose(text: string): unknown {
+  return unescapeAnglesDeep(parseJsonRaw(text));
+}
+
+function parseJsonRaw(text: string): unknown {
   const trimmed = text.trim();
   try {
     return JSON.parse(trimmed);

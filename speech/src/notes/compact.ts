@@ -10,6 +10,25 @@ export function escapeAngles(text: string): string {
   return text.replace(/</gu, '&lt;').replace(/>/gu, '&gt;');
 }
 
+/** Sentence appended to every system prompt that receives escaped input. */
+export const ANGLE_ESCAPE_NOTE =
+  'In the input, &lt; and &gt; stand for < and >; write the real characters < and > in your output.';
+
+/** Reverse escapeAngles on model output (only &lt; and &gt;; `&` is never escaped, so it is left alone). */
+export function unescapeAngles(text: string): string {
+  return text.replace(/&lt;/gu, '<').replace(/&gt;/gu, '>');
+}
+
+/** Unescape every string (values, array items) of a parsed JSON value. Object keys are untouched. */
+export function unescapeAnglesDeep(value: unknown): unknown {
+  if (typeof value === 'string') return unescapeAngles(value);
+  if (Array.isArray(value)) return value.map(unescapeAnglesDeep);
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, unescapeAnglesDeep(v)]));
+  }
+  return value;
+}
+
 function oneLine(text: string): string {
   return text.replace(/\s+/gu, ' ').trim();
 }
