@@ -1,11 +1,10 @@
 import type {
-  ErrorInfo,
   IsoDateString,
-  MeetingSummary,
+  MeetingNotes,
+  NotesInfo,
   SessionConfig,
   SessionId,
   SessionState,
-  SummaryStatus,
   TranscriptSegment,
 } from '@p01/shared';
 
@@ -19,7 +18,10 @@ export interface SessionView {
   endReason: string | null;
   durationMs: number;
   segments: TranscriptSegment[];
-  summaryStatus: SummaryStatus;
-  summary: MeetingSummary | null;
-  summaryError: ErrorInfo | null;
+  /** State of the final notes per language (same order as config.notesLanguages). */
+  notes: NotesInfo;
+  /** Latest live draft (kept after the meeting as a fallback). */
+  liveNotes: MeetingNotes | null;
+  /** Ready final variants, `notes.variants` order. */
+  finalNotes: MeetingNotes[];
 }

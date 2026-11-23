@@ -1,0 +1,3 @@
+{"kind": "segment", "id": "seg-000001", "index": 0, "text": "Merhaba, herkese günaydın.", "language": "tr", "startMs": 5000, "endMs": 8000, "source": "mixed", "translation": {"status": "pending", "language": "en", "text": null}, "finalizedAt": "2026-11-20T14:03:10.000Z"}
+{"kind": "translation", "segmentId": "seg-000001", "status": "done", "language": "en", "text": "Hello, good morning everyone."}
+{"kind": "segment", "id": "seg-000002", "index": 1, "text": "Thanks, shall we start?", "language": "en", "startMs": 9400, "endMs": 12000, "source": "mixed", "translation": {"status": "skipped", "language": "en", "text": null}, "finalizedAt": "2026-11-20T14:03:10.000Z"}

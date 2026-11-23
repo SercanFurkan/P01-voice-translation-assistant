@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../src/log';
 import { SessionStore, isValidSessionId } from '../src/storage/session-store';
-import { SAMPLE_ID, SAMPLE_SEGMENTS, SAMPLE_SUMMARY, sampleView } from './helpers/sample';
+import { SAMPLE_ID, SAMPLE_SEGMENTS, sampleView } from './helpers/sample';
 import { makeTmpDir } from './helpers/tmp';
 
 const dirOf = (root: string) => join(root, 'sessions', SAMPLE_ID);
@@ -23,7 +23,7 @@ describe('SessionStore', () => {
     const files = readdirSync(dirOf(root));
     expect(files).toEqual(['session.json']);
     const record = JSON.parse(readFileSync(join(dirOf(root), 'session.json'), 'utf8'));
-    expect(record).toMatchObject({ version: 1, sessionId: SAMPLE_ID, state: 'active', config: { sourceLanguage: 'tr' } });
+    expect(record).toMatchObject({ version: 2, sessionId: SAMPLE_ID, state: 'active', config: { sourceLanguage: 'tr' } });
     expect(JSON.stringify(record)).not.toMatch(/token/i);
   });
 
@@ -57,7 +57,7 @@ describe('SessionStore', () => {
   it('rebuilds a session from disk: translation events fold into segments', async () => {
     const root = makeTmpDir();
     const writer = new SessionStore(root, silentLogger);
-    const view = sampleView({ state: 'ended', summaryStatus: 'not_started' });
+    const view = sampleView({ state: 'ended' });
     await writer.init(view);
     const [a, b] = view.segments;
     await writer.appendSegment(SAMPLE_ID, { ...a!, translation: { status: 'pending', language: 'en', text: null } });
@@ -102,19 +102,6 @@ describe('SessionStore', () => {
     expect(loaded!.segments).toHaveLength(1);
     expect(loaded!.segments[0]!.translation).toMatchObject({ status: 'failed', error: { code: 'TRANSLATION_FAILED' } });
     expect(loaded!.durationMs).toBe(8000); // last segment end
-  });
-
-  it('summary.json marks the summary ready; a pending summary after a crash is reported failed/retryable', async () => {
-    const root = makeTmpDir();
-    const store = new SessionStore(root, silentLogger);
-    await store.init(sampleView({ summaryStatus: 'pending' }));
-    expect((await store.load(SAMPLE_ID))!.summaryStatus).toBe('failed');
-    expect((await store.load(SAMPLE_ID))!.summaryError).toMatchObject({ retryable: true });
-    await store.writeSummary(SAMPLE_ID, SAMPLE_SUMMARY, '# md');
-    const loaded = await store.load(SAMPLE_ID);
-    expect(loaded).toMatchObject({ summaryStatus: 'ready', summaryError: null });
-    expect(loaded!.summary!.title).toBe('Release planning');
-    expect(readFileSync(join(dirOf(root), 'summary.md'), 'utf8')).toBe('# md');
   });
 
   it('writeTranscripts and rewriteSegments produce complete files', async () => {

@@ -2,21 +2,27 @@ import { randomBytes } from 'node:crypto';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
-  ErrorInfo,
-  MeetingSummary,
+  MeetingNotes,
+  NotesInfo,
   SegmentTranslation,
   SessionConfig,
   SessionId,
   SessionState,
-  SummaryStatus,
   TranscriptSegment,
 } from '@p01/shared';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
+import {
+  INTERRUPTED_NOTES_ERROR,
+  convertLegacySession,
+  type LegacyConfig,
+  type LegacyRecordFields,
+  type LegacySummary,
+} from './legacy';
 
 /** Format of `session.json`. The resume token is deliberately never stored. */
 export interface SessionRecord {
-  version: 1;
+  version: 2;
   sessionId: SessionId;
   state: SessionState;
   config: SessionConfig;
@@ -25,8 +31,14 @@ export interface SessionRecord {
   endReason: string | null;
   segmentCount: number;
   durationMs: number;
-  summaryStatus: SummaryStatus;
-  summaryError: ErrorInfo | null;
+  notes: NotesInfo;
+}
+
+/** Format of `notes.json` (ARCHITECTURE §12.7). */
+export interface NotesFile {
+  version: 1;
+  live: MeetingNotes | null;
+  final: MeetingNotes[];
 }
 
 type SegmentEvent = { kind: 'segment' } & TranscriptSegment;
@@ -122,52 +134,84 @@ export class SessionStore {
     });
   }
 
-  writeSummary(id: SessionId, summary: MeetingSummary, markdown: string): Promise<boolean> {
+  /** `notes.json` (atomic) plus `notes.md`. `markdown` null leaves an existing notes.md untouched. */
+  writeNotes(id: SessionId, file: { live: MeetingNotes | null; final: MeetingNotes[] }, markdown: string | null = null): Promise<boolean> {
     return this.enqueue(id, async () => {
       const dir = this.sessionDir(id);
       await mkdir(dir, { recursive: true });
-      await this.writeAtomic(join(dir, 'summary.json'), JSON.stringify(summary, null, 2));
-      await this.writeAtomic(join(dir, 'summary.md'), markdown);
+      const body: NotesFile = { version: 1, live: file.live, final: file.final };
+      await this.writeAtomic(join(dir, 'notes.json'), JSON.stringify(body, null, 2));
+      if (markdown !== null) await this.writeAtomic(join(dir, 'notes.md'), markdown);
     });
   }
 
-  /** Rebuild a session from disk, or null if it does not exist / is unreadable. */
+  /**
+   * Rebuild a session from disk, or null if it does not exist / is unreadable.
+   * v1 folders are converted in memory (legacy.ts); no file is rewritten.
+   */
   async load(id: SessionId): Promise<SessionView | null> {
     if (!isValidSessionId(id)) return null;
     const dir = this.sessionDir(id);
-    const record = await readJson<SessionRecord>(join(dir, 'session.json'));
-    if (!record || record.version !== 1 || record.sessionId !== id) return null;
+    const raw = await readJson<{ version?: number; sessionId?: string }>(join(dir, 'session.json'));
+    if (!raw || raw.sessionId !== id || (raw.version !== 1 && raw.version !== 2)) return null;
 
     const segments = await this.readSegments(dir);
-    const summary = await readJson<MeetingSummary>(join(dir, 'summary.json'));
+    let config: SessionConfig;
+    let notes: NotesInfo;
+    let finalNotes: MeetingNotes[];
+    let liveNotes: MeetingNotes | null = null;
+    const record = raw as unknown as SessionRecord;
+    let meta: Pick<SessionRecord, 'state' | 'startedAt' | 'endedAt' | 'endReason' | 'durationMs'> = record;
+
+    if (raw.version === 1) {
+      const legacy = raw as unknown as LegacyRecordFields & typeof meta;
+      const summary = await readJson<LegacySummary>(join(dir, 'summary.json'));
+      const converted = convertLegacySession(
+        { config: legacy.config as LegacyConfig, summaryStatus: legacy.summaryStatus, summaryError: legacy.summaryError },
+        summary,
+        segments.length,
+      );
+      config = converted.config;
+      notes = converted.notes;
+      finalNotes = converted.finalNotes;
+      meta = legacy;
+    } else {
+      config = record.config;
+      const file = await readJson<NotesFile>(join(dir, 'notes.json'));
+      liveNotes = file?.live ?? null;
+      const stored = Array.isArray(file?.final) ? file!.final : [];
+      notes = {
+        variants: record.notes.variants.map((v) => {
+          if (v.status === 'pending') return { ...v, status: 'failed' as const, error: INTERRUPTED_NOTES_ERROR };
+          if (v.status === 'ready' && !stored.some((n) => n.language === v.language)) {
+            return { ...v, status: 'failed' as const, error: INTERRUPTED_NOTES_ERROR };
+          }
+          return v;
+        }),
+      };
+      finalNotes = notes.variants
+        .filter((v) => v.status === 'ready')
+        .map((v) => stored.find((n) => n.language === v.language)!);
+    }
 
     // A session that was still running when the process died is reported as failed (interrupted).
-    const interrupted = record.state === 'active' || record.state === 'detached' || record.state === 'ending';
-    let summaryStatus = record.summaryStatus;
-    let summaryError = record.summaryError;
-    if (summary) {
-      summaryStatus = 'ready';
-      summaryError = null;
-    } else if (summaryStatus === 'pending') {
-      summaryStatus = 'failed';
-      summaryError = { code: 'SUMMARY_FAILED', message: 'The server stopped before the summary was finished.', retryable: true };
-    }
+    const interrupted = meta.state === 'active' || meta.state === 'detached' || meta.state === 'ending';
     const lastEnd = segments.length ? segments[segments.length - 1]!.endMs : 0;
     const durationMs =
-      record.endedAt !== null ? Math.max(0, Date.parse(record.endedAt) - Date.parse(record.startedAt)) : Math.max(record.durationMs, lastEnd);
+      meta.endedAt !== null ? Math.max(0, Date.parse(meta.endedAt) - Date.parse(meta.startedAt)) : Math.max(meta.durationMs, lastEnd);
 
     return {
       sessionId: id,
-      state: interrupted ? 'failed' : record.state,
-      config: record.config,
-      startedAt: record.startedAt,
-      endedAt: record.endedAt,
-      endReason: record.endReason ?? null,
+      state: interrupted ? 'failed' : meta.state,
+      config,
+      startedAt: meta.startedAt,
+      endedAt: meta.endedAt,
+      endReason: meta.endReason ?? null,
       durationMs,
       segments,
-      summaryStatus,
-      summary: summary ?? null,
-      summaryError,
+      notes,
+      liveNotes,
+      finalNotes,
     };
   }
 
@@ -260,7 +304,7 @@ export class SessionStore {
 
 function toRecord(view: SessionView): SessionRecord {
   return {
-    version: 1,
+    version: 2,
     sessionId: view.sessionId,
     state: view.state,
     config: view.config,
@@ -269,8 +313,7 @@ function toRecord(view: SessionView): SessionRecord {
     endReason: view.endReason,
     segmentCount: view.segments.length,
     durationMs: view.durationMs,
-    summaryStatus: view.summaryStatus,
-    summaryError: view.summaryError,
+    notes: view.notes,
   };
 }
 

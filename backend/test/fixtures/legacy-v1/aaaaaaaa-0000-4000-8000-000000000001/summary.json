@@ -1,0 +1,34 @@
+{
+  "sessionId": "aaaaaaaa-0000-4000-8000-000000000001",
+  "language": "en",
+  "title": "Release planning",
+  "overview": "The team agreed to ship on Friday.",
+  "keyPoints": [
+    "Tests are complete",
+    "No critical bugs"
+  ],
+  "decisions": [
+    {
+      "text": "Ship version 2 on Friday",
+      "sourceSegmentIds": [
+        "seg-000001"
+      ]
+    }
+  ],
+  "actionItems": [
+    {
+      "owner": "Ahmet",
+      "task": "Update the docs",
+      "due": "Friday",
+      "sourceSegmentIds": []
+    },
+    {
+      "owner": null,
+      "task": "Send the notes",
+      "due": null,
+      "sourceSegmentIds": []
+    }
+  ],
+  "generatedAt": "2026-11-20T15:00:00.000Z",
+  "model": "claude-opus-5-5"
+}

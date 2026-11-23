@@ -1,4 +1,4 @@
-import type { MeetingSummary, SessionConfig, TranscriptSegment } from '@p01/shared';
+import type { MeetingNotes, NotesInfo, SessionConfig, TranscriptSegment } from '@p01/shared';
 import type { SessionView } from '../../src/session/view';
 
 export const SAMPLE_ID = '7f3c9a1b-0000-4000-8000-000000000001';
@@ -7,9 +7,10 @@ export const SAMPLE_CONFIG: SessionConfig = {
   sourceLanguage: 'tr',
   targetLanguage: 'en',
   bidirectional: true,
-  summaryLanguage: 'en',
+  notesLanguages: ['tr', 'en'],
   audioSources: ['mic', 'tab'],
   translatePartials: false,
+  liveNotes: true,
 };
 
 function seg(
@@ -47,19 +48,71 @@ export const SAMPLE_SEGMENTS: TranscriptSegment[] = [
   seg(6, 3_740_000, 3_742_000, 'Belirsiz dil\nikinci satır', null, { status: 'done', language: 'en', text: 'Unknown language\nsecond line' }),
 ];
 
-export const SAMPLE_SUMMARY: MeetingSummary = {
+/** Primary notes (tr), generated. */
+export const SAMPLE_NOTES_TR: MeetingNotes = {
   sessionId: SAMPLE_ID,
-  language: 'en',
-  title: 'Release planning',
-  overview: 'The team agreed to ship on Friday.\nDocumentation is still open.',
-  keyPoints: ['Tests are complete', 'No critical bugs'],
-  decisions: [{ text: 'Ship version 2 on Friday', sourceSegmentIds: ['seg-000001'] }],
-  actionItems: [
-    { owner: 'Ahmet', task: 'Update the docs | user guide', due: 'Friday', sourceSegmentIds: [] },
-    { owner: null, task: 'Send the notes', due: null, sourceSegmentIds: [] },
+  kind: 'final',
+  language: 'tr',
+  origin: 'generated',
+  translatedFrom: null,
+  title: 'Sürüm planlaması',
+  overview: 'Ekip cuma günü yayına çıkmayı kararlaştırdı.\nDokümantasyon hâlâ açık.',
+  keyPoints: [
+    { text: 'Testler tamamlandı', sourceSegmentIds: ['seg-000001'] },
+    { text: 'Kritik hata yok', sourceSegmentIds: [] },
   ],
+  decisions: [{ text: 'Sürüm 2 cuma günü yayınlanacak', sourceSegmentIds: ['seg-000003', 'seg-000001'] }],
+  actionItems: [
+    { owner: 'Ahmet', task: 'Kılavuzu | dokümanı güncelle', due: '2026-11-27', sourceSegmentIds: ['seg-000004'] },
+    { owner: null, task: 'Notları gönder', due: null, sourceSegmentIds: [] },
+  ],
+  openQuestions: [{ text: 'Avrupa lansmanı aynı gün mü?', sourceSegmentIds: ['seg-000006'] }],
+  coveredSegmentCount: 6,
   generatedAt: '2026-11-20T15:00:00.000Z',
   model: 'claude-opus-5-5',
+};
+
+/** Translated variant (en). */
+export const SAMPLE_NOTES_EN: MeetingNotes = {
+  ...SAMPLE_NOTES_TR,
+  language: 'en',
+  origin: 'translated',
+  translatedFrom: 'tr',
+  title: 'Release planning',
+  overview: 'The team agreed to ship on Friday.\nDocumentation is still open.',
+  keyPoints: [
+    { text: 'Tests are complete', sourceSegmentIds: ['seg-000001'] },
+    { text: 'No critical bugs', sourceSegmentIds: [] },
+  ],
+  decisions: [{ text: 'Ship version 2 on Friday', sourceSegmentIds: ['seg-000003', 'seg-000001'] }],
+  actionItems: [
+    { owner: 'Ahmet', task: 'Update the docs | user guide', due: '2026-11-27', sourceSegmentIds: ['seg-000004'] },
+    { owner: null, task: 'Send the notes', due: null, sourceSegmentIds: [] },
+  ],
+  openQuestions: [{ text: 'Will the European launch be the same day?', sourceSegmentIds: ['seg-000006'] }],
+  model: 'claude-haiku-5-5',
+};
+
+export const SAMPLE_LIVE: MeetingNotes = {
+  ...SAMPLE_NOTES_TR,
+  kind: 'live',
+  title: 'Canlı notlar',
+  coveredSegmentCount: 3,
+  model: 'claude-haiku-5-5',
+};
+
+export const READY_INFO: NotesInfo = {
+  variants: [
+    { language: 'tr', origin: 'generated', status: 'ready', error: null },
+    { language: 'en', origin: 'translated', status: 'ready', error: null },
+  ],
+};
+
+export const NOT_STARTED_INFO: NotesInfo = {
+  variants: [
+    { language: 'tr', origin: 'generated', status: 'not_started', error: null },
+    { language: 'en', origin: 'translated', status: 'not_started', error: null },
+  ],
 };
 
 export function sampleView(over: Partial<SessionView> = {}): SessionView {
@@ -72,9 +125,9 @@ export function sampleView(over: Partial<SessionView> = {}): SessionView {
     endReason: null,
     durationMs: 2_530_000,
     segments: structuredClone(SAMPLE_SEGMENTS),
-    summaryStatus: 'not_started',
-    summary: null,
-    summaryError: null,
+    notes: structuredClone(NOT_STARTED_INFO),
+    liveNotes: null,
+    finalNotes: [],
     ...over,
   };
 }
