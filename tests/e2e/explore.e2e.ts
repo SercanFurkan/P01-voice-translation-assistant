@@ -1,7 +1,9 @@
 /**
  * Click-through UI exploration (mock mode only). NOT part of `npm test` (vitest only picks up
  * test/**\/*.test.ts). Run:  npx tsx tests/e2e/explore.e2e.ts [scenario ...]
- * Scenarios: main | translate-fail | summary-fail | stt-drop | denied | keyboard   (default: all)
+ * Scenarios: main | notes | translate-fail | notes-fail | notes-translate-fail | live-notes-fail | stt-drop |
+ *            narrow | keyboard | denied   (default: all). Protocol v2 (notes) UI; selectors use roles/labels/aria, with
+ *            Turkish UI copy kept in the `T` table below (single place to update when copy changes).
  * It spawns its own backend (MOCK_MODE=true forced) per scenario on a free port; the frontend must be built.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
@@ -11,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const OUT = join(ROOT, 'data', 'ui-bugs');
+const OUT = join(ROOT, 'data', 'ui-review');
 mkdirSync(join(OUT, 'baseline'), { recursive: true });
 
 interface Finding { scenario: string; slug: string; detail: string; shot?: string }
@@ -36,7 +38,8 @@ async function bug(page: Page, slug: string, detail: string) {
 }
 
 async function startServer(port: number, faults?: object): Promise<ChildProcess> {
-  const env = { ...process.env, MOCK_MODE: 'true', PORT: String(port), HOST: '127.0.0.1', ALLOWED_ORIGINS: `http://127.0.0.1:${port},http://localhost:${port}` } as Record<string, string>;
+  // Live notes every ~1 s with 1 new segment, so the draft is visible within seconds in mock mode.
+  const env = { ...process.env, MOCK_MODE: 'true', LIVE_NOTES: 'true', LIVE_NOTES_INTERVAL_MS: '1000', LIVE_NOTES_MIN_NEW_SEGMENTS: '1', PORT: String(port), HOST: '127.0.0.1', ALLOWED_ORIGINS: `http://127.0.0.1:${port},http://localhost:${port}` } as Record<string, string>;
   if (faults) env.MOCK_FAULTS = JSON.stringify(faults); else delete env.MOCK_FAULTS;
   const child = spawn('npm', ['run', 'start', '-w', 'backend'], { cwd: ROOT, env, stdio: 'ignore' });
   for (let i = 0; i < 60; i++) {
@@ -140,238 +143,367 @@ async function checkDownload(page: Page, locator: ReturnType<Page['locator']>, l
   } catch (e) { await bug(page, `dl-click-${label}`, `click did not trigger a download: ${(e as Error).message.slice(0, 80)}`); }
 }
 
-const text = (p: Page, t: string | RegExp) => p.getByText(t).first();
+/** Turkish UI copy used by the script (mirrors frontend/src/ui/copy.ts). Update here when the copy changes. */
+const T = {
+  start: /Çeviriyi başlat/, stop: 'Bitir ve özetle', cancel: /Başlatmayı iptal/, newMeeting: /Yeni toplantı/,
+  source: 'Konuşulan dil', target: 'Çeviri dili', swap: 'Dillerin yerini değiştir', bidirectional: 'İki yönlü çeviri',
+  mic: 'Mikrofon', tab: 'Toplantı sekmesi', notesLanguage: 'Not dili', both: 'İki dilde',
+  theme: 'Görünüm', themeSystem: 'Sistem', themeLight: 'Açık', themeDark: 'Koyu',
+  liveNotes: 'Canlı notlar', liveNotesPaused: /Canlı notlar geçici olarak güncellenemiyor/,
+  ended: 'Toplantı tamamlandı', notes: 'Toplantı notları', keyPoints: 'Öne çıkanlar', decisions: 'Kararlar',
+  actions: 'Takip işleri', questions: 'Açık sorular', notesPending: /Notlar hazırlanıyor/,
+  draftFallback: /Son notlar oluşturulamadığı için/, regenerate: 'Notları tekrar oluştur', retry: 'Tekrar dene',
+  download: 'İndir', notesDownload: 'Notları indir (.md)', trMd: 'Dökümü indir (.md)', trTxt: 'Dökümü indir (.txt)',
+  jump: 'En yeni satıra git', transcriptLive: 'Canlı döküm', reshare: 'Sekme sesini paylaş', tabOnly: 'Yalnızca sekme sesini kullan',
+} as const;
 
+const segments = (page: Page) => page.locator('[data-segment-id]');
 async function waitSegments(page: Page, n: number, ms = 30000) {
-  await page.waitForFunction((c) => document.querySelectorAll('li.segment').length >= c, n, { timeout: ms }).catch(() => undefined);
-  return page.locator('li.segment').count();
+  await page.waitForFunction((c) => document.querySelectorAll('[data-segment-id]').length >= c, n, { timeout: ms }).catch(() => undefined);
+  return segments(page).count();
+}
+const stopButton = (page: Page) => page.getByRole('button', { name: T.stop });
+const startButton = (page: Page) => page.getByRole('button', { name: T.start });
+async function startLive(page: Page, ms = 15000) {
+  await startButton(page).click();
+  return stopButton(page).waitFor({ timeout: ms }).then(() => true).catch(() => false);
+}
+/** Select a notes-language option in the setup/ended radio group. */
+async function pickNotesLanguage(page: Page, name: string | RegExp) {
+  await page.getByRole('radiogroup', { name: T.notesLanguage }).getByText(name, { exact: typeof name === 'string' }).first().click();
+}
+const htmlTheme = (page: Page) => page.evaluate(() => document.documentElement.getAttribute('data-theme'));
+const bgColor = (page: Page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+function guard(page: Page, w: Watch, label: string) {
+  return async () => {
+    if (w.consoleErrors.length) await bug(page, `console-${label}`, w.consoleErrors.join(' | '));
+    if (w.failed.length) await bug(page, `net-${label}`, w.failed.join(' | '));
+  };
+}
+async function noGarbage(page: Page, label: string) {
+  const body = await page.locator('main, body').first().innerText();
+  if (/undefined|\[object|NaN/.test(body)) await bug(page, `garbage-${label}`, 'rendered text contains undefined/NaN/[object]');
 }
 
 /* ---------------------------------------------------------------- scenarios */
 
+/** Setup screen: 1440/390/320 × light/dark audit, theme switch, every control. */
 async function scenarioMain(browser: Browser, url: string) {
-  // Setup screen across viewports/themes
   for (const vw of [1440, 390, 320]) for (const scheme of ['light', 'dark'] as const) {
     const { ctx, page, w } = await newPage(browser, url, vw, scheme);
     await shot(page, `baseline/setup-${vw}-${scheme}.png`);
     await audit(page, `setup-${vw}-${scheme}`);
-    if (w.consoleErrors.length) await bug(page, `console-setup-${vw}-${scheme}`, w.consoleErrors.join(' | '));
-    if (w.failed.length) await bug(page, `net-setup-${vw}-${scheme}`, w.failed.join(' | '));
+    const theme = await htmlTheme(page);
+    if (theme && theme !== scheme) await bug(page, `theme-follow-${vw}-${scheme}`, `system ${scheme} scheme resolved to data-theme=${theme}`);
+    await guard(page, w, `setup-${vw}-${scheme}`)();
     await ctx.close();
   }
   ok('setup renders at 1440/390/320 light+dark (audit)');
-  ok('theme toggle', 'not reachable: no theme toggle exists in UI; theme follows prefers-color-scheme (emulated)');
 
-  for (const vw of [1440, 390]) {
-    const scheme = vw === 1440 ? 'light' : 'dark';
-    const { ctx, page, w } = await newPage(browser, url, vw, scheme);
-    // font size
-    for (const s of ['A', 'A+', 'A++', 'A+++']) {
-      const b = page.getByRole('button', { name: /Yazı boyutu/ }).filter({ hasText: new RegExp(`^${s.replace(/\+/g, '\\+')}$`) });
-      await b.click();
-      const pressed = await b.getAttribute('aria-pressed');
-      const font = await page.locator('.app').getAttribute('data-font');
-      ok(`font ${s} @${vw}`, pressed === 'true' ? `OK (data-font=${font})` : 'BUG not pressed');
-      if (pressed !== 'true') await bug(page, `font-${s}`, `font button ${s} not aria-pressed after click`);
+  // Theme switch: System / Light / Dark, persistence over reload.
+  {
+    const { ctx, page } = await newPage(browser, url, 1440, 'light');
+    const initial = await bgColor(page);
+    for (const [label, expected] of [[T.themeDark, 'dark'], [T.themeLight, 'light'], [T.themeSystem, 'light']] as const) {
+      await page.getByRole('button', { name: T.theme }).click();
+      await page.getByRole('radiogroup', { name: T.theme }).getByText(label, { exact: true }).click();
+      await sleep(250);
+      const t = await htmlTheme(page);
+      ok(`theme ${label}`, t === expected ? `OK (data-theme=${t})` : `BUG data-theme=${t}, expected ${expected}`);
+      if (t !== expected) await bug(page, `theme-${label}`, `choosing ${label} gave data-theme=${t}`);
+      await shot(page, `baseline/theme-${expected}-${label}.png`);
+      await page.keyboard.press('Escape');
     }
-    await page.getByRole('button', { name: /Yazı boyutu/ }).first().click();
-    // selects
-    const src = page.getByLabel('Konuşulan dil'); const tgt = page.getByLabel('Çeviri dili');
-    const langs = await src.locator('option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value));
-    for (const code of langs) { await src.selectOption(code); }
-    ok(`source select all ${langs.length} langs @${vw}`);
-    await src.selectOption('tr'); await tgt.selectOption('en');
-    await page.getByRole('button', { name: 'Dillerin yerini değiştir' }).click();
-    const s1 = await src.inputValue(), t1 = await tgt.inputValue();
-    if (s1 === 'en' && t1 === 'tr') ok(`swap @${vw}`); else await bug(page, 'swap', `swap gave ${s1}/${t1}`);
-    await tgt.selectOption('en');
-    // same language -> blocked
-    await src.selectOption('en');
-    const startBtn = page.getByRole('button', { name: /Çeviriyi başlat/ });
-    const dis = await startBtn.isDisabled();
-    const msg = await page.locator('.setup-problem').textContent().catch(() => null);
-    await shot(page, `baseline/setup-same-language-${vw}.png`);
-    if (dis && msg) ok(`same-language validation @${vw}`, `OK ("${msg}")`); else await bug(page, 'same-lang', `start enabled with same languages (disabled=${dis})`);
-    await src.selectOption('tr'); await tgt.selectOption('en');
-    // bidirectional
-    const bi = page.getByLabel('İki yönlü çeviri');
-    await bi.check({ force: true }).catch(() => undefined);
-    const biState = await bi.isChecked();
-    ok(`bidirectional toggle @${vw}`, biState ? 'OK' : 'BUG');
-    await bi.uncheck({ force: true }).catch(() => undefined);
-    // toggles: both off -> blocked
-    const mic = page.getByLabel('Mikrofon'); const tab = page.getByLabel('Toplantı sekmesi');
-    await mic.uncheck({ force: true }); await tab.uncheck({ force: true });
-    const disBoth = await startBtn.isDisabled();
-    await shot(page, `baseline/setup-no-sources-${vw}.png`);
-    if (disBoth) ok(`no-source validation @${vw}`); else await bug(page, 'no-source', 'start enabled with no audio source');
-    await mic.check({ force: true }); await tab.check({ force: true });
-    ok(`mic/tab toggles @${vw}`);
-    // clicking the visible switch (not the hidden input)
-    await page.locator('label.toggle--source').first().click();
-    const afterLabelClick = await mic.isChecked();
-    ok(`mic toggle via label click @${vw}`, afterLabelClick === false ? 'OK' : 'BUG');
-    await page.locator('label.toggle--source').first().click();
-    await shot(page, `baseline/setup-ready-${vw}.png`);
+    await page.getByRole('button', { name: T.theme }).click();
+    await page.getByRole('radiogroup', { name: T.theme }).getByText(T.themeDark, { exact: true }).click();
+    await page.reload(); await page.waitForSelector('h1');
+    const after = await htmlTheme(page);
+    ok('theme persists after reload', after === 'dark' ? 'OK' : `BUG data-theme=${after}`);
+    if (after !== 'dark') await bug(page, 'theme-persist', `dark theme lost after reload (data-theme=${after}, initial bg ${initial})`);
     await ctx.close();
   }
 
-  // Full live session at both viewports
+  for (const vw of [1440, 390]) {
+    const { ctx, page } = await newPage(browser, url, vw, vw === 1440 ? 'light' : 'dark');
+    if (await page.getByRole('button', { name: /Yazı boyutu/ }).count()) await bug(page, 'font-size-control-present', 'subtitle font-size control must be removed (ARCHITECTURE §12.13)');
+    const src = page.getByLabel(T.source); const tgt = page.getByLabel(T.target);
+    const langs = await src.locator('option').evaluateAll((o) => o.map((x) => (x as HTMLOptionElement).value));
+    for (const code of langs) await src.selectOption(code);
+    ok(`source select all ${langs.length} langs @${vw}`);
+    await src.selectOption('tr'); await tgt.selectOption('en');
+    await page.getByRole('button', { name: T.swap }).click();
+    const s1 = await src.inputValue(); const t1 = await tgt.inputValue();
+    if (s1 === 'en' && t1 === 'tr') ok(`swap @${vw}`); else await bug(page, 'swap', `swap gave ${s1}/${t1}`);
+    await page.getByRole('button', { name: T.swap }).click();
+
+    // Notes language: tr→en default is Türkçe; "both" is selectable; resets sensibly when the pair changes.
+    const group = page.getByRole('radiogroup', { name: T.notesLanguage });
+    const checkedLabel = async () => (await group.locator('input:checked').evaluate((e) => (e.closest('label') as HTMLElement).innerText)).trim();
+    const def = await checkedLabel();
+    ok(`notes language default tr→en @${vw}`, def === 'Türkçe' ? 'OK' : `BUG default is "${def}", expected Türkçe`);
+    if (def !== 'Türkçe') await bug(page, 'notes-default', `default notes language for tr→en is "${def}", expected "Türkçe" (ARCHITECTURE §12.3)`);
+    await pickNotesLanguage(page, T.both);
+    ok(`notes language "both" @${vw}`, (await checkedLabel()) === T.both ? 'OK' : 'BUG not selected');
+    await shot(page, `baseline/setup-notes-both-${vw}.png`);
+    await tgt.selectOption('de');
+    await src.selectOption('en');
+    const afterPair = await checkedLabel();
+    log(`notes language after changing pair to en→de: ${afterPair}`);
+    await src.selectOption('tr'); await tgt.selectOption('en');
+
+    await src.selectOption('en');
+    const startBtn = startButton(page);
+    const dis = await startBtn.isDisabled();
+    const msg = await page.getByRole('status').filter({ hasText: 'iki farklı dil' }).first().textContent().catch(() => null);
+    await shot(page, `baseline/setup-same-language-${vw}.png`);
+    if (dis && msg) ok(`same-language validation @${vw}`, `OK ("${msg}")`); else await bug(page, 'same-lang', `start enabled with same languages (disabled=${dis})`);
+    await src.selectOption('tr');
+
+    const bi = page.getByLabel(T.bidirectional);
+    await bi.uncheck({ force: true }); const off = !(await bi.isChecked());
+    await bi.check({ force: true }); const on = await bi.isChecked();
+    ok(`bidirectional toggle @${vw}`, on && off ? 'OK' : 'BUG');
+    const mic = page.getByLabel(T.mic); const tab = page.getByLabel(T.tab);
+    await mic.uncheck({ force: true }); await tab.uncheck({ force: true });
+    if (await startBtn.isDisabled()) ok(`no-source validation @${vw}`); else await bug(page, 'no-source', 'start enabled with no audio source');
+    await shot(page, `baseline/setup-no-sources-${vw}.png`);
+    await mic.check({ force: true }); await tab.check({ force: true });
+    await page.getByText(T.mic, { exact: true }).first().click();
+    ok(`mic toggle via visible label @${vw}`, (await mic.isChecked()) === false ? 'OK' : 'BUG');
+    await page.getByText(T.mic, { exact: true }).first().click();
+    await shot(page, `baseline/setup-ready-${vw}.png`);
+    await ctx.close();
+  }
+}
+
+/** Live session with live notes, end, final notes in both languages, downloads (1440 light + 390 dark). */
+async function scenarioNotes(browser: Browser, url: string) {
   for (const [vw, scheme] of [[1440, 'light'], [390, 'dark']] as const) {
     const { ctx, page, w } = await newPage(browser, url, vw, scheme);
-    await page.getByLabel('Konuşulan dil').selectOption('tr');
-    await page.getByLabel('Çeviri dili').selectOption('en');
+    const pipeline: number[] = [];
+    page.on('websocket', (ws) => ws.on('framereceived', (f) => {
+      try { const m = JSON.parse(String(f.payload)); if (m.type === 'translation.final' && typeof m.pipelineMs === 'number') pipeline.push(m.pipelineMs); } catch { /* binary */ }
+    }));
+    await page.getByLabel(T.source).selectOption('tr'); await page.getByLabel(T.target).selectOption('en');
+    await pickNotesLanguage(page, T.both);
     const t0 = Date.now();
-    await page.getByRole('button', { name: /Çeviriyi başlat/ }).click();
-    await shot(page, `baseline/starting-${vw}.png`).catch(() => undefined);
-    const live = await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
-    if (!live) { await bug(page, 'start-no-live', `session never became live (${vw}); body: ${(await page.locator('main').innerText()).slice(0, 300)}`); await ctx.close(); continue; }
-    ok(`start button @${vw}`, `OK (${Date.now() - t0}ms to live)`);
+    if (!(await startLive(page))) { await bug(page, 'start-no-live', `session never became live (${vw})`); await ctx.close(); continue; }
+    ok(`start @${vw}`, `OK (${Date.now() - t0}ms to live)`);
     await audit(page, `live-empty-${vw}`);
     await shot(page, `baseline/live-empty-${vw}-${scheme}.png`);
-    const n = await waitSegments(page, 2, 40000);
-    ok(`segments appear @${vw}`, n >= 2 ? `OK (${n})` : `BUG only ${n}`);
-    if (n < 2) await bug(page, 'no-segments', `only ${n} segments after 40s with fake mic`);
-    await shot(page, `baseline/live-segments-${vw}-${scheme}.png`);
+
+    const n = await waitSegments(page, 3, 40000);
+    ok(`segments appear @${vw}`, n >= 3 ? `OK (${n})` : `BUG only ${n}`);
+    if (n < 3) await bug(page, 'no-segments', `only ${n} segments after 40s with fake mic`);
+
+    // Live notes panel (docked ≥ desktop, stacked/toggle on narrow screens).
+    const liveBtn = page.getByRole('button', { name: T.liveNotes });
+    const live = page.getByRole('region', { name: T.liveNotes });
+    if (!(await live.count()) && await liveBtn.count()) await liveBtn.click();
+    const draft = await live.getByText(/\[live\]|Mock live notes/).first().waitFor({ timeout: 20000 }).then(() => true).catch(() => false);
+    ok(`live notes draft appears @${vw}`, draft ? 'OK' : 'BUG no draft within 20s');
+    if (!draft) await bug(page, 'no-live-notes', 'live notes panel shows no draft within 20s (LIVE_NOTES_INTERVAL_MS=1000)');
+    await shot(page, `baseline/live-notes-${vw}-${scheme}.png`);
+    if (await liveBtn.count()) {
+      const pressed = await liveBtn.getAttribute('aria-pressed');
+      await liveBtn.click();
+      const after = await liveBtn.getAttribute('aria-pressed');
+      ok(`live notes toggle @${vw}`, pressed !== after ? 'OK' : 'BUG aria-pressed unchanged');
+      if (pressed === after) await bug(page, 'live-notes-toggle', `aria-pressed stayed ${pressed}`);
+      await shot(page, `baseline/live-notes-toggled-${vw}-${scheme}.png`);
+      if (after === 'false') await liveBtn.click();
+    }
     await audit(page, `live-${vw}`);
 
-    // mic mute/unmute
-    const micBtn = page.locator('button.mic-control');
+    // mute / unmute
+    const micBtn = page.getByRole('button', { name: new RegExp(`^${T.mic}`) });
     if (await micBtn.count()) {
-      const before = await micBtn.getAttribute('aria-pressed');
-      await micBtn.click(); const after = await micBtn.getAttribute('aria-pressed');
-      await shot(page, `baseline/live-muted-${vw}.png`);
-      await micBtn.click(); const back = await micBtn.getAttribute('aria-pressed');
-      ok(`mute/unmute @${vw}`, before === 'true' && after === 'false' && back === 'true' ? 'OK' : `BUG ${before}/${after}/${back}`);
-      if (!(before === 'true' && after === 'false' && back === 'true')) await bug(page, 'mute', `aria-pressed sequence ${before}/${after}/${back}`);
+      const a = await micBtn.getAttribute('aria-pressed'); await micBtn.click();
+      const b = await micBtn.getAttribute('aria-pressed'); await shot(page, `baseline/live-muted-${vw}.png`); await micBtn.click();
+      const c = await micBtn.getAttribute('aria-pressed');
+      const good = a === 'true' && b === 'false' && c === 'true';
+      ok(`mute/unmute @${vw}`, good ? 'OK' : `BUG ${a}/${b}/${c}`);
+      if (!good) await bug(page, 'mute', `aria-pressed sequence ${a}/${b}/${c}`);
     } else await bug(page, 'no-mic-button', 'mic control missing in live');
-    // reshare
-    const reshare = page.getByRole('button', { name: 'Sekme sesini paylaş' });
-    const tabState = await page.locator('.source-state').allInnerTexts();
-    log(`tab state: ${tabState.join(' / ')}; reshare visible: ${await reshare.count()}`);
-    if (await reshare.count()) { await reshare.click(); await sleep(1500); ok(`share tab again @${vw}`, 'clicked'); await shot(page, `baseline/live-reshare-${vw}.png`); }
-    else ok(`share tab again @${vw}`, `not shown (tab state: ${tabState.join('/')})`);
-    // downloads during session
-    const compact = page.locator('.downloads--compact a');
-    if (await compact.count() === 2) {
-      await checkDownload(page, compact.nth(0), `live-md-${vw}`);
-      await checkDownload(page, compact.nth(1), `live-txt-${vw}`);
-    } else await bug(page, 'live-downloads-missing', `compact download links: ${await compact.count()}`);
-    // jump to live
+
+    // Download menu in live
+    await page.getByRole('button', { name: T.download }).click();
+    const menu = page.getByRole('group', { name: 'İndirme seçenekleri' });
+    const links = await menu.getByRole('link').count();
+    ok(`download menu @${vw}`, links >= 2 ? `OK (${links} links)` : `BUG ${links} links`);
+    if (links >= 2) await checkDownload(page, menu.getByRole('link').first(), `live-menu-md-${vw}`);
+    await page.keyboard.press('Escape');
+
+    // jump to newest line
     await waitSegments(page, 8, 60000);
-    const scroller = page.locator('.transcript');
-    await scroller.evaluate((e) => { e.scrollTop = 0; e.dispatchEvent(new Event('scroll')); });
+    const log_ = page.getByRole('log', { name: T.transcriptLive });
+    await log_.evaluate((e) => { e.scrollTop = 0; e.dispatchEvent(new Event('scroll')); }).catch(() => undefined);
     await sleep(300);
-    const jump = page.getByRole('button', { name: 'En yeni satıra git' });
+    const jump = page.getByRole('button', { name: T.jump });
     if (await jump.count()) {
-      await shot(page, `baseline/live-jump-${vw}.png`);
       await jump.click();
-      const atBottom = await scroller.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 60);
-      ok(`jump-to-live @${vw}`, atBottom && !(await jump.count()) ? 'OK' : 'BUG');
-      if (!atBottom) await bug(page, 'jump', 'jump button did not scroll to bottom');
-    } else ok(`jump-to-live @${vw}`, 'not reachable: transcript did not overflow (too few segments)');
-    // stop
-    const stop = page.getByRole('button', { name: 'Bitir ve özetle' });
-    await stop.click();
+      const atBottom = await log_.evaluate((e) => e.scrollHeight - e.scrollTop - e.clientHeight < 60);
+      ok(`jump-to-live @${vw}`, atBottom ? 'OK' : 'BUG');
+      if (!atBottom) await bug(page, 'jump', 'jump button did not scroll to the newest line');
+    } else ok(`jump-to-live @${vw}`, 'not reachable: transcript did not overflow');
+
+    // stop → notes
+    await stopButton(page).click();
     await sleep(150);
     await shot(page, `baseline/ending-${vw}.png`);
-    const endedOk = await page.getByRole('heading', { name: 'Toplantı tamamlandı' }).waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
+    const endedOk = await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
     if (!endedOk) { await bug(page, 'no-end', 'ended heading not shown within 30s'); await ctx.close(); continue; }
     ok(`stop @${vw}`, 'OK');
-    await page.getByText('Özet hazırlanıyor').waitFor({ timeout: 1000 }).then(() => shot(page, `baseline/ended-summary-pending-${vw}.png`)).catch(() => undefined);
-    await page.getByRole('heading', { name: 'Öne çıkanlar' }).waitFor({ timeout: 30000 }).catch(() => undefined);
+    const focusOk = await page.evaluate(() => document.activeElement?.tagName === 'H1');
+    ok(`focus on ended heading @${vw}`, focusOk ? 'OK' : 'BUG');
+    if (!focusOk) await bug(page, 'focus-after-end', 'focus is not on the ended heading');
+    await page.getByText(T.notesPending).first().waitFor({ timeout: 1500 }).then(() => shot(page, `baseline/ended-notes-pending-${vw}.png`)).catch(() => undefined);
+    const final = await page.getByRole('heading', { name: T.keyPoints }).first().waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
+    if (!final) await bug(page, 'no-final-notes', 'final notes did not appear within 30s');
+    // both columns (tr + en) are rendered
+    await page.waitForFunction(() => document.querySelectorAll('.notes-column[lang]').length >= 2 && !document.querySelector('[aria-busy="true"].notes-sheet'), null, { timeout: 20000 }).catch(() => undefined);
+    const cols = await page.locator('.notes-column[lang]').evaluateAll((e) => e.map((x) => x.getAttribute('lang')));
+    ok(`notes columns @${vw}`, cols.join(',') === 'tr,en' ? 'OK (tr,en)' : `BUG ${cols.join(',')}`);
+    if (cols.join(',') !== 'tr,en') await bug(page, 'notes-columns', `expected tr,en columns for "both", got ${cols.join(',')}`);
+    for (const h of [T.keyPoints, T.decisions, T.actions, T.questions]) {
+      if (!(await page.getByRole('heading', { name: h }).count())) await bug(page, `missing-section-${h}`, `notes section "${h}" missing`);
+    }
     await shot(page, `baseline/ended-${vw}-${scheme}.png`);
     await audit(page, `ended-${vw}`);
-    const md = page.getByRole('link', { name: 'Dökümü indir (.md)' }); const txt = page.getByRole('link', { name: 'Dökümü indir (.txt)' });
-    await checkDownload(page, md, `ended-md-${vw}`); await checkDownload(page, txt, `ended-txt-${vw}`);
-    const sum = page.getByRole('link', { name: 'Özeti indir (.md)' });
-    if (await sum.count()) await checkDownload(page, sum, `summary-md-${vw}`); else await bug(page, 'summary-download-missing', 'summary download link missing after summary');
-    const bodyText = await page.locator('main').innerText();
-    if (/undefined|\[object|NaN/.test(bodyText)) await bug(page, 'garbage-text', 'rendered text contains undefined/NaN/[object]');
-    const latency = await page.locator('.pill[title]').first().getAttribute('title').catch(() => null);
-    log(`latency tooltip: ${latency}`);
-    await page.getByRole('button', { name: /Yeni toplantı/ }).click();
-    const back = await page.getByRole('button', { name: /Çeviriyi başlat/ }).waitFor({ timeout: 5000 }).then(() => true).catch(() => false);
-    ok(`new session @${vw}`, back ? 'OK' : 'BUG');
-    if (!back) await bug(page, 'new-session', 'new session did not return to setup');
-    if (w.consoleErrors.length) await bug(page, `console-session-${vw}`, w.consoleErrors.join(' | '));
-    if (w.failed.length) await bug(page, `net-session-${vw}`, w.failed.join(' | '));
+
+    // Notes language switch after the meeting
+    for (const label of ['Türkçe', 'İngilizce', T.both]) {
+      await pickNotesLanguage(page, label); await sleep(500);
+      const cc = await page.locator('.notes-column[lang]').count();
+      ok(`notes view "${label}" @${vw}`, cc >= 1 ? `OK (${cc} column(s))` : 'BUG no notes');
+      await shot(page, `baseline/ended-view-${label}-${vw}.png`);
+    }
+
+    // item time link scrolls the transcript to its source segment
+    const timeLink = page.getByRole('button', { name: /Dökümde .* konumuna git/ }).first();
+    if (await timeLink.count()) {
+      await timeLink.click(); await sleep(400);
+      const focusedSeg = await page.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset?.segmentId ?? null);
+      ok(`source time link @${vw}`, focusedSeg ? 'OK' : 'BUG focus did not reach a segment');
+      if (!focusedSeg) await bug(page, 'source-link', 'time link did not focus the source segment');
+    } else log('no source time links in mock notes');
+
+    await checkDownload(page, page.getByRole('link', { name: T.trMd }), `ended-md-${vw}`);
+    await checkDownload(page, page.getByRole('link', { name: T.trTxt }), `ended-txt-${vw}`);
+    const nd = page.getByRole('link', { name: T.notesDownload }).first();
+    if (await nd.count()) await checkDownload(page, nd, `notes-md-${vw}`); else await bug(page, 'notes-download-missing', 'notes download link missing after notes are ready');
+    await noGarbage(page, `ended-${vw}`);
+    log(`latency: pipelineMs samples ${pipeline.join(',')}`);
+    if (pipeline.length) findings.push({ scenario: scenarioName, slug: 'LATENCY-INFO', detail: `pipelineMs (${vw}) median=${[...pipeline].sort((a, b) => a - b)[Math.floor(pipeline.length / 2)]}` });
+
+    await page.getByRole('button', { name: T.newMeeting }).click();
+    const back = await startButton(page).waitFor({ timeout: 5000 }).then(() => true).catch(() => false);
+    ok(`new meeting @${vw}`, back ? 'OK' : 'BUG');
+    if (!back) await bug(page, 'new-session', 'new meeting did not return to setup');
+    await guard(page, w, `session-${vw}`)();
     await ctx.close();
   }
 }
 
 async function scenarioTranslateFail(browser: Browser, url: string) {
   const { ctx, page, w } = await newPage(browser, url, 1440, 'light');
-  await page.getByRole('button', { name: /Çeviriyi başlat/ }).click();
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 15000 });
+  await startLive(page);
   await waitSegments(page, 4, 60000);
-  const retry = page.locator('.translation--failed .link-btn').first();
+  const retry = page.getByRole('log', { name: T.transcriptLive }).getByRole('button', { name: T.retry }).first();
   const has = await retry.waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
   await shot(page, 'baseline/live-translation-failed-1440.png');
-  if (!has) { await bug(page, 'no-failed-translation', 'translateFailEvery=2 produced no failed translation with retry link'); }
-  else {
-    const before = await page.locator('.translation--failed').count();
-    await retry.click(); await sleep(1500);
-    const afterCount = await page.locator('.translation--failed').count();
-    ok('translation retry link', `clicked (failed before=${before}, after=${afterCount})`);
-    await shot(page, 'baseline/live-translation-retry-1440.png');
-  }
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).click();
-  await page.getByRole('heading', { name: 'Toplantı tamamlandı' }).waitFor({ timeout: 30000 }).catch(() => undefined);
+  if (!has) await bug(page, 'no-failed-translation', 'translateFailEvery=2 produced no failed translation with a retry button');
+  else { await retry.click(); await sleep(1500); ok('translation retry', 'clicked'); await shot(page, 'baseline/live-translation-retry-1440.png'); }
+  await stopButton(page).click();
+  await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 }).catch(() => undefined);
   await sleep(2000);
   await shot(page, 'baseline/ended-translation-failed-1440.png');
-  const finishedFailed = await page.locator('.translation--failed').count();
-  log(`ended: failed translations visible=${finishedFailed}, retry links=${await page.locator('.translation--failed .link-btn').count()}`);
-  if (w.consoleErrors.length) await bug(page, 'console-tfail', w.consoleErrors.join(' | '));
+  await guard(page, w, 'tfail')();
   await ctx.close();
 }
 
-async function scenarioSummaryFail(browser: Browser, url: string) {
-  const { ctx, page, w } = await newPage(browser, url, 1440, 'light');
-  await page.getByRole('button', { name: /Çeviriyi başlat/ }).click();
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 15000 });
+/** Final notes fail: draft fallback, Retry (POST /notes), downloads of the transcript still work. */
+async function scenarioNotesFail(browser: Browser, url: string) {
+  const { ctx, page } = await newPage(browser, url, 1440, 'light');
+  await startLive(page);
   await waitSegments(page, 2, 40000);
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).click();
-  await page.getByRole('heading', { name: 'Toplantı tamamlandı' }).waitFor({ timeout: 30000 });
-  const retry = page.getByRole('button', { name: 'Özeti tekrar oluştur' });
+  await page.getByRole('region', { name: T.liveNotes }).getByText(/\[live\]|Mock live notes/).first().waitFor({ timeout: 20000 }).catch(() => undefined);
+  await stopButton(page).click();
+  await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 });
+  const retry = page.getByRole('button', { name: T.regenerate });
   const has = await retry.waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
-  await shot(page, 'baseline/ended-summary-failed-1440.png');
-  await audit(page, 'summary-failed');
-  if (!has) { await bug(page, 'no-summary-retry', 'summaryError fault shows no retry button'); }
+  await shot(page, 'baseline/ended-notes-failed-1440.png');
+  await audit(page, 'notes-failed');
+  if (!has) await bug(page, 'no-notes-retry', 'notesError fault shows no "Notları tekrar oluştur" button');
   else {
+    const fallback = await page.getByText(T.draftFallback).count();
+    ok('draft fallback shown with failed notes', fallback ? 'OK' : 'BUG draft hidden (was live notes visible before?)');
     await retry.click(); await sleep(300);
-    await shot(page, 'baseline/ended-summary-retrying-1440.png');
+    await shot(page, 'baseline/ended-notes-retrying-1440.png');
     await sleep(3000);
     const still = await retry.count();
-    ok('Retry summary', still ? 'clicked; fault persists (expected, summaryError is permanent) -> button shown again' : 'clicked; button gone');
-    if (!still && !(await page.getByRole('heading', { name: 'Öne çıkanlar' }).count())) await bug(page, 'summary-retry-limbo', 'after retry neither retry button nor summary shown');
+    ok('notes retry', still ? 'clicked; fault persists (expected) → button shown again' : 'clicked; button gone');
+    if (!still && !(await page.getByRole('heading', { name: T.keyPoints }).count())) await bug(page, 'notes-retry-limbo', 'after retry neither retry button nor notes are shown');
   }
-  await checkDownload(page, page.getByRole('link', { name: 'Dökümü indir (.md)' }), 'ended-md-after-summary-fail');
+  await checkDownload(page, page.getByRole('link', { name: T.trMd }), 'ended-md-after-notes-fail');
+  await ctx.close();
+}
+
+/** Only the translated variant fails: primary notes stay, retry only in the second column. */
+async function scenarioNotesTranslateFail(browser: Browser, url: string) {
+  const { ctx, page } = await newPage(browser, url, 1440, 'light');
+  await pickNotesLanguage(page, T.both);
+  await startLive(page);
+  await waitSegments(page, 2, 40000);
+  await stopButton(page).click();
+  await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 });
+  await page.getByRole('heading', { name: T.keyPoints }).first().waitFor({ timeout: 30000 }).catch(() => undefined);
+  const retry = page.locator('.notes-column[lang="en"]').getByRole('button', { name: T.retry });
+  const has = await retry.waitFor({ timeout: 30000 }).then(() => true).catch(() => false);
+  await shot(page, 'baseline/ended-notes-translate-failed-1440.png');
+  await audit(page, 'notes-translate-failed');
+  if (!has) await bug(page, 'no-translate-retry', 'notesTranslateError fault shows no retry in the second language column');
+  const primaryOk = await page.locator('.notes-column[lang="tr"]').getByRole('heading', { name: T.keyPoints }).count();
+  ok('primary notes unaffected by translation failure', primaryOk ? 'OK' : 'BUG primary notes missing');
+  if (!primaryOk) await bug(page, 'primary-lost', 'primary (tr) notes not shown when the en translation failed');
+  if (has) { await retry.click(); await sleep(2500); ok('translation retry click', 'clicked'); await shot(page, 'baseline/ended-notes-translate-retry-1440.png'); }
+  await ctx.close();
+}
+
+/** Live notes keep failing: "paused" callout, transcript/translation unaffected. */
+async function scenarioLiveNotesFail(browser: Browser, url: string) {
+  const { ctx, page, w } = await newPage(browser, url, 1440, 'light');
+  await startLive(page);
+  await waitSegments(page, 2, 40000);
+  const paused = await page.getByText(T.liveNotesPaused).first().waitFor({ timeout: 40000 }).then(() => true).catch(() => false);
+  await shot(page, 'baseline/live-notes-paused-1440.png');
+  ok('live notes paused callout', paused ? 'OK' : 'BUG not shown after repeated failures');
+  if (!paused) await bug(page, 'no-paused-callout', 'liveNotesError did not produce the "paused" callout within 40s');
+  const n = await segments(page).count();
+  ok('transcript keeps flowing while live notes are down', n >= 2 ? `OK (${n})` : `BUG ${n}`);
+  await stopButton(page).click();
+  await page.getByRole('heading', { name: T.keyPoints }).first().waitFor({ timeout: 30000 }).then(() => ok('final notes despite live failure', 'OK')).catch(() => bug(page, 'no-final-after-live-fail', 'final notes missing after live notes failed'));
   if (w.consoleErrors.length) log(`console errors: ${w.consoleErrors.join(' | ')}`);
   await ctx.close();
 }
 
+/** UB-01 re-verification: after an STT drop no sentence appears twice in the transcript. */
 async function scenarioSttDrop(browser: Browser, url: string) {
   const { ctx, page, w } = await newPage(browser, url, 1440, 'light');
-  await page.getByRole('button', { name: /Çeviriyi başlat/ }).click();
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 15000 });
-  for (let i = 0; i < 12; i++) {
-    await sleep(1000);
-    const st = await page.locator('.status-bar').innerText().catch(() => '');
-    if (/Yeniden|Kullanılamıyor|kesildi/.test(st) || (await page.locator('.banner').count())) { await shot(page, `baseline/live-stt-drop-${i}.png`); break; }
-  }
-  await sleep(6000);
+  await startLive(page);
+  await sleep(14000);
   await shot(page, 'baseline/live-after-stt-drop-1440.png');
-  const banners = await page.locator('.banner').allInnerTexts();
-  log(`banners: ${JSON.stringify(banners)}; status: ${(await page.locator('.status-bar').innerText()).replace(/\n/g, ' ')}`);
-  coverage.push(`${scenarioName} | banner dismiss | ${banners.length ? 'see below' : 'no banner appeared'}`);
-  const dismiss = page.locator('.banner button[aria-label]').first();
-  if (await dismiss.count()) { await dismiss.click(); await sleep(200); ok('banner dismiss', (await page.locator('.banner').count()) < banners.length ? 'OK' : 'BUG'); }
+  const banners = await page.getByRole('alert').allInnerTexts().catch(() => [] as string[]);
+  log(`alerts: ${JSON.stringify(banners)}`);
+  const dismiss = page.getByRole('button', { name: /bildirimini kapat/ }).first();
+  if (await dismiss.count()) { await dismiss.click(); ok('banner dismiss', 'clicked'); }
+  const texts = await segments(page).evaluateAll((els) => els.map((e) => (e.querySelector('[lang]')?.textContent ?? e.textContent ?? '').trim().slice(0, 60)));
+  const dup = texts.filter((t, i) => t && texts.indexOf(t) !== i);
+  ok('UB-01 no duplicate sentence after STT drop', dup.length ? `BUG duplicates: ${dup.join(' | ')}` : `OK (${texts.length} segments)`);
+  if (dup.length) await bug(page, 'UB-01-duplicate', `duplicate transcript text after STT drop: ${dup.join(' | ')}`);
   await audit(page, 'stt-drop');
-  const segs = await page.locator('li.segment').count();
-  log(`segments after drop: ${segs}`);
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).click();
-  await page.getByRole('heading', { name: /Toplantı/ }).nth(0).waitFor({ timeout: 30000 }).catch(() => undefined);
+  await stopButton(page).click();
+  await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 }).catch(() => undefined);
   await sleep(1500);
   await shot(page, 'baseline/ended-after-stt-drop-1440.png');
   if (w.consoleErrors.length) log(`console errors: ${w.consoleErrors.join(' | ')}`);
@@ -379,119 +511,116 @@ async function scenarioSttDrop(browser: Browser, url: string) {
 }
 
 async function scenarioDenied(url: string) {
-  // No fake-ui flag: with permissions=[] getUserMedia is denied automatically in headless/automation.
-  const browser = await launch(); // full FLAGS so tab capture still works; mic denial is injected below
+  const browser = await launch();
   const { ctx, page, w } = await newPage(browser, url, 1440, 'light', { deny: true, denyMic: true });
-  await page.getByLabel('Toplantı sekmesi').uncheck({ force: true });
-  await page.getByRole('button', { name: /Çeviriyi başlat/ }).click();
+  await page.getByLabel(T.tab).uncheck({ force: true });
+  await startButton(page).click();
   await sleep(3000);
   await shot(page, 'baseline/error-mic-denied-1440.png');
-  const banners = await page.locator('.banner').allInnerTexts();
-  log(`after mic denied: banners=${JSON.stringify(banners)}; stop visible=${await page.getByRole('button', { name: /Bitir ve özetle|Başlatmayı iptal/ }).count()}`);
-  if (!banners.length) await bug(page, 'denied-no-banner', 'mic permission denied produced no banner/message');
-  else ok('mic permission denied', `banner: ${banners[0].replace(/\n/g, ' ')}`);
-  const tabOnly = page.getByRole('button', { name: 'Yalnızca sekme sesini kullan' });
+  const banners = await page.getByRole('alert').allInnerTexts();
+  if (!banners.length) await bug(page, 'denied-no-banner', 'mic permission denied produced no alert');
+  else ok('mic permission denied', `alert: ${banners[0]!.replace(/\n/g, ' ')}`);
+  const tabOnly = page.getByRole('button', { name: T.tabOnly });
   if (await tabOnly.count()) {
     await tabOnly.click();
-    const live = await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 10000 }).then(() => true).catch(() => false);
+    const live = await stopButton(page).waitFor({ timeout: 10000 }).then(() => true).catch(() => false);
     await shot(page, 'baseline/error-mic-denied-tab-only.png');
-    ok('banner action "tab only"', live ? 'OK (session live without mic)' : 'BUG no live session');
+    ok('banner action "tab only"', live ? 'OK' : 'BUG no live session');
     if (!live) await bug(page, 'tab-only', 'tab-only action did not start a session');
-    else {
-      const micBtn = await page.locator('button.mic-control').count();
-      if (micBtn) await bug(page, 'tab-only-mic', 'mic control shown though mic was denied/disabled');
-    }
+    else if (await page.getByRole('button', { name: new RegExp(`^${T.mic}`) }).count()) await bug(page, 'tab-only-mic', 'mic control shown though the mic was denied');
   }
-  // Second round on a fresh load: Retry action ("Tekrar dene") while permission is still denied.
   await page.reload(); await page.waitForSelector('h1');
-  await page.getByLabel('Mikrofon').check({ force: true }); await page.getByLabel('Toplantı sekmesi').uncheck({ force: true });
-  await page.getByRole('button', { name: /Çeviriyi başlat/ }).click(); await sleep(2500);
-  const retry = page.locator('.banner button:not([aria-label])').first();
-  if (await retry.count()) { await retry.click(); await sleep(1500); ok('denied banner action', `clicked "${await retry.innerText().catch(() => '')}"`); await shot(page, 'baseline/error-mic-denied-after-action.png'); }
+  await page.getByLabel(T.mic).check({ force: true }); await page.getByLabel(T.tab).uncheck({ force: true });
+  await startButton(page).click(); await sleep(2500);
+  const retry = page.getByRole('alert').getByRole('button', { name: T.retry });
+  if (await retry.count()) { await retry.click(); await sleep(1500); ok('denied banner Retry', 'clicked'); await shot(page, 'baseline/error-mic-denied-after-action.png'); }
   await audit(page, 'denied');
   if (w.consoleErrors.length) log(`console errors: ${w.consoleErrors.join(' | ')}`);
   await ctx.close(); await browser.close();
 }
 
 async function scenarioKeyboard(browser: Browser, url: string) {
-  const { ctx, page, w } = await newPage(browser, url, 1440, 'light');
+  const { ctx, page } = await newPage(browser, url, 1440, 'light');
   const trail: string[] = [];
-  let noFocusRing = 0;
-  for (let i = 0; i < 20; i++) {
+  let noRing = 0;
+  for (let i = 0; i < 22; i++) {
     await page.keyboard.press('Tab');
     const info = await page.evaluate(() => {
       const el = document.activeElement as HTMLElement | null;
       if (!el || el === document.body) return null;
-      const cs = getComputedStyle(el);
-      const ring = (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== 'none';
-      const sw = el.closest('label')?.querySelector('.toggle__switch');
-      const swCs = sw ? getComputedStyle(sw) : null;
-      const swRing = swCs ? (swCs.outlineStyle !== 'none' && parseFloat(swCs.outlineWidth) > 0) || swCs.boxShadow !== 'none' : false;
-      return { tag: el.tagName, label: el.getAttribute('aria-label') || el.innerText?.slice(0, 25) || el.id, ring, swRing, type: (el as HTMLInputElement).type };
+      const ringOf = (n: Element) => { const cs = getComputedStyle(n); return (cs.outlineStyle !== 'none' && parseFloat(cs.outlineWidth) > 0) || cs.boxShadow !== 'none'; };
+      const sibling = el.closest('label')?.querySelector('.toggle__switch, .segmented__label');
+      return { tag: el.tagName, label: el.getAttribute('aria-label') || el.innerText?.slice(0, 25) || el.id, ring: ringOf(el) || (sibling ? ringOf(sibling) : false) };
     });
     if (!info) continue;
-    trail.push(`${info.tag}:${info.label}${info.ring || info.swRing ? '' : ' [NO RING]'}`);
-    if (!info.ring && !info.swRing) { noFocusRing++; await shot(page, `raw-keyboard-focus-${i}.png`); }
-    if (info.type === 'checkbox' && i === 7) await shot(page, 'baseline/keyboard-focus-toggle.png');
+    trail.push(`${info.tag}:${info.label}${info.ring ? '' : ' [NO RING]'}`);
+    if (!info.ring) { noRing++; await shot(page, `raw-keyboard-focus-${i}.png`); }
   }
   log(`tab order: ${trail.join(' > ')}`);
-  if (noFocusRing) { findings.push({ scenario: 'keyboard', slug: 'no-focus-ring', detail: `${noFocusRing} focusable elements without visible focus indicator: ${trail.filter((t) => t.includes('NO RING')).join(', ')}` }); }
+  if (noRing) findings.push({ scenario: 'keyboard', slug: 'no-focus-ring', detail: `${noRing} focusable elements without a visible focus indicator: ${trail.filter((t) => t.includes('NO RING')).join(', ')}` });
   else ok('keyboard focus ring on setup', 'OK');
-  // Space toggles checkbox, Enter starts
-  await page.getByLabel('Mikrofon').focus();
-  const before = await page.getByLabel('Mikrofon').isChecked();
+
+  // Radiogroups: arrow keys move the selection.
+  const group = page.getByRole('radiogroup', { name: T.notesLanguage });
+  await group.locator('input:checked').focus();
+  await page.keyboard.press('ArrowRight');
+  ok('notes language arrow key', (await group.locator('input:checked').evaluate((e) => (e.closest('label') as HTMLElement).innerText)).trim() !== 'Türkçe' ? 'OK' : 'BUG selection did not move');
+
+  await page.getByLabel(T.mic).focus();
+  const before = await page.getByLabel(T.mic).isChecked();
   await page.keyboard.press('Space');
-  ok('Space toggles mic', (await page.getByLabel('Mikrofon').isChecked()) !== before ? 'OK' : 'BUG');
+  ok('Space toggles mic', (await page.getByLabel(T.mic).isChecked()) !== before ? 'OK' : 'BUG');
   await page.keyboard.press('Space');
-  await page.getByLabel('Çeviri dili').focus();
-  await page.keyboard.press('Enter');
-  await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 15000 }).then(() => ok('Enter in form starts session', 'OK')).catch(() => ok('Enter in form starts session', 'no live (Enter on select does not submit, may be browser behaviour)'));
-  const focused = await page.evaluate(() => document.activeElement?.tagName + ':' + (document.activeElement as HTMLElement)?.innerText?.slice(0, 30));
-  log(`focus after start: ${focused}`);
+
+  // Theme popover: opens, Escape closes and returns focus to the trigger.
+  const themeBtn = page.getByRole('button', { name: T.theme });
+  await themeBtn.focus(); await page.keyboard.press('Enter');
+  const opened = await page.getByRole('radiogroup', { name: T.theme }).count();
+  await page.keyboard.press('Escape');
+  const closed = !(await page.getByRole('radiogroup', { name: T.theme }).count());
+  const refocused = await themeBtn.evaluate((e) => e === document.activeElement);
+  ok('theme popover keyboard', opened && closed && refocused ? 'OK' : `BUG opened=${opened} closed=${closed} refocused=${refocused}`);
+
+  await startButton(page).focus(); await page.keyboard.press('Enter');
+  const live = await stopButton(page).waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+  ok('Enter on Start begins the session', live ? 'OK' : 'BUG');
   await page.keyboard.press('Escape');
   await shot(page, 'baseline/keyboard-live.png');
-  ok('Escape during live', 'pressed (no crash)');
-  if (await page.getByRole('button', { name: 'Bitir ve özetle' }).count()) {
-    await page.getByRole('button', { name: 'Bitir ve özetle' }).focus(); await page.keyboard.press('Enter');
-    await page.getByRole('heading', { name: 'Toplantı tamamlandı' }).waitFor({ timeout: 30000 }).catch(() => undefined);
-    const f2 = await page.evaluate(() => document.activeElement?.tagName + ':' + (document.activeElement as HTMLElement)?.innerText?.slice(0, 30));
-    ok('focus moves to ended heading', /H1/.test(f2) ? 'OK' : `BUG focus on ${f2}`);
-    if (!/H1/.test(f2)) findings.push({ scenario: 'keyboard', slug: 'focus-after-end', detail: `focus after end is ${f2}, expected heading` });
+  if (live) {
+    await stopButton(page).focus(); await page.keyboard.press('Enter');
+    await page.getByRole('heading', { name: T.ended }).waitFor({ timeout: 30000 }).catch(() => undefined);
+    const onH1 = await page.evaluate(() => document.activeElement?.tagName === 'H1');
+    ok('focus moves to ended heading', onH1 ? 'OK' : 'BUG');
+    if (!onH1) findings.push({ scenario: 'keyboard', slug: 'focus-after-end', detail: 'focus after end is not on the heading' });
   }
   await ctx.close();
 }
 
-
+/** 320 / 390 px live + ended audit and end-to-end latency from translation.final.pipelineMs. */
 async function scenarioNarrow(browser: Browser, url: string) {
-  // 320px live + ended, plus end-to-end latency from WS translation.final frames (pipelineMs) and DOM measurements.
   for (const [vw, scheme] of [[320, 'light'], [320, 'dark'], [390, 'light']] as const) {
     const { ctx, page, w } = await newPage(browser, url, vw, scheme);
     const pipeline: number[] = [];
     page.on('websocket', (ws) => ws.on('framereceived', (f) => {
       try { const m = JSON.parse(String(f.payload)); if (m.type === 'translation.final' && typeof m.pipelineMs === 'number') pipeline.push(m.pipelineMs); } catch { /* binary */ }
     }));
-    await page.getByRole('button', { name: /Çeviriyi başlat/ }).click();
-    await page.getByRole('button', { name: 'Bitir ve özetle' }).waitFor({ timeout: 15000 });
+    await pickNotesLanguage(page, T.both);
+    await startLive(page);
     await waitSegments(page, 4, 40000);
+    await sleep(2500);
     await shot(page, `baseline/live-${vw}-${scheme}.png`);
     await audit(page, `live-${vw}-${scheme}`);
-    const lat = await page.locator('.pill[title]').first().getAttribute('title').catch(() => null);
-    log(`latency tooltip: ${lat}; pipelineMs samples: ${pipeline.join(',')}`);
-    await page.getByRole('button', { name: 'Bitir ve özetle' }).click();
-    await page.getByRole('heading', { name: 'Öne çıkanlar' }).waitFor({ timeout: 30000 }).catch(() => undefined);
+    await stopButton(page).click();
+    await page.getByRole('heading', { name: T.keyPoints }).first().waitFor({ timeout: 30000 }).catch(() => undefined);
+    await sleep(1500);
     await shot(page, `baseline/ended-${vw}-${scheme}-narrow.png`);
     await audit(page, `ended-${vw}-${scheme}`);
-    const m = await page.evaluate(() => {
-      const t = document.querySelector('.transcript') as HTMLElement | null;
-      const cell = Array.from(document.querySelectorAll('table td')).map((c) => ({ t: (c as HTMLElement).innerText, sw: c.scrollWidth, cw: c.clientWidth }));
-      return { docH: document.documentElement.scrollHeight, tH: t?.clientHeight, tSH: t?.scrollHeight, tTop: t?.getBoundingClientRect().top, vh: innerHeight, cell };
-    });
-    log(`ended layout ${vw}: ${JSON.stringify(m)}`);
-    const clipped = m.cell.filter((c) => c.sw > c.cw);
-    if (clipped.length) await bug(page, `table-clip-${vw}`, `summary table cells overflow/wrap mid-word at ${vw}px: ${JSON.stringify(clipped)}`);
+    const clipped = await page.evaluate(() => Array.from(document.querySelectorAll('table td, table th'))
+      .map((c) => ({ t: (c as HTMLElement).innerText, sw: c.scrollWidth, cw: c.clientWidth })).filter((c) => c.sw > c.cw));
+    if (clipped.length) await bug(page, `table-clip-${vw}`, `notes table cells clipped at ${vw}px: ${JSON.stringify(clipped)}`);
     ok(`narrow ${vw} ${scheme} live+ended`, 'audited');
-    if (w.consoleErrors.length) await bug(page, `console-narrow-${vw}`, w.consoleErrors.join(' | '));
-    if (pipeline.length) { findings.push({ scenario: scenarioName, slug: 'LATENCY-INFO', detail: `pipelineMs samples (${vw}): ${pipeline.join(',')} median=${[...pipeline].sort((a, b) => a - b)[Math.floor(pipeline.length / 2)]}` }); }
+    await guard(page, w, `narrow-${vw}`)();
+    if (pipeline.length) findings.push({ scenario: scenarioName, slug: 'LATENCY-INFO', detail: `pipelineMs (${vw}): ${pipeline.join(',')} median=${[...pipeline].sort((a, b) => a - b)[Math.floor(pipeline.length / 2)]}` });
     await ctx.close();
   }
 }
@@ -500,8 +629,11 @@ async function main() {
   const want = process.argv.slice(2);
   const all: Array<[string, object | undefined, (b: Browser, u: string) => Promise<void>]> = [
     ['main', undefined, scenarioMain],
+    ['notes', undefined, scenarioNotes],
     ['translate-fail', { translateFailEvery: 2 }, scenarioTranslateFail],
-    ['summary-fail', { summaryError: 'SUMMARY_FAILED' }, scenarioSummaryFail],
+    ['notes-fail', { notesError: 'NOTES_FAILED' }, scenarioNotesFail],
+    ['notes-translate-fail', { notesTranslateError: 'NOTES_TRANSLATION_FAILED' }, scenarioNotesTranslateFail],
+    ['live-notes-fail', { liveNotesError: 'NOTES_FAILED' }, scenarioLiveNotesFail],
     ['stt-drop', { sttDropAfterMs: 5000 }, scenarioSttDrop],
     ['narrow', undefined, scenarioNarrow],
     ['keyboard', undefined, scenarioKeyboard],
@@ -519,7 +651,7 @@ async function main() {
     finally { await browser?.close(); killTree(server); await sleep(500); }
   }
   writeFileSync(join(OUT, 'findings.json'), JSON.stringify({ findings, coverage }, null, 2));
-  console.log(`\nDONE: ${findings.length} findings, written to data/ui-bugs/findings.json`);
+  console.log(`\nDONE: ${findings.length} findings, written to data/ui-review/findings.json`);
   process.exit(0);
 }
 void main();
