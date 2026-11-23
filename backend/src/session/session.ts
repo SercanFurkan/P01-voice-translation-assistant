@@ -159,7 +159,7 @@ export class Session {
 
   /**
    * @param restore  When given, the session is rebuilt read-only from disk (no STT stream, no client):
-   *                 it keeps the stored id, config, segments, summary and terminal state.
+   *                 it keeps the stored id, config, segments, notes and terminal state.
    */
   constructor(
     input: SessionConfigInput,

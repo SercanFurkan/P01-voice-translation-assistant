@@ -337,6 +337,38 @@ describe('NotesCoordinator: publish ordering (§12.2)', () => {
     expect(existsSync(join(dirOf(h), 'notes.json'))).toBe(true);
   });
 
+  it('a regenerate during a pending commit makes that commit stale: no ready status, no stale notes.ready', async () => {
+    const gen = new FakeNotesGenerator();
+    const h = await endedMeeting({ notesLanguages: ['tr'], notes: gen });
+    // Hold the persist of the first (soon stale) commit.
+    const persistGate = deferred<void>();
+    const writeNotes = h.store.writeNotes.bind(h.store);
+    let writes = 0;
+    h.store.writeNotes = async (...args: Parameters<typeof h.store.writeNotes>) => {
+      writes++;
+      if (writes === 1) await persistGate.promise;
+      return writeNotes(...args);
+    };
+    await h.session.end('user');
+    await vi.waitFor(() => expect(writes).toBe(1)); // the primary is ready and its commit awaits the disk
+    // The regenerate's own generation stays pending, so nothing fresh can be published meanwhile.
+    const regenGate = deferred<MeetingNotes>();
+    gen.impl = () => regenGate.promise;
+    const before = h.sink.messages.length;
+    expect(h.session.regenerateNotes()).toBe('started');
+    persistGate.resolve();
+    await tick(20);
+    expect(statuses(h)).toEqual(['tr:pending']);
+    const after = h.sink.messages.slice(before);
+    expect(after.some((m) => m.type === 'notes.ready')).toBe(false);
+    expect(after.filter((m) => m.type === 'notes.status').every((m) => m.type === 'notes.status' && m.notes.variants.every((v) => v.status !== 'ready'))).toBe(true);
+    // Finishing the regenerate publishes normally.
+    regenGate.resolve(fakeNotes({ sessionId: h.session.id, language: 'tr' }));
+    await h.session.settled();
+    expect(statuses(h)).toEqual(['tr:ready']);
+    expect(h.sink.ofType('notes.ready').length).toBeGreaterThan(0);
+  });
+
   it('a live draft accepted after the primary FAILED rewrites notes.md and is announced after the write', async () => {
     const gen = new FakeNotesGenerator();
     gen.impl = async () => {

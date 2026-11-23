@@ -338,11 +338,12 @@ export class NotesCoordinator {
    */
   private commit(ready?: MeetingNotes): void {
     const readyCopy = ready ? structuredClone(ready) : null;
+    const epoch = this.epoch; // a regenerate/dispose while persisting makes this commit stale
     const info = this.info(true); // the state of THIS change, not whatever it is when the disk write finishes
     this.chain = this.chain
       .then(async () => {
         await this.deps.host.persist();
-        if (this.disposed) return;
+        if (this.disposed || epoch !== this.epoch) return;
         for (const v of info.variants) if (v.status === 'ready') this.published.add(v.language);
         if (readyCopy) this.deps.host.send({ type: 'notes.ready', sessionId: this.deps.host.id, notes: readyCopy });
         this.deps.host.send({ type: 'notes.status', sessionId: this.deps.host.id, notes: info });
