@@ -1,0 +1,234 @@
+/* Live transcript. The surface is near opaque (see GlassPanel "readable"); nothing is laid over the scroller. */
+.ts {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+  --ts-original: 1.0625rem;
+  --ts-translation: 1.1875rem;
+}
+.ts[data-size='large'] {
+  --ts-original: 1.375rem;
+  --ts-translation: 1.75rem;
+}
+
+.ts-head {
+  display: none;
+  grid-template-columns: 4.25rem 1fr 1fr;
+  gap: var(--space-6);
+  padding: var(--space-3) var(--space-6);
+  border-block-end: 1px solid var(--color-border);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.8;
+}
+.ts-head .ts-tag {
+  margin-inline-start: var(--space-2);
+}
+
+.ts-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3) var(--space-4);
+}
+.ts-scroll:focus-visible {
+  box-shadow: inset var(--focus-ring);
+}
+.ts-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* ---------- row: stacked by default ---------- */
+.ts-row {
+  display: grid;
+  grid-template-areas:
+    'time'
+    'original'
+    'translation';
+  gap: var(--space-2);
+  padding: var(--space-4) 0;
+  border-block-end: 1px solid var(--color-border);
+}
+.ts-row__time {
+  grid-area: time;
+  font-size: 0.8125rem;
+  font-variant-numeric: tabular-nums;
+  opacity: 0.6;
+}
+.ts-cell {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.ts-cell[data-kind='original'] {
+  grid-area: original;
+}
+.ts-cell[data-kind='translation'] {
+  grid-area: translation;
+  padding-inline-start: var(--space-3);
+  border-inline-start: 3px solid var(--color-accent);
+}
+.ts-cell__meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.7;
+}
+.ts-cell__state {
+  font-style: italic;
+  text-transform: none;
+  letter-spacing: 0;
+}
+.ts-tag {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+.ts-text {
+  margin: 0;
+  font-size: var(--ts-original);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  opacity: 0.78;
+}
+.ts-text--translation {
+  font-size: var(--ts-translation);
+  font-weight: 600;
+  opacity: 1;
+}
+
+/* partial (open) line and translation draft: faded until the sentence is final */
+.ts-row[data-state='partial'] .ts-text,
+.ts-text[data-draft='true'] {
+  opacity: 0.5;
+}
+.ts-text[data-draft='true']::after {
+  content: '';
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-inline-start: 2px;
+  vertical-align: text-bottom;
+  background: var(--color-accent);
+  animation: ts-caret 1s steps(2, start) infinite;
+}
+@keyframes ts-caret {
+  to {
+    visibility: hidden;
+  }
+}
+
+.ts-status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  font-size: 0.9375rem;
+  opacity: 0.7;
+}
+.ts-status--failed {
+  opacity: 1;
+}
+.ts-retry {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-primary);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out);
+}
+.ts-retry:hover {
+  background: var(--color-secondary);
+}
+
+.ts-gap {
+  padding: var(--space-3) 0;
+  list-style: none;
+}
+.ts-gap [role='separator'] {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px dashed var(--color-primary);
+  border-radius: var(--radius-sm);
+  font-size: 0.875rem;
+}
+
+.ts-empty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-10) var(--space-4);
+  color: var(--color-text);
+  text-align: center;
+}
+.ts-empty svg {
+  color: var(--color-accent);
+}
+.ts-empty__title {
+  font-family: var(--font-heading);
+  font-size: 1.125rem;
+  font-weight: 700;
+}
+.ts-empty p:last-child {
+  max-width: 28rem;
+  opacity: 0.75;
+}
+
+.ts-jump {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: var(--space-4);
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+.ts-jump .mn-button {
+  pointer-events: auto;
+}
+
+/* ---------- two columns from 1024px ---------- */
+@media (min-width: 1024px) {
+  .ts-head {
+    display: grid;
+  }
+  .ts-scroll {
+    padding-inline: var(--space-6);
+  }
+  .ts-row {
+    grid-template-areas: 'time original translation';
+    grid-template-columns: 4.25rem 1fr 1fr;
+    gap: var(--space-6);
+    align-items: start;
+  }
+  .ts-row__time {
+    padding-block-start: var(--space-1);
+  }
+  .ts-cell__kind {
+    display: none;
+  }
+  .ts-cell[data-kind='translation'] {
+    padding-inline-start: var(--space-4);
+  }
+}
