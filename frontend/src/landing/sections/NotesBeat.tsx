@@ -1,3 +1,5 @@
+import { GlassPanel } from '../../components/GlassPanel';
+
 export default function NotesBeat() {
   return (
     <section className="lp-beat lp-notes" data-beat="notes" data-testid="beat-notes" aria-labelledby="notes-title">
@@ -10,22 +12,22 @@ export default function NotesBeat() {
           <p data-story="notes-line" className="lp-trans" lang="en">Selin will approve the budget.</p>
         </div>
         <div className="lp-notes__cards">
-          <article className="lp-glass lp-card" data-story="note-card">
+          <GlassPanel as="article" strength="strong" className="lp-card" data-story="note-card">
             <h3>Summary</h3>
             <p>The draft gets reviewed on Friday and the budget goes to Selin for approval.</p>
-          </article>
-          <article className="lp-glass lp-card" data-story="note-card">
+          </GlassPanel>
+          <GlassPanel as="article" strength="strong" className="lp-card" data-story="note-card">
             <h3>Decisions</h3>
             <p>Review the draft on Friday.</p>
-          </article>
-          <article className="lp-glass lp-card" data-story="note-card">
+          </GlassPanel>
+          <GlassPanel as="article" strength="strong" className="lp-card" data-story="note-card">
             <h3>Action items</h3>
             <p className="lp-action">
               <span>Selin</span>
               <span>Approve the budget</span>
               <span>Friday</span>
             </p>
-          </article>
+          </GlassPanel>
           <span className="lp-download" data-story="note-download">Download .md</span>
         </div>
       </div>
