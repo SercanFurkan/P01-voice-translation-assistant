@@ -270,7 +270,7 @@ different segments may complete out of order. `session.ended` comes after all `t
 end drains (timeout 5 s) are sent as `translation.failed` (`TRANSLATION_TIMEOUT`) before `session.ended`.
 
 ### 6.2 REST (`/api`)
-All JSON errors use the `ApiErrorResponse` shape. There is no auth in the MVP: the server binds to `127.0.0.1`, and the session id is an unguessable UUID.
+All JSON errors use the `ApiErrorResponse` shape. Accounts are planned in §13, and the current server still has no auth. It binds to `127.0.0.1`, and the session id is an unguessable UUID.
 
 | Method + path | Response | Notes |
 |---|---|---|
@@ -1227,3 +1227,60 @@ notes language is fixed during the meeting.
   default). Markdown section names follow the brief's copy (Öne çıkanlar, Kararlar, Takip işleri, Açık sorular,
   "Belirtilmedi"). The brief's mock note maps to `notes.model === "mock"`. `describeSummaryError` becomes a notes error
   describer for `NOTES_*` codes (frontend copy).
+
+## 13. Accounts (planned)
+
+Status: **planned, not implemented.** The backend team builds it from `docs/issues/auth-backend.md`. Until then the
+server has no auth (§6.2). No `backend/` change is part of the Minuvo frontend redesign.
+
+The Minuvo web frontend (branch `yeni-tasarim`) has sign up, log in and log out screens. Until these endpoints exist, they
+use an in-browser mock (`MockAuthService`: accounts in `localStorage`, demo only). The frontend reaches the real endpoints
+only through `ApiAuthService`, which calls the contract below with `credentials: 'include'`. The production build refuses
+mock auth, so the mock cannot ship silently.
+
+### 13.1 Endpoints
+
+| Method + path | Request body | Success | Errors | Notes |
+|---|---|---|---|---|
+| `POST /api/auth/signup` | `{name, email, password}` | 201 `{user:{id,name,email}}` + session cookie | 400 `INVALID_MESSAGE`, 409 `EMAIL_TAKEN` | Creates the account and logs the user in |
+| `POST /api/auth/login` | `{email, password}` | 200 `{user}` + session cookie | 401 `INVALID_CREDENTIALS` | Same response for an unknown email and a wrong password |
+| `POST /api/auth/logout` | none | 204, clears the cookie | none defined | |
+| `GET /api/auth/me` | none (cookie) | 200 `{user}` | 401 | §8 assigns no error code to this 401 (open point) |
+
+- Error bodies use `ApiErrorResponse` (§6.2).
+- `User` is `{ id: string; name: string; email: string }`. The password and the password hash are never returned.
+- Signup validation: name required, valid email, password at least 8 characters. Email is trimmed and lower-cased before
+  storage and lookup, so `" Ana@Example.com "` and `"ana@example.com"` are the same account.
+
+### 13.2 Session cookie
+
+- Attributes: `HttpOnly; SameSite=Lax; Path=/`.
+- Value: an opaque, random, server-side session id. It carries no user data and no password.
+- The cookie name is not fixed yet (the backend team chooses it).
+- `Secure` is not in the attribute list because the local demo runs over plain `http://localhost`. When the site goes online
+  over HTTPS, `Secure` must be added (open point).
+
+### 13.3 Frontend contract
+
+- `AuthService` (frontend) has `me()`, `signup()`, `login()`, `logout()`.
+- `ApiAuthService` implements it on the four endpoints above. `MockAuthService` implements it in the browser.
+- `VITE_AUTH_MODE` selects the implementation: `mock` or `api`. The production build (`build:prod`) fails when mock is requested.
+
+### 13.4 Later item: session ownership (same backend issue, separate item)
+
+Not started. It follows the four endpoints above.
+
+- A session belongs to the user who started it.
+- `/api/sessions/*` and `/ws` reject requests from any other user. The user is read from the session cookie, at the WS
+  upgrade and on each REST call. The origin check (§6.1) still applies.
+- Sessions created before this item have no owner (open point).
+- Until this item ships, the protection is the `127.0.0.1` bind and the unguessable session id (§6.2).
+
+### 13.5 Open points
+
+1. Cookie name, and `Secure` for HTTPS (§13.2).
+2. Error code for `GET /api/auth/me` 401 (§13.1).
+3. Status and error code for other users' sessions (§13.4). Proposal: 404 `NOT_FOUND` on REST, so ids are not revealed.
+4. `EMAIL_TAKEN` and `INVALID_CREDENTIALS` are not in `ErrorCode` in `shared/src/protocol.ts` yet. The architect adds them with
+   the backend work.
+5. Where users are stored. §9.4 has no database, so a user store needs a decision and a line in `docs/DECISIONS.md`.
