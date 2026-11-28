@@ -1,6 +1,6 @@
 # Minuvo frontend redesign: design
 
-Date: 2026-11-29 · Branch: `yeni-tasarim` · Status: draft, builder-checked, waiting for user approval
+Date: 2026-11-29 · Branch: `yeni-tasarim` · Status: approved by the user 2026-11-29
 
 ## 1. Intent and why
 
