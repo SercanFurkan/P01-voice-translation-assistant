@@ -6,6 +6,7 @@ import { useLeaveGuard } from './use-leave-guard';
 import { useSessionRoute } from './use-session-route';
 
 const MeetingContext = createContext<Meeting | null>(null);
+const ServicesContext = createContext<MeetingServices | null>(null);
 
 export interface MeetingProviderProps {
   services: MeetingServices;
@@ -20,10 +21,12 @@ export interface MeetingProviderProps {
 export function MeetingProvider({ services, children }: MeetingProviderProps) {
   const meeting = useMeeting(services);
   return (
-    <MeetingContext.Provider value={meeting}>
-      <RouteLifecycle />
-      {children}
-    </MeetingContext.Provider>
+    <ServicesContext.Provider value={services}>
+      <MeetingContext.Provider value={meeting}>
+        <RouteLifecycle />
+        {children}
+      </MeetingContext.Provider>
+    </ServicesContext.Provider>
   );
 }
 
@@ -37,4 +40,11 @@ export function useMeetingContext(): Meeting {
   const meeting = useContext(MeetingContext);
   if (!meeting) throw new Error('useMeetingContext must be used inside MeetingProvider');
   return meeting;
+}
+
+/** The injected services (browser capability checks for the setup screen). */
+export function useMeetingServices(): MeetingServices {
+  const services = useContext(ServicesContext);
+  if (!services) throw new Error('useMeetingServices must be used inside MeetingProvider');
+  return services;
 }
