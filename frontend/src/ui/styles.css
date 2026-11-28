@@ -153,14 +153,16 @@ strong { font-weight: var(--weight-semibold); }
 @keyframes pulse { 50% { opacity: 0.45; } }
 
 .app-main {
+  --main-pad-top: clamp(1.25rem, 3vw, 2.5rem);
   width: 100%;
   max-width: var(--content-max);
   min-width: 0;
-  padding: clamp(1.25rem, 3vw, 2.5rem) var(--gutter) 3rem;
+  padding: var(--main-pad-top) var(--gutter) 3rem;
   margin-inline: auto;
   animation: fade-in var(--dur-base) var(--ease-out);
 }
-.app[data-screen='live'] .app-main { padding-bottom: calc(var(--dock-h) + 2rem + env(safe-area-inset-bottom)); }
+/* The live session itself reaches the viewport bottom and keeps its own dock clearance (see .live-session). */
+.app[data-screen='live'] .app-main { padding-bottom: 0; }
 @keyframes fade-in { from { opacity: 0; } }
 .card, .panel {
   background: var(--surface);
@@ -375,7 +377,19 @@ strong { font-weight: var(--weight-semibold); }
 /* ---------- Live ---------- */
 .live-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.5rem; }
 .live-layout--notes { grid-template-columns: minmax(0, 1fr) var(--side-panel); }
-.live-session { display: grid; gap: 0.75rem; min-width: 0; align-content: start; }
+/*
+ * UB-07: the live session fills the viewport below the sticky app bar and the transcript takes the
+ * remaining height, so the bottom edge of the transcript scroller is the viewport bottom however tall
+ * the heading and banners above it are. Its padding-bottom then always lies under the floating dock.
+ * (A fixed height such as "100dvh - 11rem" pushed the scroller below the fold on narrow screens,
+ * where the heading wraps and banners stack, so auto-follow ended the last line behind the dock.)
+ */
+.live-session {
+  display: flex; flex-direction: column; gap: 0.75rem; min-width: 0;
+  min-height: calc(100dvh - var(--appbar-h) - 1px - var(--main-pad-top));
+}
+.live-session > .transcript-wrap { display: flex; flex-direction: column; flex: 1 1 0; min-height: 18rem; }
+.live-session .transcript { flex: 1 1 auto; height: auto; min-height: 0; }
 .live-heading { display: flex; justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 0.75rem 1rem; }
 .live-heading h1 { font-size: 2rem; }
 .session-direction { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; margin-top: 0.4rem; color: var(--text-muted); font-size: var(--text-sm); font-weight: var(--weight-medium); }
@@ -401,13 +415,16 @@ strong { font-weight: var(--weight-semibold); }
 .transcript-wrap { position: relative; }
 .transcript {
   container: transcript / inline-size;
-  height: calc(100dvh - var(--appbar-h) - 11rem);
-  min-height: 18rem;
+  /* Live height comes from the .live-session flex column; the finished view grows with the page. */
   overflow: auto;
   scrollbar-gutter: stable;
   scroll-padding-block-start: 2.75rem;
-  scroll-padding-block-end: calc(var(--dock-h) + 2.5rem);
-  padding-bottom: calc(var(--dock-h) + 2.5rem);
+  /*
+   * Dock footprint is 1rem + its height + safe area (see .dock-wrap); keep a further 1.5rem gap.
+   * --dock-block is the dock's measured height (use-dock-height.ts); it is taller than --dock-h when it wraps.
+   */
+  scroll-padding-block-end: calc(var(--dock-block, var(--dock-h)) + 2.5rem + env(safe-area-inset-bottom));
+  padding-bottom: calc(var(--dock-block, var(--dock-h)) + 2.5rem + env(safe-area-inset-bottom));
   border: var(--hairline);
   border-radius: var(--radius-card);
   background: var(--surface-sunken);
@@ -454,7 +471,7 @@ strong { font-weight: var(--weight-semibold); }
 .gap > div { display: flex; align-items: center; justify-content: center; gap: 0.5rem; color: var(--text-faint); font-size: 0.8125rem; }
 .gap > div::before, .gap > div::after { flex: 1; border-top: 1px dashed var(--border-strong); content: ''; }
 .jump-live {
-  position: absolute; z-index: var(--z-dock); inset-inline: 0; inset-block-end: calc(var(--dock-h) + 2rem);
+  position: absolute; z-index: var(--z-dock); inset-inline: 0; inset-block-end: calc(var(--dock-block, var(--dock-h)) + 2rem + env(safe-area-inset-bottom));
   width: fit-content; min-height: 2.25rem; margin-inline: auto; box-shadow: var(--shadow-dock);
   animation: pop-up var(--dur-base) var(--ease-out);
 }
@@ -502,7 +519,7 @@ strong { font-weight: var(--weight-semibold); }
 
 /* ---------- Live notes ---------- */
 .live-aside { position: sticky; inset-block-start: calc(var(--appbar-h) + 1rem); align-self: start; max-height: calc(100dvh - var(--appbar-h) - 2rem); overflow: auto; padding: 1.1rem; border: var(--hairline); border-radius: var(--radius-card); background: var(--surface); }
-.live-aside--stacked { position: static; max-height: none; margin-bottom: calc(var(--dock-h) + 2rem); }
+.live-aside--stacked { position: static; max-height: none; margin-bottom: calc(var(--dock-block, var(--dock-h)) + 2rem + env(safe-area-inset-bottom)); }
 .live-notes { display: grid; gap: 0.9rem; }
 .live-notes__header { display: flex; justify-content: space-between; align-items: baseline; gap: 0.5rem; }
 .live-notes__header h2 { display: flex; align-items: center; gap: 0.5rem; }

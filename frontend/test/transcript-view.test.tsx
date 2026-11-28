@@ -4,6 +4,8 @@ import type { TranscriptPartial } from '@p01/shared';
 import { LANGUAGES } from '@p01/shared';
 import { TranscriptView, type TranscriptViewProps } from '../src/ui/TranscriptView';
 import { segment } from './fixtures';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 
 const base: TranscriptViewProps = { segments: [], partial: null, draft: null, gaps: [], languages: LANGUAGES };
 
@@ -191,6 +193,58 @@ describe('TranscriptView auto-scroll', () => {
     layout.scrollHeight = 1800; // following again
     rerender(<TranscriptView {...base} segments={[segment(0), segment(1), segment(2)]} />);
     expect(layout.scrollTop).toBe(1800);
+  });
+
+  it('re-pins to the end when the scroller is resized while following (UB-07)', () => {
+    const callbacks: Array<() => void> = [];
+    const observed: Element[] = [];
+    const disconnect = vi.fn();
+    class FakeResizeObserver {
+      constructor(callback: () => void) { callbacks.push(callback); }
+      observe(el: Element) { observed.push(el); }
+      unobserve() {}
+      disconnect = disconnect;
+    }
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    try {
+      const { rerender } = render(<TranscriptView {...base} segments={[segment(0)]} />);
+      const log = screen.getByRole('log');
+      expect(observed).toContain(log);
+      const layout = mockLayout(log, { scrollHeight: 1000, clientHeight: 300, scrollTop: 700 });
+
+      // A banner appears above: the scroller gets shorter, so the old scrollTop no longer reaches the end.
+      layout.clientHeight = 240;
+      callbacks.forEach((cb) => cb());
+      expect(layout.scrollTop).toBe(1000);
+
+      // Not while the reader has scrolled up.
+      layout.scrollTop = 100;
+      fireEvent.scroll(log);
+      layout.clientHeight = 300;
+      callbacks.forEach((cb) => cb());
+      expect(layout.scrollTop).toBe(100);
+
+      // The finished transcript is not followed any more.
+      rerender(<TranscriptView {...base} segments={[segment(0)]} mode="finished" />);
+      expect(disconnect).toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('live layout CSS: the transcript fills the viewport-high session and clears the dock (UB-07)', () => {
+    // Read from disk: vitest stubs CSS imports (even ?raw) to an empty string.
+    const css = readFileSync(resolve(__dirname, '../src/ui/styles.css'), 'utf8').replace(/\s+/g, ' ');
+    // The session reaches the viewport bottom regardless of heading/banner height ...
+    expect(css).toMatch(/\.live-session \{[^}]*flex-direction: column;[^}]*min-height: calc\(100dvh - var\(--appbar-h\)/);
+    expect(css).toMatch(/\.live-session > \.transcript-wrap \{[^}]*flex: 1 1 0;/);
+    expect(css).toMatch(/\.live-session \.transcript \{[^}]*height: auto;/);
+    // ... no fixed "100dvh - N rem" guess on the scroller itself ...
+    expect(css).not.toMatch(/\.transcript \{[^}]*height: calc\(100dvh/);
+    // ... and its bottom padding is larger than the dock footprint (1rem offset + measured dock height + safe area).
+    expect(css).toMatch(/\.transcript \{[^}]*padding-bottom: calc\(var\(--dock-block, var\(--dock-h\)\) \+ 2\.5rem \+ env\(safe-area-inset-bottom\)\);/);
+    expect(css).toMatch(/\.jump-live \{[^}]*inset-block-end: calc\(var\(--dock-block, var\(--dock-h\)\) \+ 2rem/);
+    expect(css).toMatch(/\.dock-wrap \{[^}]*inset-block-end: calc\(1rem \+ env\(safe-area-inset-bottom\)\);/);
   });
 
   it('hides the jump button once the reader returns to the bottom', () => {
