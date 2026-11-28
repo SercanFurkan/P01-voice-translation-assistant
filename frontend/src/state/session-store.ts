@@ -319,8 +319,20 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
     case 'local/session-info': {
       const info = action.info;
       const finished = info.state === 'ended' || info.state === 'failed';
+      // A session opened by URL (nothing in memory yet): adopt its identity, and mark the
+      // connection closed so the REST fallback keeps polling notes that are still pending.
+      const adopt =
+        state.sessionId === null
+          ? {
+              sessionId: info.sessionId,
+              config: info.config,
+              startedAt: info.startedAt,
+              connection: finished ? ('closed' as const) : state.connection,
+            }
+          : {};
       return {
         ...state,
+        ...adopt,
         downloads: info.downloads,
         notes: info.notes,
         finalNotes: onlyReady(state.finalNotes, info.notes),

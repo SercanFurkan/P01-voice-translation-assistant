@@ -2,6 +2,7 @@ import { createBrowserRouter, createMemoryRouter, Outlet, type RouteObject } fro
 import { AuthProvider } from './auth/auth-context';
 import type { AuthMode } from './auth/auth-mode';
 import type { AuthService } from './auth/auth-service';
+import { MeetingProvider } from './meeting/meeting-context';
 import { RedirectIfAuthenticated, RequireAuth } from './auth/require-auth';
 import type { MeetingServices } from './state/services';
 import AppHomePage from './pages/AppHomePage';
@@ -52,7 +53,9 @@ export function createAppRouter(opts: AppRouterOptions) {
           path: '/app',
           element: (
             <RequireAuth>
-              <AppLayout />
+              <MeetingProvider services={opts.services}>
+                <AppLayout />
+              </MeetingProvider>
             </RequireAuth>
           ),
           children: [
