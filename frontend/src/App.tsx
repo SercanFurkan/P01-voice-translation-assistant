@@ -22,6 +22,7 @@ import {
 import { SetupPanel, validateSetup } from './ui/SetupPanel';
 import { StatusBar } from './ui/StatusBar';
 import { TranscriptView } from './ui/TranscriptView';
+import { useDockHeight } from './ui/use-dock-height';
 import { useMediaQuery } from './ui/use-media-query';
 import { useTheme } from './ui/use-theme';
 
@@ -82,6 +83,10 @@ export function App({ services }: { services: MeetingServices }) {
   const screen = showSetup ? 'setup' : finished ? 'finished' : 'live';
   const heading = useRef<HTMLHeadingElement>(null);
   const previousScreen = useRef(screen);
+  const appRoot = useRef<HTMLDivElement>(null);
+  const dockWrap = useRef<HTMLDivElement>(null);
+  // The transcript's bottom clearance and the jump button follow the dock's real (possibly wrapped) height.
+  useDockHeight(appRoot, dockWrap, screen === 'live');
   useEffect(() => {
     if (previousScreen.current !== screen) heading.current?.focus();
     previousScreen.current = screen;
@@ -135,7 +140,7 @@ export function App({ services }: { services: MeetingServices }) {
     state.phase === 'live' && meeting.sources.tab && meeting.sources.mic && !meeting.micMuted && !headphonesDismissed;
 
   return (
-    <div className="app" data-screen={screen}>
+    <div ref={appRoot} className="app" data-screen={screen}>
       <a className="skip-link" href="#main-content">{copy.app.skip}</a>
       <AppBar
         phase={state.phase}
@@ -213,8 +218,7 @@ export function App({ services }: { services: MeetingServices }) {
                   }
                 />
               )}
-              {stackedPanel && <aside className="live-aside live-aside--stacked">{notesPanel}</aside>}
-              <div className={`dock-wrap${dockedPanel ? ' dock-wrap--notes' : ''}`}>
+              <div ref={dockWrap} className={`dock-wrap${dockedPanel ? ' dock-wrap--notes' : ''}`}>
                 <SessionToolbar
                   stage={stage}
                   progress={ending ? copy.live.ending : starting ? (meeting.starting ? copy.live.requesting : copy.live.connecting) : undefined}
@@ -233,7 +237,8 @@ export function App({ services }: { services: MeetingServices }) {
               </div>
             </section>
             {dockedPanel && <aside className="live-aside">{notesPanel}</aside>}
-
+            {/* Outside the session so it never shrinks the viewport-high transcript (UB-07); the page scrolls to it. */}
+            {stackedPanel && <aside className="live-aside live-aside--stacked">{notesPanel}</aside>}
           </div>
         )}
       </main>

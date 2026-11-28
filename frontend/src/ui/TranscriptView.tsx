@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { LanguageCode, LanguageInfo, TranscriptPartial, TranscriptSegment } from '@p01/shared';
 import { canRetryTranslation, formatClock, type AudioGapMarker, type TranslationDraft } from '../state/session-store';
 import { copy } from './copy';
@@ -143,6 +143,18 @@ export function TranscriptView({
   useLayoutEffect(() => {
     if (!finished && following.current) scrollToEnd();
   }, [finished, segments, partial, draft, gaps, scrollToEnd]);
+
+  // The scroller's height follows the space left below the heading and banners; when that changes
+  // (a banner appears or is dismissed, the viewport rotates) keep the newest line pinned to the end.
+  useEffect(() => {
+    const element = scroller.current;
+    if (finished || !element || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => {
+      if (following.current) scrollToEnd();
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [finished, scrollToEnd]);
 
   function onScroll() {
     const element = scroller.current;

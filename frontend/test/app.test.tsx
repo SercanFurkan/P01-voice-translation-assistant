@@ -808,6 +808,11 @@ describe('App: live notes panel', () => {
     await startSession(h);
     serve(final(0), liveMessage);
     expect(screen.getByText('Takvim gözden geçirildi')).toBeTruthy();
+    // UB-07: the stacked panel sits after the session, never inside the viewport-high transcript column.
+    const aside = screen.getByText('Takvim gözden geçirildi').closest('aside') as HTMLElement;
+    expect(aside.classList.contains('live-aside--stacked')).toBe(true);
+    expect(aside.closest('.live-session')).toBeNull();
+    expect(aside.previousElementSibling?.classList.contains('live-session')).toBe(true);
     const toggle = screen.getByRole('button', { name: 'Canlı notlar' });
     expect(toggle.getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(toggle);
