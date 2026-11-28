@@ -1,0 +1,124 @@
+.auth-page {
+  min-height: 100dvh;
+  display: grid;
+  place-items: center;
+  padding: var(--space-6) var(--space-4);
+  background:
+    radial-gradient(60rem 34rem at 15% -10%, rgb(170 99 35 / 0.35), transparent 70%),
+    radial-gradient(48rem 30rem at 100% 110%, rgb(44 182 158 / 0.14), transparent 70%),
+    var(--color-bg);
+}
+
+.auth-card {
+  width: min(100%, 26rem);
+  padding: var(--space-8) var(--space-7);
+  border-radius: var(--radius-lg);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.auth-card__logo {
+  align-self: flex-start;
+  color: var(--color-text);
+  text-decoration: none;
+  border-radius: var(--radius-sm);
+}
+
+.auth-card__logo:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 4px;
+}
+
+.auth-card__title {
+  margin: var(--space-2) 0 0;
+  font-family: var(--font-heading);
+  font-size: 1.75rem;
+  line-height: 1.2;
+}
+
+.auth-card__intro {
+  margin: calc(var(--space-2) * -1) 0 0;
+  opacity: 0.8;
+}
+
+.auth-card__badge {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  align-self: flex-start;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  font-size: 0.875rem;
+}
+
+.auth-card__badge-note {
+  opacity: 0.7;
+}
+
+.auth-card__badge-note::before {
+  content: '\00b7';
+  margin-right: var(--space-2);
+}
+
+.auth-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.auth-form__error {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: rgb(14 9 6 / 0.5);
+}
+
+.auth-form__error a,
+.auth-card__footer a {
+  color: var(--color-accent);
+  font-weight: 700;
+}
+
+.auth-form .mn-button {
+  width: 100%;
+  justify-content: center;
+}
+
+.auth-card__footer {
+  margin: 0;
+  opacity: 0.85;
+}
+
+.auth-toggle {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.auth-toggle:hover {
+  background: rgb(252 239 230 / 0.08);
+}
+
+.auth-toggle:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+@media (max-width: 480px) {
+  .auth-card {
+    padding: var(--space-7) var(--space-5);
+  }
+}
