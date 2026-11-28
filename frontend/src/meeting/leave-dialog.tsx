@@ -1,31 +1,24 @@
-import { useEffect, useRef } from 'react';
+import { Button } from '../components/Button';
+import { Dialog } from '../components/Dialog';
 
 export interface LeaveDialogProps {
   onConfirm(): void;
   onCancel(): void;
 }
 
-/** "End the meeting?" confirmation shown by the leave guard. */
+/** "End the meeting?" confirmation shown by the leave guard. Focus starts on the safe choice. */
 export function LeaveDialog({ onConfirm, onCancel }: LeaveDialogProps) {
-  const keepRef = useRef<HTMLButtonElement>(null);
-  useEffect(() => keepRef.current?.focus(), []);
-
   return (
-    <div
-      role="alertdialog"
-      aria-modal="true"
-      aria-labelledby="leave-title"
-      aria-describedby="leave-body"
-      onKeyDown={(event) => event.key === 'Escape' && onCancel()}
-    >
-      <h2 id="leave-title">End the meeting?</h2>
-      <p id="leave-body">Leaving now stops listening. Your notes will still be written.</p>
-      <button type="button" ref={keepRef} onClick={onCancel}>
-        Keep meeting
-      </button>
-      <button type="button" onClick={onConfirm}>
-        End meeting
-      </button>
-    </div>
+    <Dialog open role="alertdialog" title="End the meeting?" onCancel={onCancel}>
+      <p>Leaving now stops listening. Your notes will still be written.</p>
+      <div style={{ display: 'flex', gap: 'var(--space-3)', justifyContent: 'flex-end', flexWrap: 'wrap' }}>
+        <Button variant="secondary" data-autofocus onClick={onCancel}>
+          Keep meeting
+        </Button>
+        <Button variant="primary" onClick={onConfirm}>
+          End meeting
+        </Button>
+      </div>
+    </Dialog>
   );
 }
