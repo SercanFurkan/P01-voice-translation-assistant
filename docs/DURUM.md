@@ -8,6 +8,9 @@ Son güncelleme 2026-11-29. Dal `yeni-tasarim` (push yok). Kaldığımız yer a�
 - Bitti: Task 1–11 (altyapı, demo hesaplar ve build guard, toplantı sağlayıcısı, UI kit, giriş/kayıt, uygulama kabuğu, kurulum, canlı ekran, bitiş/notlar, landing v2 three.js laptop sahnesi). Task 3 (auth sözleşmesi §13 + `docs/issues/auth-backend.md` taslağı, GitHub'a açılmadı).
 - Doğrulama: `npm test` 905/905, `npm run typecheck` ve `npm run build` yeşil (2026-11-29).
 - Kalan: Task 12 (yeni e2e akışı + 390/1440 ekran görüntüleri, eski `tests/e2e/explore.e2e.ts` değişecek), Task 13 (her ekran `critique-screen` ≥ 8/10), Task 14 (kod incelemesi, README).
+- Kullanıcı geri bildirimi (2026-11-29 gece), yarın ilk iş:
+  1. Localhost'ta gördüğü sayfa, ekip üyelerinin headless ekran görüntülerine benzemiyor; bir şey doğru çalışmıyor. Önce `npm run dev` ile açıp gerçek tarayıcıda (konsol hataları, WebGL, sayfa sayfa) neyin farklı olduğu teşhis edilecek. Olası neden: sunucu landing v2 yarım haldeyken açılmıştı; ayrıca gerçek GPU'da hiç denenmedi.
+  2. Renkler daha açık olacak: stil kilidi (koyu "Ember Glass") yeniden ele alınacak, tastemaker ile açık bir palet üretilip kullanıcıya gösterilecek.
 - Bilinen notlar: landing laptopu referans kadar gerçekçi değil (tuş ızgarası, çerçeve); gerçek GPU'da görsel kontrol yapılmadı. Backend'e dokunulmadı. Çalıştırma: `npm run dev` → http://localhost:5173 (mock mod).
 
 ---
