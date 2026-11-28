@@ -8,7 +8,7 @@ const tsxCli = fileURLToPath(new URL('../../node_modules/tsx/dist/cli.mjs', impo
 
 /** Starts the real entry point (src/main.ts) as a child process and drives it over HTTP + SIGTERM. */
 describe('main.ts (real process)', () => {
-  it('starts in mock mode without .env, serves the API, never prints keys, exits 0 on SIGTERM', async () => {
+  it('starts in mock mode without .env, serves the API, never prints keys, exits 0 on SIGTERM (POSIX)', async () => {
     const child = spawn(process.execPath, [tsxCli, 'src/main.ts'], {
       cwd: backendDir,
       env: {
@@ -45,8 +45,13 @@ describe('main.ts (real process)', () => {
       expect(health).toMatchObject({ status: 'ok', services: { stt: { mode: 'mock' }, translator: { mode: 'mock' } } });
 
       child.kill('SIGTERM');
-      expect(await exited).toBe(0);
-      expect(out).toContain('shutting down');
+      const code = await exited;
+      // Windows has no POSIX signals: kill() terminates the child outright, so its SIGTERM
+      // handler never runs and there is no exit code or shutdown log to check.
+      if (process.platform !== 'win32') {
+        expect(code).toBe(0);
+        expect(out).toContain('shutting down');
+      }
       expect(out).not.toContain('PROCESSLEAKTEST');
     } finally {
       child.kill('SIGKILL');

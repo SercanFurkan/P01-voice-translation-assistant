@@ -1,0 +1,3 @@
+# Test fixtures are compared with LF output (golden files, file hashes), so keep LF on every OS.
+backend/test/fixtures/** text eol=lf
+tests/fixtures/** text eol=lf

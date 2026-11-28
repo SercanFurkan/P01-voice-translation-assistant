@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { silentLogger } from '../src/log';
@@ -117,20 +117,22 @@ describe('SessionStore', () => {
     expect(loaded!.segments.find((s) => s.id === 'seg-000005')!.translation!.status).toBe('failed'); // pending -> interrupted
   });
 
-  it.skipIf(process.getuid?.() === 0)('write failures resolve false, mark the store dirty and call the hook once per failure; rewrite repairs', async () => {
+  it('write failures resolve false, mark the store dirty and call the hook once per failure; rewrite repairs', async () => {
     const root = makeTmpDir();
     const onWriteError = vi.fn();
     const store = new SessionStore(root, silentLogger, { onWriteError });
-    mkdirSync(dirOf(root), { recursive: true });
-    chmodSync(dirOf(root), 0o500); // read-only directory
+    const segmentsPath = join(dirOf(root), 'segments.jsonl');
+    // A directory where the file should be makes the write fail on every OS and for every user.
+    mkdirSync(segmentsPath, { recursive: true });
     const ok = await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!);
     expect(ok).toBe(false);
     expect(store.isDirty(SAMPLE_ID)).toBe(true);
     expect(onWriteError).toHaveBeenCalledTimes(1);
 
-    chmodSync(dirOf(root), 0o700);
+    rmdirSync(segmentsPath);
     expect(await store.rewriteSegments(SAMPLE_ID, [SAMPLE_SEGMENTS[0]!])).toBe(true);
     expect(store.isDirty(SAMPLE_ID)).toBe(false);
-    expect(existsSync(join(dirOf(root), 'segments.jsonl'))).toBe(true);
+    expect(existsSync(segmentsPath)).toBe(true);
+    expect(statSync(segmentsPath).isFile()).toBe(true);
   });
 });

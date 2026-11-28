@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, NotesRequestAccepted, NotesResponse, SpeechServices } from '@p01/shared';
 import type { RunningApp } from '../src/app';
@@ -7,7 +8,7 @@ import { startTestApp } from './helpers/app';
 import { FakeNotesGenerator, FakeNotesTranslator, createFakeServices, fakeNotes } from './helpers/fake-services';
 import { CapturingSink, FakeStt, deferred, err, tick } from './helpers/fakes';
 
-const LEGACY_DIR = new URL('./fixtures/legacy-v1/', import.meta.url).pathname;
+const LEGACY_DIR = fileURLToPath(new URL('./fixtures/legacy-v1/', import.meta.url));
 
 interface Ctx {
   app: RunningApp;

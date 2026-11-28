@@ -1,5 +1,6 @@
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { silentLogger } from '../src/log';
 import { convertLegacySession } from '../src/storage/legacy';
@@ -7,7 +8,7 @@ import { SessionStore } from '../src/storage/session-store';
 import { READY_INFO, SAMPLE_ID, SAMPLE_LIVE, SAMPLE_NOTES_EN, SAMPLE_NOTES_TR, sampleView } from './helpers/sample';
 import { makeTmpDir } from './helpers/tmp';
 
-const FIXTURES = new URL('./fixtures/legacy-v1/', import.meta.url).pathname;
+const FIXTURES = fileURLToPath(new URL('./fixtures/legacy-v1/', import.meta.url));
 const LEGACY = (n: number): string => `aaaaaaaa-0000-4000-8000-00000000000${n}`;
 
 /** Copy a legacy fixture folder into a fresh data dir; returns the store and the session folder. */

@@ -1,13 +1,14 @@
 import { createHash } from 'node:crypto';
 import { cp, mkdir, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { NotesResponse, SessionInfoResponse } from '@p01/shared';
 import { expect, it } from 'vitest';
 import { boot, getDownload, getJson, request } from './meeting-harness';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 
-const FIXTURES = new URL('../fixtures/legacy-v1/', import.meta.url).pathname;
+const FIXTURES = fileURLToPath(new URL('../fixtures/legacy-v1/', import.meta.url));
 const READY = 'bbbbbbbb-0000-4000-8000-000000000001';
 const FAILED = 'bbbbbbbb-0000-4000-8000-000000000002';
 const INTERRUPTED = 'bbbbbbbb-0000-4000-8000-000000000003';
