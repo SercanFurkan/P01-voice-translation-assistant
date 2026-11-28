@@ -154,3 +154,19 @@ Ownership and outputs
 Component breakdown and file names under `frontend/src/` (outside the kept engine folders), exact copy below the hero
 headline, icon set (one set, consistent), spacing tokens, the exact scroll choreography inside each beat, and how the logo
 mark is drawn (two overlapping rings, amber and jade, as in the direction mockup).
+
+## 13. Landing revision (user request, 2026-11-29)
+
+Replaces the beat list in §6. Reference: the motion language of https://rbp-genai-template.vercel.app/ (studied only; its code and
+assets are "All rights reserved" and are not copied). Not going online for now; first audience is a teacher demo.
+
+1. Hero: full-bleed WebGL flowing light (own shader, amber and jade on the ember background), centred headline
+   "Speak Turkish. Read English. Leave with the decisions.", Sign up / Log in. The laptop's lid edge peeks in at the bottom.
+2. Laptop (pinned): a laptop drawn in code with three.js (no downloaded model), a giant "Minuvo" wordmark behind it.
+   On scroll it rises, the lid opens and the camera moves toward the screen; the screen plays the live caption demo
+   (Turkish line, English line under it). Ends by handing over to a crisp DOM caption card. "Half the room missed what was
+   decided." appears as the lead-in line.
+3. Features (pinned): left, a heading and four items (Live transcript, Instant translation, Decisions and action items,
+   Notes you can download); the active item follows scroll; right, a tilted glass card (CSS 3D) shows that item's real UI.
+4. Close: "Your next meeting, written down." Create your account. Footer.
+No fake customer logos, no light-speed streaks. WebGL missing or reduced motion → static version with the same content.
