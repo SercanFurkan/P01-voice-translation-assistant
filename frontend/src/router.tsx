@@ -1,4 +1,8 @@
-import { createBrowserRouter, createMemoryRouter, type RouteObject } from 'react-router';
+import { createBrowserRouter, createMemoryRouter, Outlet, type RouteObject } from 'react-router';
+import { AuthProvider } from './auth/auth-context';
+import type { AuthMode } from './auth/auth-mode';
+import type { AuthService } from './auth/auth-service';
+import { RedirectIfAuthenticated, RequireAuth } from './auth/require-auth';
 import type { MeetingServices } from './state/services';
 import AppHomePage from './pages/AppHomePage';
 import AppLayout from './pages/app-layout';
@@ -11,25 +15,55 @@ import SignupPage from './pages/SignupPage';
 
 export interface AppRouterOptions {
   services: MeetingServices;
+  auth: AuthService;
+  /** Overrides the mode derived from the service type (mock service means "mock"). */
+  authMode?: AuthMode;
   /** Tests only: render with an in-memory history instead of the browser URL. */
   initialEntries?: string[];
 }
 
 export function createAppRouter(opts: AppRouterOptions) {
   const routes: RouteObject[] = [
-    { path: '/', element: <LandingPage /> },
-    { path: '/signup', element: <SignupPage /> },
-    { path: '/login', element: <LoginPage /> },
     {
-      path: '/app',
-      element: <AppLayout />,
+      element: (
+        <AuthProvider service={opts.auth} mode={opts.authMode}>
+          <Outlet />
+        </AuthProvider>
+      ),
       children: [
-        { index: true, element: <AppHomePage /> },
-        { path: 'new', element: <SetupPage /> },
-        { path: 'meeting/:sessionId', element: <MeetingPage /> },
+        { path: '/', element: <LandingPage /> },
+        {
+          path: '/signup',
+          element: (
+            <RedirectIfAuthenticated>
+              <SignupPage />
+            </RedirectIfAuthenticated>
+          ),
+        },
+        {
+          path: '/login',
+          element: (
+            <RedirectIfAuthenticated>
+              <LoginPage />
+            </RedirectIfAuthenticated>
+          ),
+        },
+        {
+          path: '/app',
+          element: (
+            <RequireAuth>
+              <AppLayout />
+            </RequireAuth>
+          ),
+          children: [
+            { index: true, element: <AppHomePage /> },
+            { path: 'new', element: <SetupPage /> },
+            { path: 'meeting/:sessionId', element: <MeetingPage /> },
+          ],
+        },
+        { path: '*', element: <NotFoundPage /> },
       ],
     },
-    { path: '*', element: <NotFoundPage /> },
   ];
   return opts.initialEntries
     ? createMemoryRouter(routes, { initialEntries: opts.initialEntries })

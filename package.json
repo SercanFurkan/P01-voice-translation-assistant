@@ -19,7 +19,8 @@
     "test:watch": "vitest",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "dev": "concurrently -k -n backend,frontend -c blue,green \"npm run dev -w backend\" \"npm run dev -w frontend\"",
-    "build": "npm run build -w frontend --if-present",
+    "build": "npm run build -w frontend --if-present -- --mode demo",
+    "build:prod": "npm run build -w frontend -- --mode production",
     "start": "npm run build && npm run start -w backend"
   },
   "devDependencies": {
