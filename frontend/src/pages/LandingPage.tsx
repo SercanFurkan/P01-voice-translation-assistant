@@ -1,24 +1,33 @@
-import { useRef } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import '../landing/landing.css';
 import Close from '../landing/sections/Close';
+import Features from '../landing/sections/Features';
 import Footer from '../landing/sections/Footer';
-import Hero from '../landing/sections/Hero';
-import HowItWorks from '../landing/sections/HowItWorks';
-import NotesBeat from '../landing/sections/NotesBeat';
-import Problem from '../landing/sections/Problem';
-import Solution from '../landing/sections/Solution';
-import { useScrollStory } from '../landing/use-scroll-story';
+import Stage from '../landing/sections/Stage';
+import { loadScene } from '../landing/scene/load-scene';
+import type { SceneFactory } from '../landing/types';
+import { useLandingStory, type LandingMode } from '../landing/use-landing-story';
 
-export default function LandingPage() {
+function prefersReducedMotion(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
+interface LandingPageProps {
+  /** Injected in tests. Defaults to the lazy three.js scene. */
+  sceneFactory?: SceneFactory;
+}
+
+export default function LandingPage({ sceneFactory = loadScene }: LandingPageProps) {
   const rootRef = useRef<HTMLElement>(null);
-  useScrollStory(rootRef);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [mode, setMode] = useState<LandingMode>(() => (prefersReducedMotion() ? 'static' : 'story'));
+  const fallback = useCallback(() => setMode('static'), []);
+  useLandingStory({ rootRef, canvasRef, mode, factory: sceneFactory, onFallback: fallback });
+
   return (
-    <main className="lp" ref={rootRef} data-story-root>
-      <Hero />
-      <Problem />
-      <Solution />
-      <HowItWorks />
-      <NotesBeat />
+    <main className="lp" ref={rootRef} data-motion={mode}>
+      <Stage ref={canvasRef} story={mode === 'story'} />
+      <Features />
       <Close />
       <Footer />
     </main>

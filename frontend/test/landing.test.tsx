@@ -1,51 +1,70 @@
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { featureProgress } from '../src/landing/feature-progress';
+import { createRenderGate } from '../src/landing/scene/render-gate';
+import { DEMO_CYCLE, DEMO_LINES, demoFrame } from '../src/landing/scene/screen-demo';
+import type { LandingScene, SceneFactory } from '../src/landing/types';
 import LandingPage from '../src/pages/LandingPage';
 
 function stubMatchMedia(reduce: boolean) {
-  vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query.includes('prefers-reduced-motion: reduce') ? reduce : !reduce && query.includes('no-preference'),
-    media: query,
-    onchange: null,
-    addEventListener: () => {},
-    removeEventListener: () => {},
-    addListener: () => {},
-    removeListener: () => {},
-    dispatchEvent: () => false,
-  }));
+  vi.stubGlobal('matchMedia', (query: string) => {
+    let matches = false;
+    if (query.includes('prefers-reduced-motion: reduce')) matches = reduce;
+    else if (query.includes('min-width')) matches = true;
+    return {
+      matches,
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => false,
+    };
+  });
 }
 
-function renderLanding() {
+function fakeScene() {
+  const setState = vi.fn<LandingScene['setState']>();
+  const dispose = vi.fn<LandingScene['dispose']>();
+  const scene: LandingScene = { setState, dispose };
+  return Object.assign(scene, { setState, dispose });
+}
+
+function renderLanding(factory: SceneFactory) {
   return render(
     <MemoryRouter>
-      <LandingPage />
+      <LandingPage sceneFactory={factory} />
     </MemoryRouter>,
   );
 }
 
 describe('LandingPage', () => {
-  beforeEach(() => stubMatchMedia(true));
+  beforeEach(() => stubMatchMedia(false));
   afterEach(() => {
     vi.unstubAllGlobals();
     ScrollTrigger.killAll();
   });
 
-  it('renders the six beats with their headings', () => {
-    renderLanding();
+  it('renders every heading and the feature items', async () => {
+    const factory = vi.fn<SceneFactory>(async () => fakeScene());
+    renderLanding(factory);
     expect(
       screen.getByRole('heading', { level: 1, name: 'Speak Turkish. Read English. Leave with the decisions.' }),
     ).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Half the room missed what was decided.' })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: /Original first/ })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: /Three steps/ })).toBeTruthy();
-    expect(screen.getByRole('heading', { name: /Notes you did not have to take/ })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'From speech to decisions.' })).toBeTruthy();
+    for (const item of ['Live transcript', 'Instant translation', 'Decisions and action items', 'Notes you can download']) {
+      expect(screen.getByRole('heading', { level: 3, name: item })).toBeTruthy();
+    }
     expect(screen.getByRole('heading', { name: 'Your next meeting, written down.' })).toBeTruthy();
+    await waitFor(() => expect(factory).toHaveBeenCalled());
   });
 
-  it('links sign up and log in to their routes', () => {
-    renderLanding();
+  it('links sign up and log in to their routes', async () => {
+    renderLanding(async () => fakeScene());
     const hero = screen.getByTestId('beat-hero');
     expect(within(hero).getByRole('link', { name: 'Sign up' }).getAttribute('href')).toBe('/signup');
     expect(within(hero).getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login');
@@ -53,41 +72,139 @@ describe('LandingPage', () => {
     expect(within(close).getByRole('link', { name: 'Create your account' }).getAttribute('href')).toBe('/signup');
   });
 
-  it('shows the sample transcript, steps and note cards', () => {
-    renderLanding();
+  it('keeps the demo captions and feature cards in the DOM for screen readers', () => {
+    renderLanding(async () => fakeScene());
     expect(screen.getAllByText('Taslağı cuma günü gözden geçirelim.').length).toBeGreaterThan(0);
     expect(screen.getAllByText("Let's review the draft on Friday.").length).toBeGreaterThan(0);
-    for (const step of ['Choose languages', 'Share the meeting tab', 'Read live']) {
-      expect(screen.getByText(step)).toBeTruthy();
-    }
-    for (const card of ['Summary', 'Decisions', 'Action items']) {
-      expect(screen.getByRole('heading', { name: card })).toBeTruthy();
-    }
-    expect(screen.getByText('Download .md')).toBeTruthy();
-    expect(screen.getByText('≤ 3 s')).toBeTruthy();
+    expect(screen.getByText('meeting-notes.md')).toBeTruthy();
+    expect(screen.getByText('Approve the budget')).toBeTruthy();
+    const canvas = screen.getByTestId('lp-canvas');
+    expect(canvas.getAttribute('aria-hidden')).toBe('true');
   });
 
   it('uses no em dashes in copy', () => {
-    const { container } = renderLanding();
+    const { container } = renderLanding(async () => fakeScene());
     expect(container.textContent).not.toContain('—');
   });
 
-  it('creates no ScrollTrigger and hides nothing under reduced motion', () => {
-    stubMatchMedia(true);
-    const { container } = renderLanding();
+  it('creates ScrollTriggers and hands progress to the scene, then disposes on unmount', async () => {
+    const scene = fakeScene();
+    const { unmount, container } = renderLanding(async () => scene);
+    expect(ScrollTrigger.getAll().length).toBeGreaterThan(0);
+    await waitFor(() => expect(scene.setState).toHaveBeenCalled());
+    expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('story');
+    unmount();
+    expect(scene.dispose).toHaveBeenCalledTimes(1);
     expect(ScrollTrigger.getAll()).toHaveLength(0);
-    expect(container.querySelector('[data-story-root]')?.getAttribute('data-motion')).toBe('static');
-    const hidden = Array.from(container.querySelectorAll<HTMLElement>('[data-story]')).filter(
+  });
+
+  it('disposes a scene that resolves after unmount', async () => {
+    const scene = fakeScene();
+    let resolve!: (s: LandingScene) => void;
+    const pending = new Promise<LandingScene | null>((r) => (resolve = r));
+    const { unmount } = renderLanding(() => pending);
+    unmount();
+    resolve(scene);
+    await waitFor(() => expect(scene.dispose).toHaveBeenCalledTimes(1));
+  });
+
+  it('creates no scene and no ScrollTrigger under reduced motion, with all content visible', () => {
+    stubMatchMedia(true);
+    const factory = vi.fn<SceneFactory>(async () => fakeScene());
+    const { container } = renderLanding(factory);
+    expect(factory).not.toHaveBeenCalled();
+    expect(ScrollTrigger.getAll()).toHaveLength(0);
+    expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('static');
+    expect(screen.queryByTestId('lp-canvas')).toBeNull();
+    expect(container.querySelector('.lp-laptop-art')).not.toBeNull();
+    const hidden = Array.from(container.querySelectorAll<HTMLElement>('*')).filter(
       (el) => el.style.opacity === '0' || el.style.visibility === 'hidden',
     );
     expect(hidden).toHaveLength(0);
   });
 
-  it('creates ScrollTriggers with motion allowed and kills them on unmount', () => {
-    stubMatchMedia(false);
-    const { unmount } = renderLanding();
-    expect(ScrollTrigger.getAll().length).toBeGreaterThan(0);
-    unmount();
+  it('falls back to the static page when WebGL is unavailable', async () => {
+    const { container } = renderLanding(async () => null);
+    await waitFor(() =>
+      expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('static'),
+    );
+    expect(screen.queryByTestId('lp-canvas')).toBeNull();
+    expect(container.querySelector('.lp-laptop-art')).not.toBeNull();
     expect(ScrollTrigger.getAll()).toHaveLength(0);
+    expect(screen.getByRole('heading', { level: 1 })).toBeTruthy();
+  });
+
+  it('falls back when the scene factory throws', async () => {
+    const { container } = renderLanding(async () => {
+      throw new Error('boom');
+    });
+    await waitFor(() =>
+      expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('static'),
+    );
+  });
+});
+
+describe('featureProgress', () => {
+  it('maps scroll progress to the active item and local progress', () => {
+    expect(featureProgress(0, 4)).toEqual({ index: 0, local: 0 });
+    expect(featureProgress(0.3, 4).index).toBe(1);
+    expect(featureProgress(0.3, 4).local).toBeCloseTo(0.2);
+    expect(featureProgress(1, 4)).toEqual({ index: 3, local: 1 });
+    expect(featureProgress(5, 4).index).toBe(3);
+    expect(featureProgress(-1, 4).index).toBe(0);
+  });
+});
+
+describe('screen demo', () => {
+  it('types the Turkish line first, then the English line, then the next pair', () => {
+    expect(demoFrame(0).rows[0]).toEqual({ tr: '', en: '' });
+    const early = demoFrame(0.5).rows[0]!;
+    expect(early.tr.length).toBeGreaterThan(0);
+    expect(early.en).toBe('');
+    const first = DEMO_LINES[0]!;
+    const done = demoFrame(2.5).rows[0]!;
+    expect(done.tr).toBe(first.tr);
+    expect(done.en.length).toBeGreaterThan(0);
+    const later = demoFrame(5.6);
+    expect(later.rows).toHaveLength(2);
+    expect(later.rows[0]).toEqual(first);
+  });
+
+  it('loops', () => {
+    expect(demoFrame(DEMO_CYCLE + 0.5)).toEqual(demoFrame(0.5));
+  });
+});
+
+describe('render gate', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is active only while on screen and the tab is visible', () => {
+    let callback: IntersectionObserverCallback = () => {};
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: IntersectionObserverCallback) {
+          callback = cb;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const changes: boolean[] = [];
+    const gate = createRenderGate(document.createElement('canvas'), (a) => changes.push(a));
+    expect(gate.active).toBe(false);
+    callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+    expect(gate.active).toBe(true);
+
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(gate.active).toBe(false);
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(gate.active).toBe(true);
+
+    callback([{ isIntersecting: false } as IntersectionObserverEntry], {} as IntersectionObserver);
+    expect(changes).toEqual([true, false, true, false]);
+    gate.dispose();
   });
 });

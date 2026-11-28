@@ -281,3 +281,4 @@ Whole meeting, 60 min: STT $0.12 + translation ≈ $0.03 + notes $0.22 ≈ **$0.
 | Protocol change (v2) breaks a stale browser tab | `session.start` → `UNSUPPORTED_PROTOCOL_VERSION` → UI asks to reload. Frontend and backend ship together |
 | Old sessions on disk (`summary.json`, record v1) | Read-only conversion on load (ARCHITECTURE §12.7); old files are never rewritten |
 | More calls send transcript text to Anthropic during the meeting | Same data and provider as per-sentence translation already uses; no new data category; nothing new in logs |
+- three@0.187.0 + @types/three@0.187.0 (frontend, runtime + types): hand-built WebGL laptop scene and flowing-light shader for the landing; lazy-loaded chunk, no downloaded models — frontend-landing-v2, 2026-11-29
