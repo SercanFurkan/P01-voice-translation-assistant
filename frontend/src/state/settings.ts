@@ -1,5 +1,5 @@
 import { LANGUAGE_CODES, type LanguageCode } from '@p01/shared';
-import type { NotesLanguageChoice } from '../state/notes-language';
+import type { NotesLanguageChoice } from './notes-language';
 
 export interface SetupValues {
   sourceLanguage: LanguageCode;

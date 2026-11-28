@@ -153,6 +153,9 @@ without a line here.
 - ws + @types/ws (speech, runtime/dev), @anthropic-ai/sdk (speech, runtime): installed as planned above — Soniox WS client with auth header; official Claude client for translation/summary — speech, 2026-11-20
 - playwright (tests, dev): Playwright e2e click-through exploration of the UI in real Chrome, mock mode; not part of `npm test` — lead/qa, 2026-11-23
 - @fontsource-variable/geist, @fontsource-variable/literata (frontend, runtime): self-hosted UI/heading fonts from DESIGN-BRIEF; OFL; no runtime request to Google — frontend, 2026-11-23
+- react-router@^7 (frontend, runtime): routes, protected /app/* guard and in-app leave blocker for the Minuvo website — frontend-core, 2026-11-29
+- gsap@^3 incl. ScrollTrigger (frontend, runtime): scroll-driven landing page story; reduced-motion falls back to a static page — frontend-core, 2026-11-29
+- @fontsource-variable/epilogue, @fontsource-variable/nunito (frontend, runtime): self-hosted Minuvo heading and body fonts from the style lock (OFL, no Google request); replace geist and literata, which are removed — frontend-core, 2026-11-29
 
 ---
 

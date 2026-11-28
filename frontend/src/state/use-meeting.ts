@@ -8,7 +8,7 @@ import { CaptureError } from '../audio/capture';
 import { peakLevel } from '../audio/dsp';
 import { ApiError } from '../net/api';
 import type { SessionClient } from '../net/ws-client';
-import type { SetupValues } from '../ui/settings';
+import type { SetupValues } from './settings';
 import { pendingLanguages } from './notes';
 import { resolveNotesLanguages } from './notes-language';
 import { initialSessionState, sessionReducer, type SessionViewState } from './session-store';

@@ -1,0 +1,44 @@
+/* Minuvo tokens. Source of truth: .tastemaker/style-lock.md (dark only). */
+:root {
+  color-scheme: dark;
+
+  --color-text: #fcefe6;
+  --color-bg: #0e0906;
+  --color-surface: #19130f;
+  --color-primary: #aa6323;
+  --color-on-primary: #ffffff;
+  --color-secondary: #3e2818;
+  --color-accent: #2cb69e;
+  --color-border: #251f1b;
+
+  --font-heading: 'Epilogue Variable', system-ui, sans-serif;
+  --font-body: 'Nunito Variable', system-ui, sans-serif;
+
+  /* 4px scale */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 32px;
+  --space-8: 40px;
+  --space-9: 48px;
+  --space-10: 64px;
+  --space-11: 80px;
+  --space-12: 96px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+
+  /* Glass: "strong" surfaces. The live transcript uses the readable variant (alpha >= 0.85, blur <= 8px). */
+  --glass-blur: 20px;
+  --glass-bg: rgb(25 19 15 / 0.6);
+  --glass-border: rgb(252 239 230 / 0.12);
+  --glass-readable-blur: 6px;
+  --glass-readable-bg: rgb(25 19 15 / 0.9);
+
+  --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-accent);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
