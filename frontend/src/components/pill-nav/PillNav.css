@@ -449,6 +449,32 @@
   pointer-events: none;
 }
 
+/* Call-to-action item: always filled, no roll on hover. */
+.pill-nav[data-items] .pill-nav__slot[data-variant='primary'] .pill-nav__item {
+  background: var(--pn-pill);
+  box-shadow: var(--pn-pill-shadow);
+  color: var(--pn-pill-ink);
+}
+
+.pill-nav__slot[data-variant='primary'] .pill-nav__face-alt,
+.pill-nav__slot[data-variant='primary'] .pill-nav__fill {
+  display: none;
+}
+
+.pill-nav__slot[data-variant='primary'][data-hover] .pill-nav__face {
+  transform: none;
+}
+
+.pill-nav__slot[data-variant='primary'] .pill-nav__item:hover {
+  filter: brightness(1.1);
+}
+
+.pill-nav__row[data-variant='primary'] {
+  background: var(--pn-pill);
+  box-shadow: var(--pn-pill-shadow);
+  color: var(--pn-pill-ink);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .pill-nav__face,
   .pill-nav__face-alt,

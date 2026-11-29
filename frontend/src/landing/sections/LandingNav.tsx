@@ -10,7 +10,11 @@ export const NAV_LINKS = [
   { label: 'Export', href: '#export' },
 ] as const;
 
-const NAV_ITEMS: PillNavItem[] = [...NAV_LINKS, { label: 'Log in', href: '/login' }];
+const NAV_ITEMS: PillNavItem[] = [
+  ...NAV_LINKS,
+  { label: 'Log in', href: '/login' },
+  { label: 'Sign up', href: '/signup', variant: 'primary' },
+];
 const SECTION_IDS = NAV_LINKS.map((l) => l.href.slice(1));
 
 function reducedMotion(): boolean {
@@ -69,7 +73,7 @@ function scrollToAnchor(item: PillNavItem, _index: number, event: { preventDefau
   window.history.replaceState(null, '', href);
 }
 
-/** Fixed, floating pill nav over the hero. Sign up stays outside the pill at the same height. */
+/** Fixed, floating pill nav over the hero: logo left, item pill (with Sign up as the last item) right. */
 export default function LandingNav() {
   const activeHref = useActiveSection();
   return (
@@ -98,9 +102,6 @@ export default function LandingNav() {
             intro
           />
         </div>
-        <Link className="mn-button lp-nav__signup" data-variant="primary" data-size="md" to="/signup">
-          Sign up
-        </Link>
       </div>
     </header>
   );

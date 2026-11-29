@@ -26,6 +26,8 @@ export interface PillNavItem {
   href?: string;
   ariaLabel?: string;
   icon?: ReactNode;
+  /** 'primary' keeps the item permanently filled with the highlight colour (call to action). */
+  variant?: 'primary';
 }
 
 /** Props every `linkComponent` receives. A plain `a` satisfies this; router links need a small adapter. */
@@ -269,6 +271,7 @@ interface RowProps {
   className: string;
   'aria-current'?: 'page';
   'aria-label'?: string;
+  'data-variant'?: 'primary';
   tabIndex?: number;
   onClick: (event: ReactMouseEvent<HTMLElement>) => void;
 }
@@ -910,6 +913,7 @@ const PillNav = ({
                     slotRefs.current[index] = element;
                   }}
                   className={SLOT}
+                  data-variant={item.variant}
                   data-on={fill && indicator === 'pill' && index === activeIndex ? '' : undefined}
                   onPointerEnter={(event) => engineRef.current?.enter(index, event)}
                   onPointerDown={(event) => engineRef.current?.press(event)}
@@ -922,6 +926,7 @@ const PillNav = ({
                       className: ITEM,
                       'aria-current': index === activeIndex ? 'page' : undefined,
                       'aria-label': item.ariaLabel,
+                      'data-variant': item.variant,
                       onClick: (event) => choose(item, index, event),
                     },
                     <>
@@ -980,6 +985,7 @@ const PillNav = ({
                   item,
                   {
                     className: ROW,
+                    'data-variant': item.variant,
                     'aria-current': index === activeIndex ? 'page' : undefined,
                     tabIndex: open ? undefined : -1,
                     onClick: (event) => {

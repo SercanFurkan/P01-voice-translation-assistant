@@ -4,11 +4,10 @@ html { scroll-behavior: smooth; }
 #features, #works-with, #export { scroll-margin-top: 5rem; }
 
 .lp-nav { position: fixed; inset: 0 0 auto 0; z-index: 50; pointer-events: none; }
-.lp-nav__inner { max-width: 76rem; margin: 0 auto; padding: var(--space-4) var(--space-6); display: flex; align-items: flex-start; gap: var(--space-3); }
-.lp-nav__pill { flex: 1 1 auto; min-width: 0; pointer-events: none; }
-.lp-nav__pill .pill-nav, .lp-nav__signup { pointer-events: auto; }
-.lp-nav__pill .pill-nav { max-width: 100%; }
-.lp-nav__signup { flex: none; height: 44px; padding-block: 0; border-radius: 999px; box-shadow: 0 14px 28px -18px rgb(33 25 18 / 0.5); }
+.lp-nav__inner { max-width: 76rem; margin: 0 auto; padding: var(--space-4) var(--space-6); }
+.lp-nav__pill { pointer-events: none; }
+.lp-nav__pill .pill-nav { display: flex; width: 100%; justify-content: space-between; pointer-events: auto; }
+.lp-nav__pill .pill-nav__panel { left: auto; width: min(100%, 16rem); }
 @media (max-width: 47.99rem) {
   .lp-nav__inner { padding: var(--space-3) var(--space-4); }
 }

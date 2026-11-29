@@ -95,7 +95,11 @@ describe('LandingPage', () => {
     expect(within(hero).queryByRole('link', { name: 'Sign up' })).toBeNull();
     expect(within(hero).queryByRole('link', { name: 'Log in' })).toBeNull();
     const header = screen.getByRole('banner');
-    expect(within(header).getByRole('link', { name: 'Sign up' }).getAttribute('href')).toBe('/signup');
+    expect(within(header).getAllByRole('link', { name: 'Sign up' })).toHaveLength(1);
+    const signUp = within(screen.getByRole('navigation', { name: 'Sections' })).getByRole('link', { name: 'Sign up' });
+    expect(signUp.getAttribute('href')).toBe('/signup');
+    expect(signUp.getAttribute('data-variant')).toBe('primary');
+    expect(signUp.getAttribute('aria-current')).toBeNull();
     expect(within(header).getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login');
     const close = screen.getByTestId('beat-close');
     expect(within(close).getByRole('link', { name: 'Create your account' }).getAttribute('href')).toBe('/signup');

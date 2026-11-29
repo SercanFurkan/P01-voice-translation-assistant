@@ -49,6 +49,18 @@ describe('PillNav', () => {
     expect(screen.queryByRole('link', { current: 'page' })).toBeNull();
   });
 
+  it('marks a primary item with data-variant in the bar and in the panel', () => {
+    stubReduced(true);
+    const items: PillNavItem[] = [...ITEMS, { label: 'Sign up', href: '/signup', variant: 'primary' }];
+    const { unmount } = render(<PillNav items={items} activeHref="#export" />);
+    expect(screen.getByRole('link', { name: 'Sign up' }).getAttribute('data-variant')).toBe('primary');
+    expect(screen.getByRole('link', { name: 'Export' }).getAttribute('data-variant')).toBeNull();
+    unmount();
+    render(<PillNav items={items} collapse="always" />);
+    fireEvent.click(screen.getByRole('button', { name: 'Open menu' }));
+    expect(screen.getByRole('link', { name: 'Sign up' }).getAttribute('data-variant')).toBe('primary');
+  });
+
   it('calls onItemClick with the item and index', () => {
     const onItemClick = vi.fn();
     render(<PillNav items={ITEMS} activeHref="" onItemClick={onItemClick} />);
