@@ -66,9 +66,9 @@ function wordmarkTexture(): { texture: CanvasTexture; aspect: number } {
   size = Math.floor((size * (w * 0.96)) / measured);
   ctx.font = `800 ${size}px "Epilogue Variable", system-ui, sans-serif`;
   const g = ctx.createLinearGradient(0, 0, 0, h);
-  g.addColorStop(0, 'rgba(255,236,214,0.6)');
-  g.addColorStop(0.5, 'rgba(224,145,78,0.22)');
-  g.addColorStop(1, 'rgba(224,145,78,0.03)');
+  g.addColorStop(0, 'rgba(232,168,104,0.5)');
+  g.addColorStop(0.5, 'rgba(232,168,104,0.2)');
+  g.addColorStop(1, 'rgba(232,168,104,0.03)');
   ctx.fillStyle = g;
   ctx.fillText('Minuvo', w / 2, h / 2 + size * 0.04);
   const texture = new CanvasTexture(canvas);
@@ -79,9 +79,9 @@ function wordmarkTexture(): { texture: CanvasTexture; aspect: number } {
 function shadowTexture(): CanvasTexture {
   const [canvas, ctx] = makeCanvas(256, 256);
   const g = ctx.createRadialGradient(128, 128, 10, 128, 128, 128);
-  g.addColorStop(0, 'rgba(0,0,0,0.95)');
-  g.addColorStop(0.45, 'rgba(0,0,0,0.55)');
-  g.addColorStop(1, 'rgba(0,0,0,0)');
+  g.addColorStop(0, 'rgba(96,56,24,0.7)');
+  g.addColorStop(0.45, 'rgba(96,56,24,0.34)');
+  g.addColorStop(1, 'rgba(96,56,24,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 256, 256);
   return new CanvasTexture(canvas);
@@ -90,16 +90,16 @@ function shadowTexture(): CanvasTexture {
 function glareTexture(): CanvasTexture {
   const [canvas, ctx] = makeCanvas(512, 320);
   const g = ctx.createLinearGradient(0, 0, 512, 320);
-  g.addColorStop(0, 'rgba(255,240,225,0.0)');
-  g.addColorStop(0.28, 'rgba(255,240,225,0.0)');
-  g.addColorStop(0.4, 'rgba(255,240,225,0.09)');
-  g.addColorStop(0.5, 'rgba(255,240,225,0.0)');
-  g.addColorStop(1, 'rgba(255,240,225,0.0)');
+  g.addColorStop(0, 'rgba(255,255,255,0.0)');
+  g.addColorStop(0.28, 'rgba(255,255,255,0.0)');
+  g.addColorStop(0.4, 'rgba(255,255,255,0.09)');
+  g.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+  g.addColorStop(1, 'rgba(255,255,255,0.0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 512, 320);
   const top = ctx.createLinearGradient(0, 0, 0, 320);
-  top.addColorStop(0, 'rgba(255,240,225,0.07)');
-  top.addColorStop(0.3, 'rgba(255,240,225,0)');
+  top.addColorStop(0, 'rgba(255,255,255,0.07)');
+  top.addColorStop(0.3, 'rgba(255,255,255,0)');
   ctx.fillStyle = top;
   ctx.fillRect(0, 0, 512, 320);
   const texture = new CanvasTexture(canvas);
@@ -128,8 +128,8 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
 
   renderer.outputColorSpace = SRGBColorSpace;
   renderer.toneMapping = ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
-  renderer.setClearColor(new Color(0x0e0906), 1);
+  renderer.toneMappingExposure = 1.0;
+  renderer.setClearColor(new Color(0xfef5ef), 1);
   const maxAniso = Math.min(8, renderer.capabilities.getMaxAnisotropy());
 
   // Background pass: the shader renders into a small target, then it is blitted full screen.
@@ -167,11 +167,11 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   const pmrem = new PMREMGenerator(renderer);
   const envScene = new RoomEnvironment();
   const envTarget = pmrem.fromScene(envScene, 0.04);
-  scene.add(new AmbientLight(0xffe6d0, 0.12));
-  const key = new DirectionalLight(0xffa862, 1.8);
+  scene.add(new AmbientLight(0xfff0e4, 0.55));
+  const key = new DirectionalLight(0xfff1e2, 2.2);
   key.position.set(4, 5, 4);
   scene.add(key);
-  const rim = new DirectionalLight(0x2cb69e, 3.4);
+  const rim = new DirectionalLight(0x6fcab7, 1.4);
   rim.position.set(-5, 3, -4);
   scene.add(rim);
 
@@ -186,6 +186,14 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   const laptop = buildLaptop(screenMat, glareMat, envTarget.texture);
   const pose = laptop.openScreenPose();
   scene.add(laptop.group);
+
+  // Cream backing right behind the screen panel: the screen fades into the page colour, not into the black bezel glass.
+  const backingMat = new MeshBasicMaterial({ color: 0xfef5ef, toneMapped: false });
+  const backing = new Mesh(laptop.screen.geometry, backingMat);
+  backing.position.copy(laptop.screen.position);
+  backing.position.z -= 0.0005;
+  backing.visible = false;
+  laptop.screen.parent?.add(backing);
 
   const shadowTex = shadowTexture();
   const shadowMat = new MeshBasicMaterial({ map: shadowTex, transparent: true, depthWrite: false, toneMapped: false });
@@ -283,6 +291,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     screenMat.opacity = screenAlpha;
     glareMat.opacity = screenAlpha;
     laptop.screen.visible = open > 0.02 && screenAlpha > 0.001;
+    backing.visible = open > 0.02;
   }
 
   let raf = 0;
@@ -329,7 +338,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
       observer?.disconnect();
       laptop.dispose();
       [quadGeometry, shadowGeo, wordmarkGeo].forEach((g) => g.dispose());
-      [flowMat, blitMat, screenMat, glareMat, shadowMat, wordmarkMat].forEach((m) => m.dispose());
+      [flowMat, blitMat, screenMat, glareMat, shadowMat, wordmarkMat, backingMat].forEach((m) => m.dispose());
       [screenTexture, glareTex, shadowTex, wm.texture].forEach((t) => t.dispose());
       envTarget.dispose();
       envScene.dispose();

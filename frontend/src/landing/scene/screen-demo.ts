@@ -39,27 +39,27 @@ export function demoFrame(t: number): DemoFrame {
 
 export function drawScreen(ctx: CanvasRenderingContext2D, w: number, h: number, t: number): void {
   const bg = ctx.createLinearGradient(0, 0, w, h);
-  bg.addColorStop(0, '#1d140e');
-  bg.addColorStop(1, '#120c08');
+  bg.addColorStop(0, '#fef5ef');
+  bg.addColorStop(1, '#f4ebe5');
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, w, h);
 
   // Soft light in the corner, same family as the page background.
   const glow = ctx.createRadialGradient(w * 0.85, h * 0.05, 10, w * 0.85, h * 0.05, w * 0.7);
-  glow.addColorStop(0, 'rgba(224,145,78,0.35)');
-  glow.addColorStop(1, 'rgba(224,145,78,0)');
+  glow.addColorStop(0, 'rgba(232,168,104,0.4)');
+  glow.addColorStop(1, 'rgba(232,168,104,0)');
   ctx.fillStyle = glow;
   ctx.fillRect(0, 0, w, h);
 
   // Window chrome.
   const pad = w * 0.06;
-  ctx.fillStyle = 'rgba(252,239,230,0.28)';
+  ctx.fillStyle = 'rgba(33,25,18,0.22)';
   for (let i = 0; i < 3; i++) {
     ctx.beginPath();
     ctx.arc(pad + i * 22, pad * 0.8, 6, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.fillStyle = '#2cb69e';
+  ctx.fillStyle = '#147d6c';
   ctx.font = '700 26px "Nunito Variable", system-ui, sans-serif';
   ctx.textBaseline = 'alphabetic';
   ctx.fillText('LIVE CAPTIONS', pad, pad * 1.9);
@@ -69,10 +69,10 @@ export function drawScreen(ctx: CanvasRenderingContext2D, w: number, h: number, 
   rows.forEach((row, i) => {
     const last = i === rows.length - 1;
     ctx.globalAlpha = last ? 1 : 0.55;
-    ctx.fillStyle = '#fcefe6';
+    ctx.fillStyle = '#211912';
     ctx.font = '700 58px "Epilogue Variable", system-ui, sans-serif';
     ctx.fillText(row.tr, pad, y);
-    ctx.fillStyle = '#2cb69e';
+    ctx.fillStyle = '#147d6c';
     ctx.font = '600 48px "Nunito Variable", system-ui, sans-serif';
     ctx.fillText(row.en, pad, y + 70);
     y += 200;

@@ -53,24 +53,24 @@ void main() {
   vec2 r = vec2(fbm(p + 2.0 * q + vec2(1.7, 9.2) + t * 1.4), fbm(p + 2.0 * q + vec2(8.3, 2.8) - t));
   float f = fbm(p + 2.2 * r);
 
-  vec3 bg = vec3(0.055, 0.035, 0.024);
-  vec3 amber = vec3(0.667, 0.388, 0.137);
-  vec3 amberLight = vec3(0.878, 0.569, 0.306);
-  vec3 jade = vec3(0.173, 0.714, 0.620);
+  // Light palette: cream ground (#fef5ef) with soft amber (#e8a868) and jade (#6fcab7) glows.
+  vec3 bg = vec3(0.996, 0.961, 0.937);
+  vec3 amber = vec3(0.910, 0.659, 0.408);
+  vec3 amberLight = vec3(0.973, 0.827, 0.675);
+  vec3 jade = vec3(0.435, 0.792, 0.718);
 
   // Light pools from the upper right, jade drifting in from the lower left.
   float lightBias = smoothstep(-0.1, 1.1, uv.y * 0.75 + uv.x * 0.55);
   float beam = smoothstep(0.32, 0.92, f);
   vec3 col = bg;
-  col = mix(col, amber, beam * lightBias * 0.8);
-  col = mix(col, amberLight, smoothstep(0.55, 1.0, f * (0.6 + r.x)) * lightBias * 0.42);
+  col = mix(col, amber, beam * lightBias * 0.55);
+  col = mix(col, amberLight, smoothstep(0.55, 1.0, f * (0.6 + r.x)) * lightBias * 0.35);
   float jadeMask = smoothstep(0.45, 0.95, r.y) * smoothstep(0.85, 0.05, uv.x + uv.y * 0.35);
-  col = mix(col, jade, jadeMask * 0.38);
+  col = mix(col, jade, jadeMask * 0.3);
 
-  // Keep the lower third calm so the laptop reads, and the centre dim enough for the headline.
-  col *= mix(0.45, 1.0, smoothstep(0.0, 0.55, uv.y));
-  col *= 1.0 - 0.28 * smoothstep(0.55, 0.0, distance(uv, vec2(0.5, 0.6)));
-  col *= 1.0 - 0.5 * smoothstep(0.55, 1.1, distance(uv, vec2(0.5, 0.5)));
+  // Keep the centre and lower third calm (washed toward cream) so the headline and laptop read.
+  col = mix(col, bg, 0.45 * (1.0 - smoothstep(0.0, 0.5, uv.y)));
+  col = mix(col, bg, 0.4 * smoothstep(0.5, 0.0, distance(uv, vec2(0.5, 0.58))));
 
   col += (hash(gl_FragCoord.xy + uTime) - 0.5) / 255.0;
   gl_FragColor = vec4(col, 1.0);
@@ -83,7 +83,8 @@ uniform sampler2D uMap;
 uniform float uDim;
 varying vec2 vUv;
 void main() {
-  vec3 c = texture2D(uMap, vUv).rgb * (1.0 - 0.55 * uDim);
+  // Fade toward cream (not black) while the camera dollies into the screen.
+  vec3 c = mix(texture2D(uMap, vUv).rgb, vec3(0.996, 0.961, 0.937), 0.55 * uDim);
   gl_FragColor = vec4(c, 1.0);
 }
 `;

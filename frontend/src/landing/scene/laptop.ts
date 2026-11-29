@@ -71,13 +71,13 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
 
   const aluminium = trackMat(
     new MeshPhysicalMaterial({
-      color: 0x302e2c,
-      metalness: 0.92,
-      roughness: 0.36,
+      color: 0xb9b6b2,
+      metalness: 0.85,
+      roughness: 0.38,
       clearcoat: 0.18,
       clearcoatRoughness: 0.35,
       envMap,
-      envMapIntensity: 0.85,
+      envMapIntensity: 1.0,
     }),
   );
   const wellMat = trackMat(new MeshPhysicalMaterial({ color: 0x0b0807, metalness: 0.2, roughness: 0.8, envMap, envMapIntensity: 0.3 }));
@@ -88,9 +88,9 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
     new MeshPhysicalMaterial({ color: 0x020202, metalness: 0, roughness: 0.1, clearcoat: 0.2, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.02 }),
   );
   const padMat = trackMat(
-    new MeshPhysicalMaterial({ color: 0x2a2320, metalness: 0.6, roughness: 0.28, clearcoat: 0.6, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.6 }),
+    new MeshPhysicalMaterial({ color: 0xb4b0ab, metalness: 0.6, roughness: 0.28, clearcoat: 0.6, clearcoatRoughness: 0.2, envMap, envMapIntensity: 0.6 }),
   );
-  const hingeMat = trackMat(new MeshPhysicalMaterial({ color: 0x1b1613, metalness: 0.95, roughness: 0.4, envMap, envMapIntensity: 0.6 }));
+  const hingeMat = trackMat(new MeshPhysicalMaterial({ color: 0x8e8a86, metalness: 0.95, roughness: 0.4, envMap, envMapIntensity: 0.6 }));
 
   const group = new Group();
 
