@@ -21,14 +21,15 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 /** Dimensions in scene units. */
 export const W = 3.4;
 export const D = 2.3;
-const LID_H = 2.1;
+const LID_H = 2.22;
 const LID_T = 0.07;
 const HINGE_Y = 0.225;
 const HINGE_Z = -D / 2 + 0.08;
-export const SCREEN_W = W - 0.3;
+/** Screen panel sits inside the bezel with the same 0.05 margin on every side. */
+export const SCREEN_W = W - 0.2;
 export const SCREEN_H = (SCREEN_W * 10) / 16;
-const BEZEL_H = LID_H - 0.12;
-const SCREEN_Y = 0.045 + LID_H / 2 + 0.03;
+const BEZEL_H = SCREEN_H + 0.1;
+const SCREEN_Y = 0.045 + LID_H / 2 + 0.012;
 const SCREEN_Z = LID_T / 2 + 0.01;
 
 export const LID_CLOSED = Math.PI / 2 - 0.004;

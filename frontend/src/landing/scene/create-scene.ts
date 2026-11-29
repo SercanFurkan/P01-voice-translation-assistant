@@ -20,9 +20,10 @@ import {
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { INITIAL_SCENE_STATE, type LandingScene, type SceneState } from '../types';
-import { buildLaptop, LID_CLOSED, LID_OPEN } from './laptop';
+import { buildLaptop, LID_CLOSED, LID_OPEN, SCREEN_H, SCREEN_W } from './laptop';
 import { createRenderGate } from './render-gate';
 import { demoKey, demoState, drawScreen } from './screen-demo';
+import { createStreaks } from './streaks';
 import { BLIT_FRAG, FLOW_FRAG, FULLSCREEN_VERT } from './shaders';
 
 const FOV = 32;
@@ -211,6 +212,9 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   scene.add(wordmark);
 
   const camera = new PerspectiveCamera(FOV, 1, 0.1, 80);
+  const streaks = createStreaks();
+  scene.add(streaks.mesh);
+  const streakTarget = new Vector2();
 
   // Values derived from the viewport (recomputed on resize only).
   const startPos = new Vector3();
@@ -234,6 +238,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     const scale = compact ? 0.4 : 0.5;
     bgTarget.setSize(Math.max(16, Math.round(sizeVec.x * scale)), Math.max(16, Math.round(sizeVec.y * scale)));
     flowUniforms.uRes.value.set(width, height);
+    streaks.setViewport(aspect, sizeVec.x, sizeVec.y);
 
     camera.aspect = aspect;
     const tanV = Math.tan((FOV * Math.PI) / 360);
@@ -244,8 +249,8 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
 
     // End of the dolly: on the screen normal, far enough that the screen fills the view.
     endTarget.copy(pose.center).add(new Vector3(0, LAPTOP_END_Y, 0));
-    const screenW = 3.1;
-    const screenH = 1.94;
+    const screenW = SCREEN_W;
+    const screenH = SCREEN_H;
     const dW = screenW / 0.8 / (2 * tanV * aspect);
     const dH = screenH / 0.74 / (2 * tanV);
     endPos.copy(endTarget).addScaledVector(pose.normal, Math.max(dW, dH));
@@ -291,6 +296,15 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     glareMat.opacity = screenAlpha;
     laptop.screen.visible = open > 0.02 && screenAlpha > 0.001;
     backing.visible = open > 0.02;
+
+    // Light streaks converge on the screen centre while the lid opens.
+    if (streaks.update(state, streakTarget) > 0.002) {
+      camera.updateMatrixWorld(true);
+      laptop.group.updateMatrixWorld(true);
+      laptop.screen.getWorldPosition(tmp).project(camera);
+      streakTarget.set(tmp.x, tmp.y);
+      streaks.update(state, streakTarget);
+    }
   }
 
   let raf = 0;
@@ -298,6 +312,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   const tick = (now: number) => {
     raf = requestAnimationFrame(tick);
     flowUniforms.uTime.value = now / 1000;
+    streaks.setTime(now / 1000);
     renderer.setRenderTarget(bgTarget);
     renderer.render(flowScene, flowCamera);
     renderer.setRenderTarget(null);
@@ -341,6 +356,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
       gate.dispose();
       observer?.disconnect();
       laptop.dispose();
+      streaks.dispose();
       [quadGeometry, shadowGeo, wordmarkGeo].forEach((g) => g.dispose());
       [flowMat, blitMat, screenMat, glareMat, shadowMat, wordmarkMat, backingMat].forEach((m) => m.dispose());
       [screenTexture, glareTex, shadowTex, wm.texture].forEach((t) => t.dispose());
