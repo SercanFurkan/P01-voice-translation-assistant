@@ -29,6 +29,8 @@ const THEMES = {
 } as const;
 
 const INTRO_MS = 1400;
+/** Dispatched on the card root to finish its entrance at once (see landing/card-motion.ts). */
+const SETTLE_EVENT = 'reflective-card:settle';
 const MAX_DPR = 1.5;
 
 export interface ReflectiveCardProps {
@@ -355,6 +357,19 @@ const ReflectiveCard = ({
     });
     intersection.observe(root);
 
+    // A nav jump past (or onto) this card: show it finished, no late intro.
+    const onSettle = () => {
+      introPending = false;
+      if (presence < 1) {
+        presence = 1;
+        slowUntil = 0;
+        light.target = 0;
+      }
+      write();
+      wake();
+    };
+    root.addEventListener(SETTLE_EVENT, onSettle);
+
     const onVisibility = () => {
       pageVisible = document.visibilityState !== 'hidden';
       wake();
@@ -380,6 +395,7 @@ const ReflectiveCard = ({
       root.removeEventListener('pointerdown', onDown);
       root.removeEventListener('pointerup', onUp);
       root.removeEventListener('pointercancel', onUp);
+      root.removeEventListener(SETTLE_EVENT, onSettle);
       canvas.removeEventListener('webglcontextlost', onLost);
       canvas.removeEventListener('webglcontextrestored', onRestored);
       renderer.dispose();

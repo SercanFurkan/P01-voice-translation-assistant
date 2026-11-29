@@ -329,6 +329,20 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     }
     renderer.render(scene, camera);
   };
+  // Compile every program and upload the screen texture now, so no shader compile or big texture
+  // upload lands in the middle of a scroll the first time the streaks or the open screen show up.
+  drawScreen(screenCanvas[1], SCREEN_CANVAS.w, SCREEN_CANVAS.h, demoState(0));
+  screenTexture.needsUpdate = true;
+  const hidden = [streaks.mesh, laptop.screen, backing].filter((o) => !o.visible);
+  hidden.forEach((o) => (o.visible = true));
+  try {
+    renderer.initTexture(screenTexture);
+    await renderer.compileAsync(scene, camera);
+  } catch {
+    // Warm-up is an optimisation only.
+  }
+  hidden.forEach((o) => (o.visible = false));
+
   const gate = createRenderGate(canvas, (active) => {
     cancelAnimationFrame(raf);
     if (active && !disposed) raf = requestAnimationFrame(tick);

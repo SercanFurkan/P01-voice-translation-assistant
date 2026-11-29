@@ -7,6 +7,12 @@ export interface RenderGate {
   dispose(): void;
 }
 
+/**
+ * Minimum visible share of the target before drawing. A thin strip of the full-screen scene (for
+ * example under the nav after a jump to the next section) is not worth a full WebGL frame.
+ */
+export const MIN_VISIBLE_RATIO = 0.12;
+
 export function createRenderGate(target: Element, onChange: (active: boolean) => void): RenderGate {
   let onScreen = typeof IntersectionObserver === 'undefined';
   let tabVisible = !document.hidden;
@@ -29,10 +35,10 @@ export function createRenderGate(target: Element, onChange: (active: boolean) =>
     observer = new IntersectionObserver((entries) => {
       const entry = entries[entries.length - 1];
       if (entry) {
-        onScreen = entry.isIntersecting;
+        onScreen = entry.isIntersecting && (entry.intersectionRatio ?? 1) >= MIN_VISIBLE_RATIO;
         emit();
       }
-    });
+    }, { threshold: [0, MIN_VISIBLE_RATIO, 0.5, 1] });
     observer.observe(target);
   }
   document.addEventListener('visibilitychange', onVisibility);

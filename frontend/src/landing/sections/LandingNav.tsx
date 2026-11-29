@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { Logo } from '../../components/Logo';
 import PillNav, { type PillNavItem, type PillNavLinkProps } from '../../components/pill-nav/PillNav';
 import '../../components/components.css';
+import { jumpToSection } from '../jump';
 
 export const NAV_LINKS = [
   { label: 'Features', href: '#features' },
@@ -17,11 +18,7 @@ const NAV_ITEMS: PillNavItem[] = [
 ];
 const SECTION_IDS = NAV_LINKS.map((l) => l.href.slice(1));
 
-function reducedMotion(): boolean {
-  return typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-}
-
-/** Anchors stay plain links (smooth scroll is handled on click); paths go through the router. */
+/** Anchors stay plain links (the jump is handled on click); paths go through the router. */
 function NavLink({ href, children, ...rest }: PillNavLinkProps) {
   if (href.startsWith('#')) {
     return (
@@ -38,7 +35,7 @@ function NavLink({ href, children, ...rest }: PillNavLinkProps) {
 }
 
 /** Href of the section crossing the middle band of the viewport, or '' over the hero and the close band. */
-function useActiveSection(): string {
+function useActiveSection(): [string, (href: string) => void] {
   const [active, setActive] = useState('');
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return undefined;
@@ -60,24 +57,25 @@ function useActiveSection(): string {
     }
     return () => observer.disconnect();
   }, []);
-  return active;
-}
-
-function scrollToAnchor(item: PillNavItem, _index: number, event: { preventDefault: () => void }) {
-  const href = item.href;
-  if (!href || !href.startsWith('#')) return;
-  const target = document.getElementById(href.slice(1));
-  if (!target) return;
-  event.preventDefault();
-  target.scrollIntoView?.({ behavior: reducedMotion() ? 'auto' : 'smooth', block: 'start' });
-  window.history.replaceState(null, '', href);
+  return [active, setActive];
 }
 
 /** Fixed, floating pill nav over the hero: logo left, item pill (with Sign up as the last item) right. */
 export default function LandingNav() {
-  const activeHref = useActiveSection();
+  const [activeHref, setActiveHref] = useActiveSection();
+  const headerRef = useRef<HTMLElement>(null);
+  // Jump straight to the section (no smooth scroll through the scrubbed scenes).
+  const jump = (item: PillNavItem, _index: number, event: { preventDefault: () => void }) => {
+    const href = item.href;
+    if (!href || !href.startsWith('#')) return;
+    const fadeRoot = headerRef.current?.closest<HTMLElement>('main') ?? null;
+    const done = jumpToSection(href, fadeRoot);
+    if (!done) return;
+    event.preventDefault();
+    setActiveHref(href);
+  };
   return (
-    <header className="lp-nav">
+    <header ref={headerRef} className="lp-nav">
       <div className="lp-nav__inner">
         <div className="lp-nav__pill">
           <PillNav
@@ -86,7 +84,7 @@ export default function LandingNav() {
             logoHref="/"
             items={NAV_ITEMS}
             activeHref={activeHref}
-            onItemClick={scrollToAnchor}
+            onItemClick={jump}
             linkComponent={NavLink}
             theme="ember"
             layout="split"

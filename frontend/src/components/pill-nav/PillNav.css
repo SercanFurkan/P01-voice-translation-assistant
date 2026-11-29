@@ -433,10 +433,11 @@
   background: var(--pn-row-hover);
 }
 
+/* Current section in the menu: a quiet tint with dark ink, so only the call to action is filled. */
 .pill-nav__row[aria-current] {
-  background: var(--pn-pill);
-  box-shadow: var(--pn-pill-shadow);
-  color: var(--pn-pill-ink);
+  background: var(--pn-row-active, var(--pn-row-hover));
+  color: var(--pn-strong);
+  font-weight: 700;
 }
 
 .pill-nav__measure {

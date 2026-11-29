@@ -1,6 +1,8 @@
 /* Landing nav (PillNav host), close band and footer. Tokens only plus alpha mixes. */
-html { scroll-behavior: smooth; }
-@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+/* No smooth scrolling: in-page links jump (landing/jump.ts) instead of dragging through the scenes. */
+.lp > :not(.lp-nav) { transition: opacity 110ms ease-out; }
+.lp[data-jumping='out'] > :not(.lp-nav) { opacity: 0; transition-duration: 80ms; }
+@media (prefers-reduced-motion: reduce) { .lp > :not(.lp-nav) { transition: none; } }
 #features, #works-with, #export { scroll-margin-top: 5rem; }
 
 .lp-nav { position: fixed; inset: 0 0 auto 0; z-index: 50; pointer-events: none; }

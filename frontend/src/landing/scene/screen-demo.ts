@@ -45,15 +45,18 @@ export const DEMO_NOTES = {
   keywords: ['budget', 'draft', 'Friday'],
 } as const;
 
-const ORIGINAL_WPS = 3.2; // original words per second
-const TRANSLATION_WPS = 3.8;
-const GAP = 0.35; // seconds between the end of the original and the first translated word
-const NOTE_DELAY = 0.3; // seconds after the translation before its note appears
-const HOLD = 1.6; // seconds a finished turn stays before the next speaker
+// Roughly twice the pace of a real speaker, so the loop feels lively; each caption pair still
+// stays on screen for at least MIN_PAIR_SECONDS (from its first translated word to the next speaker).
+export const ORIGINAL_WPS = 6.4; // original words per second
+export const TRANSLATION_WPS = 7.6;
+const GAP = 0.18; // seconds between the end of the original and the first translated word
+const NOTE_DELAY = 0.15; // seconds after the translation before its note appears
+const HOLD = 1.3; // seconds a finished turn stays before the next speaker
+export const MIN_PAIR_SECONDS = 1.8;
 
 const words = (s: string): string[] => s.split(' ');
 
-function turnTimes(turn: DemoTurn) {
+export function turnTimes(turn: DemoTurn) {
   const origEnd = words(turn.original).length / ORIGINAL_WPS;
   const transStart = origEnd + GAP;
   const transEnd = transStart + words(turn.translation).length / TRANSLATION_WPS;

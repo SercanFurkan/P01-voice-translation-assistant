@@ -1,6 +1,7 @@
 import { useLayoutEffect, type RefObject } from 'react';
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
+import { registerSettler } from './jump';
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -49,8 +50,23 @@ export function useWorksMotion(ref: RefObject<HTMLElement | null>) {
         });
       }
     }, root);
-    return () => ctx.revert();
+    const offs = registerCardSettlers(root);
+    return () => {
+      offs.forEach((fn) => fn());
+      ctx.revert();
+    };
   }, [ref]);
+}
+
+
+/** Event a ReflectiveCard listens for: skip (or finish) its entrance intro. */
+export const CARD_SETTLE_EVENT = 'reflective-card:settle';
+
+/** Lets a nav jump finish the metal cards' entrance intros instead of playing them later. */
+function registerCardSettlers(root: HTMLElement): Array<() => void> {
+  return Array.from(root.querySelectorAll<HTMLElement>('.reflective-card'), (card) =>
+    registerSettler(card, 'entrance', () => card.dispatchEvent(new Event(CARD_SETTLE_EVENT))),
+  );
 }
 
 type Story = (card: HTMLElement) => gsap.core.Timeline | null;
@@ -95,7 +111,7 @@ export function useExportMotion(ref: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !motionAllowed()) return;
-    const cleanups: Array<() => void> = [];
+    const cleanups: Array<() => void> = registerCardSettlers(root);
     const ctx = gsap.context(() => {
       const slots = gsap.utils.toArray<HTMLElement>('.lp-slot', root);
       const stories = new Map<HTMLElement, gsap.core.Timeline>();
@@ -104,14 +120,24 @@ export function useExportMotion(ref: RefObject<HTMLElement | null>) {
         const tl = make ? make(slot) : null;
         if (!tl) return;
         stories.set(slot, tl);
+        // Plays once on the way down; never reverses. A nav jump past it shows the finished story.
+        let played = false;
         ScrollTrigger.create({
           trigger: slot,
           start: 'top 85%',
           once: true,
           onEnter: () => {
+            if (played) return;
+            played = true;
             tl.delay(0.4 + (i % 4) * 0.12).restart();
           },
         });
+        cleanups.push(
+          registerSettler(slot, 'entrance', () => {
+            played = true;
+            tl.delay(0).progress(1).pause();
+          }),
+        );
       });
       if (hoverCapable()) {
         for (const [slot, tl] of stories) {

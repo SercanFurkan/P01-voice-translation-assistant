@@ -121,6 +121,7 @@ const THEMES: Record<PillNavTheme, Vars> = {
     '--pn-dot': '#a45d1c',
     '--pn-ring': 'rgba(164, 93, 28, 0.7)',
     '--pn-row-hover': 'rgba(33, 25, 18, 0.06)',
+    '--pn-row-active': 'rgba(232, 168, 104, 0.2)',
     '--pn-tile': 'linear-gradient(180deg, rgba(255, 252, 249, 0.9) 0%, rgba(244, 235, 229, 0.9) 100%)',
     '--pn-tile-rim':
       'inset 0 0 0 1px rgba(33, 25, 18, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 3px 8px -5px rgba(33, 25, 18, 0.25)',
