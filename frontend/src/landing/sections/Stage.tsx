@@ -1,7 +1,5 @@
 import { forwardRef } from 'react';
-import { Link } from 'react-router';
 import { GlassPanel } from '../../components/GlassPanel';
-import { Logo } from '../../components/Logo';
 import '../../components/components.css';
 import { DEMO_NOTES, DEMO_TURNS, PARTICIPANTS } from '../scene/screen-demo';
 import { LaptopIllustration } from './LaptopIllustration';
@@ -21,17 +19,8 @@ const Stage = forwardRef<HTMLDivElement, StageProps>(function Stage({ story }, c
 
         <section className="lp-hero" data-beat="hero" data-testid="beat-hero" aria-labelledby="hero-title">
           <div className="lp-hero__copy" data-story="hero-copy">
-            <Logo className="lp-brand" />
             <h1 id="hero-title">Every language in the room. One set of notes.</h1>
             <p className="lp-lede">Minuvo listens in 10 languages, translates every line live and writes the notes when the meeting ends.</p>
-            <div className="lp-actions">
-              <Link className="mn-button" data-variant="primary" data-size="lg" to="/signup">
-                Sign up
-              </Link>
-              <Link className="mn-button" data-variant="secondary" data-size="lg" to="/login">
-                Log in
-              </Link>
-            </div>
           </div>
           {story ? null : <div className="lp-lidedge" aria-hidden="true" />}
         </section>

@@ -1,8 +1,10 @@
 import { useCallback, useRef, useState } from 'react';
 import '../landing/landing.css';
+import '../landing/landing-close.css';
 import Close from '../landing/sections/Close';
 import ExportAnywhere from '../landing/sections/ExportAnywhere';
 import Features from '../landing/sections/Features';
+import LandingNav from '../landing/sections/LandingNav';
 import Footer from '../landing/sections/Footer';
 import Stage from '../landing/sections/Stage';
 import WorksWith from '../landing/sections/WorksWith';
@@ -28,10 +30,17 @@ export default function LandingPage({ sceneFactory = loadScene }: LandingPagePro
 
   return (
     <main className="lp" ref={rootRef} data-motion={mode}>
+      <LandingNav />
       <Stage ref={canvasRef} story={mode === 'story'} />
-      <Features />
-      <WorksWith />
-      <ExportAnywhere />
+      <div id="features">
+        <Features />
+      </div>
+      <div id="works-with">
+        <WorksWith />
+      </div>
+      <div id="export">
+        <ExportAnywhere />
+      </div>
       <Close />
       <Footer />
     </main>

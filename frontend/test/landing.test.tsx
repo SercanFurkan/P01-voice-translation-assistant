@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -89,13 +89,46 @@ describe('LandingPage', () => {
     expect(within(screen.getByRole('group', { name: 'Export as PDF or Markdown example' })).getByText('PDF')).toBeTruthy();
   });
 
-  it('links sign up and log in to their routes', async () => {
+  it('keeps sign up and log in out of the hero and in the nav', () => {
     renderLanding(async () => fakeScene());
     const hero = screen.getByTestId('beat-hero');
-    expect(within(hero).getByRole('link', { name: 'Sign up' }).getAttribute('href')).toBe('/signup');
-    expect(within(hero).getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login');
+    expect(within(hero).queryByRole('link', { name: 'Sign up' })).toBeNull();
+    expect(within(hero).queryByRole('link', { name: 'Log in' })).toBeNull();
+    const header = screen.getByRole('banner');
+    expect(within(header).getByRole('link', { name: 'Sign up' }).getAttribute('href')).toBe('/signup');
+    expect(within(header).getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login');
     const close = screen.getByTestId('beat-close');
     expect(within(close).getByRole('link', { name: 'Create your account' }).getAttribute('href')).toBe('/signup');
+    expect(within(close).getByRole('link', { name: 'Log in' }).getAttribute('href')).toBe('/login');
+    expect(within(close).getByText('Free demo accounts')).toBeTruthy();
+    expect(within(close).getByText('Budget review')).toBeTruthy();
+  });
+
+  it('nav anchors point at existing section ids', () => {
+    const { container } = renderLanding(async () => fakeScene());
+    const nav = within(screen.getByRole('navigation', { name: 'Sections' }));
+    for (const [name, id] of [['Features', 'features'], ['Works with', 'works-with'], ['Export', 'export']] as const) {
+      expect(nav.getByRole('link', { name }).getAttribute('href')).toBe('#' + id);
+      expect(container.querySelector('#' + id)).not.toBeNull();
+    }
+  });
+
+  it('footer links resolve and nav goes glass after scrolling', () => {
+    const { container } = renderLanding(async () => fakeScene());
+    const footer = within(screen.getByRole('contentinfo'));
+    expect(footer.getByRole('link', { name: 'Zoom web' }).getAttribute('href')).toBe('#works-with');
+    expect(footer.getByRole('link', { name: 'Export' }).getAttribute('href')).toBe('#export');
+    expect(footer.getByRole('link', { name: 'Sign up' }).getAttribute('href')).toBe('/signup');
+    expect(footer.getByText('© 2026 Minuvo')).toBeTruthy();
+    for (const a of container.querySelectorAll('footer a[href^="#"]')) {
+      expect(container.querySelector(a.getAttribute('href')!)).not.toBeNull();
+    }
+    const header = screen.getByRole('banner');
+    expect(header.getAttribute('data-solid')).toBe('false');
+    Object.defineProperty(window, 'scrollY', { value: 5000, configurable: true });
+    fireEvent.scroll(window);
+    expect(header.getAttribute('data-solid')).toBe('true');
+    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true });
   });
 
   it('keeps the demo captions and feature cards in the DOM for screen readers', () => {
