@@ -12,6 +12,7 @@ import { TranscriptStream } from '../live/TranscriptStream';
 import { useMeetingContext } from '../meeting-context';
 import { Downloads } from './Downloads';
 import { NotesColumn } from './NotesColumn';
+import { NotesExports } from './NotesExports';
 import { NotesLanguageSwitch } from './NotesLanguageSwitch';
 import { PrintNotes } from './PrintNotes';
 import './ended.css';
@@ -200,6 +201,7 @@ export function EndedView() {
               notesReady={anyReady}
               onPrintPdf={() => setPrinting(true)}
             />
+            <NotesExports notes={printNotes} segments={state.segments} />
           </GlassPanel>
         </aside>
       </div>

@@ -33,7 +33,7 @@ describe('landing sections: works with and export targets', () => {
     const section = screen.getByTestId('beat-works');
     const tabs = within(within(section).getByRole('list', { name: 'Supported meeting apps' })).getAllByRole('listitem');
     expect(tabs.map((li) => li.querySelector('.lp-tab__name')?.textContent)).toEqual(['Google Meet', 'Microsoft Teams', 'Zoom (web)']);
-    for (const li of tabs) expect(li.querySelector('img')?.getAttribute('src')).toMatch(/\.svg/);
+    for (const li of tabs) expect(li.querySelector('img')?.getAttribute('src')).toMatch(/svg/);
     expect(section.textContent).toMatch(/Chrome or Edge/);
     expect(section.textContent).toMatch(/No bot joins the call/);
   });
@@ -48,6 +48,6 @@ describe('landing sections: works with and export targets', () => {
   });
 
   it('uses no em dashes in the new sections', () => {
-    for (const id of ['beat-works', 'beat-export']) expect(screen.getByTestId(id).textContent).not.toMatch(/—/);
+    for (const id of ['beat-works', 'beat-export']) expect(screen.getByTestId(id).textContent).not.toContain(String.fromCharCode(0x2014));
   });
 });

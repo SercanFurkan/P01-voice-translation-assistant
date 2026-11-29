@@ -309,3 +309,16 @@
     justify-self: stretch;
   }
 }
+
+/* notes exports (Notion, NotebookLM) */
+.dl-export {
+  display: grid;
+  gap: var(--space-3);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--color-border);
+}
+.dl-export .mn-toast a {
+  color: inherit;
+  font-weight: 700;
+  text-underline-offset: 3px;
+}

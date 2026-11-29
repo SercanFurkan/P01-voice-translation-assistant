@@ -255,6 +255,24 @@ describe('Ended view: PDF download', () => {
   });
 });
 
+describe('Ended view: Notion and NotebookLM', () => {
+  afterEach(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });
+  });
+
+  it('copies the shown notes for Notion and offers NotebookLM next to the other downloads', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    openEnded(readyInfo, [notes]);
+    await screen.findByText('Lansman planı');
+    expect(screen.getByRole('button', { name: 'Add to NotebookLM' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy for Notion' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    expect(writeText.mock.calls[0]![0]).toContain('# Lansman planı');
+    expect(await screen.findByText(/Paste it into a Notion page/)).toBeTruthy();
+  });
+});
+
 describe('Ended view: downloads', () => {
   it('uses the download URLs from the session', async () => {
     openEnded(readyInfo, [notes]);
