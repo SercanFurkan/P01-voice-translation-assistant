@@ -19,7 +19,7 @@ interface LandingPageProps {
 
 export default function LandingPage({ sceneFactory = loadScene }: LandingPageProps) {
   const rootRef = useRef<HTMLElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
   const [mode, setMode] = useState<LandingMode>(() => (prefersReducedMotion() ? 'static' : 'story'));
   const fallback = useCallback(() => setMode('static'), []);
   useLandingStory({ rootRef, canvasRef, mode, factory: sceneFactory, onFallback: fallback });

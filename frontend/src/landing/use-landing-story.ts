@@ -10,7 +10,7 @@ export type LandingMode = 'static' | 'story';
 
 interface Options {
   rootRef: RefObject<HTMLElement | null>;
-  canvasRef: RefObject<HTMLCanvasElement | null>;
+  canvasRef: RefObject<HTMLElement | null>;
   mode: LandingMode;
   factory: SceneFactory;
   /** Called when the WebGL scene could not be created: the page falls back to the static version. */
@@ -106,9 +106,9 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
       });
     }, root);
 
-    const canvas = canvasRef.current;
-    if (canvas) {
-      factory(canvas)
+    const host = canvasRef.current;
+    if (host) {
+      factory(host)
         .then((created) => {
           if (cancelled) {
             created?.dispose();

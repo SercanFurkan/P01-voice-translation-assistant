@@ -1,3 +1,4 @@
+import { StrictMode } from 'react';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { MemoryRouter } from 'react-router';
@@ -141,6 +142,68 @@ describe('LandingPage', () => {
     await waitFor(() =>
       expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('static'),
     );
+  });
+});
+
+describe('LandingPage remounts (React StrictMode)', () => {
+  beforeEach(() => stubMatchMedia(false));
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    ScrollTrigger.killAll();
+  });
+
+  /**
+   * Mimics WebGL: disposing a scene force-loses the context of the canvas it drew on, and a
+   * lost canvas can never host a working scene again (the browser keeps the same context).
+   */
+  function webglLikeFactory() {
+    const lost = new WeakSet<HTMLElement>();
+    const live: { scene: ReturnType<typeof fakeScene>; canvas: HTMLElement }[] = [];
+    const factory = vi.fn<SceneFactory>(async (host) => {
+      const canvas = host instanceof HTMLCanvasElement ? host : document.createElement('canvas');
+      if (lost.has(canvas)) return null;
+      if (canvas !== host) host.appendChild(canvas);
+      await Promise.resolve(); // like waiting for fonts
+      const scene = fakeScene();
+      scene.dispose.mockImplementation(() => {
+        lost.add(canvas);
+        if (canvas !== host) canvas.remove();
+      });
+      live.push({ scene, canvas });
+      return scene;
+    });
+    const working = () => live.filter((l) => l.scene.dispose.mock.calls.length === 0 && !lost.has(l.canvas) && l.canvas.isConnected);
+    return { factory, working };
+  }
+
+  it('gives a remount after an unmount a working scene and no fallback', async () => {
+    const { factory, working } = webglLikeFactory();
+    const ui = (
+      <MemoryRouter>
+        <LandingPage sceneFactory={factory} />
+      </MemoryRouter>
+    );
+    render(ui).unmount();
+    const { container } = render(ui);
+    await waitFor(() => expect(working()).toHaveLength(1));
+    expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('story');
+    expect(container.querySelectorAll('canvas')).toHaveLength(1);
+  });
+
+  it('survives StrictMode double effects with a working scene and no fallback', async () => {
+    const { factory, working } = webglLikeFactory();
+    const { container } = render(
+      <StrictMode>
+        <MemoryRouter>
+          <LandingPage sceneFactory={factory} />
+        </MemoryRouter>
+      </StrictMode>,
+    );
+    await waitFor(() => expect(working()).toHaveLength(1));
+    await waitFor(() => expect(working()[0]!.scene.setState).toHaveBeenCalled());
+    expect(factory.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(container.querySelector('[data-motion]')?.getAttribute('data-motion')).toBe('story');
+    expect(container.querySelectorAll('canvas')).toHaveLength(1);
   });
 });
 

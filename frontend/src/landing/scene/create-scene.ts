@@ -108,7 +108,11 @@ function glareTexture(): CanvasTexture {
 }
 
 /** Builds the hero light + laptop scene. Returns null when WebGL is not available. */
-export async function createLandingScene(canvas: HTMLCanvasElement): Promise<LandingScene | null> {
+export async function createLandingScene(host: HTMLElement): Promise<LandingScene | null> {
+  // The scene owns a fresh canvas: a canvas whose context was force-lost can never be reused.
+  const canvas = document.createElement('canvas');
+  canvas.className = 'lp-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
   let renderer: WebGLRenderer;
   try {
     renderer = new WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
@@ -119,6 +123,7 @@ export async function createLandingScene(canvas: HTMLCanvasElement): Promise<Lan
     renderer.dispose();
     return null;
   }
+  host.appendChild(canvas);
   await waitForFonts();
 
   renderer.outputColorSpace = SRGBColorSpace;
@@ -332,6 +337,7 @@ export async function createLandingScene(canvas: HTMLCanvasElement): Promise<Lan
       bgTarget.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
+      canvas.remove();
     },
   };
 }

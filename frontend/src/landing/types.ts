@@ -20,5 +20,9 @@ export interface LandingScene {
   dispose(): void;
 }
 
-/** Resolves to null when WebGL is unavailable. Injected in tests. */
-export type SceneFactory = (canvas: HTMLCanvasElement) => Promise<LandingScene | null>;
+/**
+ * Resolves to null when WebGL is unavailable. Injected in tests.
+ * The scene creates its own canvas inside `host` and removes it on dispose, so a lost
+ * WebGL context never leaks into a later mount (React StrictMode, remounts).
+ */
+export type SceneFactory = (host: HTMLElement) => Promise<LandingScene | null>;

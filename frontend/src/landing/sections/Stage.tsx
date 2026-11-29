@@ -11,12 +11,12 @@ interface StageProps {
 }
 
 /** Hero, laptop scene lead-in and the DOM caption card that the 3D screen hands over to. */
-const Stage = forwardRef<HTMLCanvasElement, StageProps>(function Stage({ story }, canvasRef) {
+const Stage = forwardRef<HTMLDivElement, StageProps>(function Stage({ story }, canvasRef) {
   return (
     <section className="lp-stage" data-beat="stage">
       <div className="lp-stage__sticky">
         <div className="lp-stage__backdrop" aria-hidden="true" />
-        {story ? <canvas ref={canvasRef} className="lp-canvas" aria-hidden="true" data-testid="lp-canvas" /> : null}
+        {story ? <div ref={canvasRef} className="lp-canvas-host" aria-hidden="true" data-testid="lp-canvas" /> : null}
 
         <section className="lp-hero" data-beat="hero" data-testid="beat-hero" aria-labelledby="hero-title">
           <div className="lp-hero__copy" data-story="hero-copy">
