@@ -101,7 +101,7 @@ function NotesCard() {
 }
 
 /** Miniature of the printable notes page (decorative; the real one is the A4 print view). */
-function PdfPreview() {
+export function PdfPreview() {
   return (
     <div className="lp-pdf" aria-hidden="true">
       <div className="lp-pdf__head">

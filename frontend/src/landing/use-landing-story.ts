@@ -96,6 +96,21 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
         });
       }
 
+      // Soft reveals for the sections between the features and the close.
+      for (const id of ['works', 'export']) {
+        const section = one(`[data-beat="${id}"]`);
+        const items = section ? gsap.utils.toArray<HTMLElement>('[data-reveal]', section) : [];
+        if (!section || items.length === 0) continue;
+        gsap.from(items, {
+          y: 32,
+          opacity: 0,
+          duration: 0.8,
+          stagger: 0.1,
+          ease: 'power3.out',
+          scrollTrigger: { trigger: section, start: 'top 75%', once: true },
+        });
+      }
+
       gsap.from(q('[data-story="close-copy"] > *'), {
         y: 24,
         opacity: 0,

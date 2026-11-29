@@ -86,7 +86,7 @@ describe('LandingPage', () => {
     expect(keywords.map((k) => k.textContent)).toEqual(['budget', 'draft', 'Friday']);
     expect(screen.getByText('Downloads')).toBeTruthy();
     expect(screen.getByText('Meeting notes')).toBeTruthy();
-    expect(screen.getByText('PDF')).toBeTruthy();
+    expect(within(screen.getByRole('group', { name: 'Export as PDF or Markdown example' })).getByText('PDF')).toBeTruthy();
   });
 
   it('links sign up and log in to their routes', async () => {
