@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { Outlet, RouterProvider, createMemoryRouter } from 'react-router';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { NotesInfo, NotesResponse, SessionInfoResponse } from '@p01/shared';
 import { MeetingProvider } from '../src/meeting/meeting-context';
 import MeetingPage from '../src/pages/MeetingPage';
@@ -209,6 +209,49 @@ describe('Ended view: notes language switch', () => {
     expect(await screen.findByText('Could not write the English notes')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(h.api.requestNotesLanguage).toHaveBeenCalledWith('s1', 'en'));
+  });
+});
+
+describe('Ended view: keywords', () => {
+  it('shows keywords as chips under the summary, and nothing when absent', async () => {
+    openEnded(readyInfo, [{ ...notes, keywords: ['lansman', 'bütçe'] }]);
+    await screen.findByText('Lansman planı');
+    const chips = within(screen.getByRole('list', { name: 'Keywords' })).getAllByRole('listitem');
+    expect(chips.map((c) => c.textContent)).toEqual(['lansman', 'bütçe']);
+  });
+
+  it('omits the keywords block when there are none', async () => {
+    openEnded(readyInfo, [{ ...notes, keywords: [] }]);
+    await screen.findByText('Lansman planı');
+    expect(screen.queryByRole('list', { name: 'Keywords' })).toBeNull();
+  });
+});
+
+describe('Ended view: PDF download', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('Download PDF opens the print view and calls window.print once; it unmounts after printing', async () => {
+    const print = vi.fn();
+    vi.stubGlobal('print', print);
+    openEnded(readyInfo, [notes]);
+    await screen.findByText('Lansman planı');
+    expect(screen.queryByLabelText('Printable meeting notes')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Download PDF' }));
+    await waitFor(() => expect(print).toHaveBeenCalledTimes(1));
+    const sheet = screen.getByLabelText('Printable meeting notes');
+    expect(within(sheet).getByRole('heading', { level: 1, name: 'Lansman planı' })).toBeTruthy();
+    expect(within(sheet).getByText('Ayşe')).toBeTruthy();
+    act(() => {
+      window.dispatchEvent(new Event('afterprint'));
+    });
+    expect(screen.queryByLabelText('Printable meeting notes')).toBeNull();
+  });
+
+  it('is offered next to the other downloads, also while the notes are still being written', async () => {
+    openEnded(pendingInfo, []);
+    await screen.findByText('Writing your notes...');
+    expect(screen.getByRole('button', { name: 'Download PDF' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: /Transcript \(\.md\)/ })).toBeTruthy();
   });
 });
 

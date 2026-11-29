@@ -13,6 +13,7 @@ import { useMeetingContext } from '../meeting-context';
 import { Downloads } from './Downloads';
 import { NotesColumn } from './NotesColumn';
 import { NotesLanguageSwitch } from './NotesLanguageSwitch';
+import { PrintNotes } from './PrintNotes';
 import './ended.css';
 
 /** After the meeting: facts, notes (with language switch and retry), downloads and the transcript. */
@@ -71,12 +72,41 @@ export function EndedView() {
       : null;
   const ready = primary?.status === 'ready' && !anyPending;
 
+  // Print view: mounted only while printing, so it never doubles the notes in the page.
+  const [printing, setPrinting] = useState(false);
+  useEffect(() => {
+    if (!printing) return;
+    const done = () => setPrinting(false);
+    window.addEventListener('afterprint', done);
+    window.print();
+    return () => window.removeEventListener('afterprint', done);
+  }, [printing]);
+  const printNotes =
+    (view !== 'both' ? state.finalNotes[view] : null) ??
+    (primaryLanguage ? state.finalNotes[primaryLanguage] : null) ??
+    Object.values(state.finalNotes)[0] ??
+    null;
+  const printLanguages = sessionConfig
+    ? [...new Set([sessionConfig.sourceLanguage, sessionConfig.targetLanguage])]
+        .map((code) => languageLabel(code, languages))
+        .join(sessionConfig.bidirectional ? ' ⇄ ' : ' → ')
+    : null;
+
   useEffect(() => {
     heading.current?.focus({ preventScroll: true });
   }, []);
 
   return (
     <div className="ended">
+      {printing ? (
+        <PrintNotes
+          notes={printNotes}
+          segments={state.segments}
+          languages={printLanguages}
+          startedAt={state.startedAt}
+          durationMs={state.ended?.durationMs ?? null}
+        />
+      ) : null}
       <header className="ended__header">
         <div>
           <h1 id={titleId} ref={heading} tabIndex={-1} className="ended__title">
@@ -164,7 +194,12 @@ export function EndedView() {
         <aside className="ended__side" aria-label={copy.end.downloadsTitle}>
           <GlassPanel strength="strong" className="ended__downloads">
             <h2>{copy.end.downloadsTitle}</h2>
-            <Downloads downloads={state.downloads} view={view} notesReady={anyReady} />
+            <Downloads
+              downloads={state.downloads}
+              view={view}
+              notesReady={anyReady}
+              onPrintPdf={() => setPrinting(true)}
+            />
           </GlassPanel>
         </aside>
       </div>

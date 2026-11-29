@@ -1,6 +1,7 @@
 import { useId } from 'react';
 import type { ActionItem, MeetingNotes, NoteItem } from '@p01/shared';
 import { copy } from '../../copy/copy';
+import { readKeywords } from './PrintNotes';
 import './notes.css';
 
 export interface NotesDocumentProps {
@@ -84,6 +85,7 @@ function ActionItems({
 export function NotesDocument({ notes, compact }: NotesDocumentProps) {
   const actionsTitleId = useId();
   const lang = notes.language;
+  const keywords = readKeywords(notes);
   return (
     <div className="nd" data-compact={compact ? 'true' : undefined}>
       {!compact && notes.title ? (
@@ -97,6 +99,15 @@ export function NotesDocument({ notes, compact }: NotesDocumentProps) {
           <p className="nd-overview" lang={lang} dir="auto">
             {notes.overview}
           </p>
+          {keywords.length > 0 ? (
+            <ul className="nd-chips" aria-label="Keywords" lang={lang}>
+              {keywords.map((word) => (
+                <li key={word} dir="auto">
+                  {word}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </section>
       ) : null}
 
