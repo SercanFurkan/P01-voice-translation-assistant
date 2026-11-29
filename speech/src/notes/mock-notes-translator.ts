@@ -56,6 +56,7 @@ export class MockNotesTranslator implements NotesTranslator {
       translatedFrom: notes.language,
       title: tag(notes.title),
       overview: tag(notes.overview),
+      ...(notes.keywords ? { keywords: notes.keywords.map(tag) } : {}),
       keyPoints: notes.keyPoints.map(item),
       decisions: notes.decisions.map(item),
       actionItems: notes.actionItems.map(action),

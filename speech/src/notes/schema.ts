@@ -15,10 +15,15 @@ const NOTE_ITEM = {
 export const NOTES_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'overview', 'keyPoints', 'decisions', 'actionItems', 'openQuestions'],
+  required: ['title', 'overview', 'keywords', 'keyPoints', 'decisions', 'actionItems', 'openQuestions'],
   properties: {
     title: { type: 'string', description: 'Short meeting title (at most 10 words).' },
     overview: { type: 'string', description: '2-4 sentences: purpose and outcome.' },
+    keywords: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '3-8 short keywords or key phrases (at most 4 words each), most important first.',
+    },
     keyPoints: { type: 'array', items: NOTE_ITEM },
     decisions: { type: 'array', items: NOTE_ITEM },
     actionItems: {

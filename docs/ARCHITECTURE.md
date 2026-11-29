@@ -588,6 +588,7 @@ If the session has 0 segments, no live calls run and the primary fails with `TRA
   includes it in `notes.md`/`transcript.md`. The primary never changes after the meeting starts.
 
 ### 12.4 `protocol.ts` changes (exact; applied in task C0)
+Later addition: `MeetingNotes.keywords?: string[]` (optional; 3-8 AI keywords, at most 4 words each). Absent in legacy/stored notes, so no backend change is needed. Speech validation trims, de-duplicates case-insensitively, caps at 8 items and 40 chars; invalid keywords are treated as absent.
 `PROTOCOL_VERSION` becomes `2`. Removed: `SummaryStatus`, `SummaryDecision`, `MeetingSummary`, `SummaryReadyMessage`,
 `SummaryFailedMessage`, `SummaryResponse`, `SummaryRequestAccepted`, `SummaryRequest`, `SummarizeOptions`, `Summarizer`,
 `SessionConfigInput.summaryLanguage`, `SessionConfig.summaryLanguage`, `ServiceModes.summarizer`,

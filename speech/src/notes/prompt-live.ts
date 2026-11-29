@@ -15,6 +15,7 @@ export function buildLiveSystemPrompt(language: LanguageCode): string {
     'Return the complete updated notes. Keep existing items unless the new lines contradict them.',
     'Merge duplicates. Remove open questions that have since been answered.',
     'title: at most 10 words. overview: at most 3 sentences.',
+    'keywords: 3 to 8 short keywords or key phrases (at most 4 words each), most important first, no duplicates.',
     'decisions: only what was actually agreed (not proposals).',
     'actionItems: "owner" is the person or team named as responsible, otherwise null; "task" says what must be done;',
     '"due" is the deadline as stated (ISO date only if an explicit date was said; null if none).',
@@ -63,6 +64,7 @@ export function previousNotesForModel(
   return {
     title: previous.title,
     overview: previous.overview,
+    ...(previous.keywords ? { keywords: previous.keywords } : {}),
     keyPoints: previous.keyPoints.map((i) => ({ text: i.text, src: src(i.sourceSegmentIds) })),
     decisions: previous.decisions.map((i) => ({ text: i.text, src: src(i.sourceSegmentIds) })),
     actionItems: previous.actionItems.map((a) => ({

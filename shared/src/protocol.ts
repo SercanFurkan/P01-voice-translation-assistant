@@ -306,6 +306,11 @@ export interface MeetingNotes {
   decisions: NoteItem[];
   actionItems: ActionItem[];
   openQuestions: NoteItem[];
+  /**
+   * 3 to 8 short keywords or key phrases in the notes language, most important first, no duplicates,
+   * each at most 4 words. Optional: absent in legacy/stored notes and when the model gave none.
+   */
+  keywords?: string[];
   /** The notes cover final segments with index < coveredSegmentCount. */
   coveredSegmentCount: number;
   generatedAt: IsoDateString;

@@ -8,6 +8,8 @@ export function buildFinalSystemPrompt(language: LanguageCode): string {
     `Write every field in ${languageName(language)}, whatever language the transcript uses.`,
     'Capture what matters, not a chronological recap.',
     'title: at most 10 words. overview: 2-4 sentences covering the purpose and the outcome.',
+    'keywords: 3 to 8 short keywords or key phrases (at most 4 words each) that name the main topics,',
+    'most important first, no duplicates.',
     'keyPoints: important facts, numbers, updates and arguments.',
     'decisions: only what was actually agreed (not proposals or ideas).',
     'actionItems: "owner" is the person or team named as responsible, otherwise null;',
