@@ -1,15 +1,17 @@
 /**
  * Instant section jumps for the landing page. A smooth scroll to a far anchor would drag the page
- * through every scroll-scrubbed scene at high speed; instead we settle the scenes that lie before
- * the target, jump in one frame (behind a very short fade) and move focus to the target heading.
+ * through every scroll-scrubbed scene at high speed; instead we finish the entrances before the
+ * target, jump in one frame (behind a very short fade), snap the scrubbed scenes to the new scroll
+ * position and move focus to the target heading.
  */
 
 /**
- * `scene`: a scroll-scrubbed effect; finished only when it lies completely above the target.
- * `entrance`: a one-shot entrance; finished when it would be on screen (or above) at the destination,
- * so the target section appears settled.
+ * `entrance`: a one-shot entrance (reveal, card story, card intro). It is finished before the jump
+ * when it would be on screen (or above) at the destination, so the target section appears settled.
+ * `sync`: a scroll-scrubbed scene. It runs after the jump, wherever the scene is, and snaps the scene
+ * to the state of the new scroll position, so no catch-up animation plays when the fade ends.
  */
-export type SettleKind = 'scene' | 'entrance';
+export type SettleKind = 'entrance' | 'sync';
 
 interface Settler {
   el: Element;
@@ -19,7 +21,7 @@ interface Settler {
 
 const settlers = new Set<Settler>();
 
-/** Registers a way to put an effect into its finished state. Returns the unregister function. */
+/** Registers a way to put an effect into its settled state. Returns the unregister function. */
 export function registerSettler(el: Element, kind: SettleKind, settle: () => void): () => void {
   const entry: Settler = { el, kind, settle };
   settlers.add(entry);
@@ -28,20 +30,24 @@ export function registerSettler(el: Element, kind: SettleKind, settle: () => voi
   };
 }
 
-/** Finishes every registered effect that lies before `target` (layout is read once, on click). */
+/** Finishes every entrance that lies before (or on screen at) `target`. Layout is read once, on click. */
 export function settleBefore(target: Element): number {
   const targetTop = target.getBoundingClientRect().top;
   const viewport = window.innerHeight || document.documentElement.clientHeight || 0;
   let count = 0;
   for (const s of [...settlers]) {
-    const rect = s.el.getBoundingClientRect();
-    const due = s.kind === 'scene' ? rect.bottom <= targetTop + 1 : rect.top < targetTop + viewport;
-    if (due) {
+    if (s.kind !== 'entrance') continue;
+    if (s.el.getBoundingClientRect().top < targetTop + viewport) {
       s.settle();
       count++;
     }
   }
   return count;
+}
+
+/** Snaps every scrubbed scene to the current scroll position (called right after the jump). */
+export function syncScenes(): void {
+  for (const s of [...settlers]) if (s.kind === 'sync') s.settle();
 }
 
 /** Fade-out and fade-in of the main content around the jump (sum stays below 200 ms). */
@@ -67,6 +73,7 @@ function land(target: HTMLElement, href: string) {
   settleBefore(target);
   const top = target.getBoundingClientRect().top + window.scrollY - scrollMarginTop(target);
   window.scrollTo({ top: Math.max(0, top), left: 0, behavior: 'instant' as ScrollBehavior });
+  syncScenes();
   if (window.location.hash !== href) window.history.replaceState(null, '', href);
   focusHeading(target);
 }

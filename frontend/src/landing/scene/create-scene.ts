@@ -22,7 +22,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { INITIAL_SCENE_STATE, type LandingScene, type SceneState } from '../types';
 import { buildLaptop, LID_CLOSED, LID_OPEN, SCREEN_H, SCREEN_W } from './laptop';
 import { createRenderGate } from './render-gate';
-import { demoKey, demoState, drawScreen } from './screen-demo';
+import { DEMO_CYCLE, demoKey, demoState, drawScreen } from './screen-demo';
 import { createStreaks } from './streaks';
 import { BLIT_FRAG, FLOW_FRAG, FULLSCREEN_VERT } from './shaders';
 
@@ -45,11 +45,14 @@ async function waitForFonts(): Promise<void> {
   await Promise.race([load, new Promise((resolve) => setTimeout(resolve, 900))]);
 }
 
-function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+function makeCanvas(w: number, h: number, software = false): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  const ctx = c.getContext('2d');
+  // `software`: keep the canvas on the CPU. Uploading a GPU-accelerated 2D canvas into WebGL makes the
+  // browser flush its GPU raster first (and compile those raster shaders the first time), which
+  // showed up as a multi-second frame in the middle of a scroll.
+  const ctx = c.getContext('2d', software ? { willReadFrequently: true } : undefined);
   if (!ctx) throw new Error('2D canvas unavailable');
   return [c, ctx];
 }
@@ -175,7 +178,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   rim.position.set(-5, 3, -4);
   scene.add(rim);
 
-  const screenCanvas = makeCanvas(SCREEN_CANVAS.w, SCREEN_CANVAS.h);
+  const screenCanvas = makeCanvas(SCREEN_CANVAS.w, SCREEN_CANVAS.h, true);
   const screenTexture = new CanvasTexture(screenCanvas[0]);
   screenTexture.colorSpace = SRGBColorSpace;
   screenTexture.anisotropy = maxAniso;
@@ -329,20 +332,6 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     }
     renderer.render(scene, camera);
   };
-  // Compile every program and upload the screen texture now, so no shader compile or big texture
-  // upload lands in the middle of a scroll the first time the streaks or the open screen show up.
-  drawScreen(screenCanvas[1], SCREEN_CANVAS.w, SCREEN_CANVAS.h, demoState(0));
-  screenTexture.needsUpdate = true;
-  const hidden = [streaks.mesh, laptop.screen, backing].filter((o) => !o.visible);
-  hidden.forEach((o) => (o.visible = true));
-  try {
-    renderer.initTexture(screenTexture);
-    await renderer.compileAsync(scene, camera);
-  } catch {
-    // Warm-up is an optimisation only.
-  }
-  hidden.forEach((o) => (o.visible = false));
-
   const gate = createRenderGate(canvas, (active) => {
     cancelAnimationFrame(raf);
     if (active && !disposed) raf = requestAnimationFrame(tick);
@@ -350,6 +339,35 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
 
   let observer: ResizeObserver | null = null;
   layout(canvas.clientWidth || 1, canvas.clientHeight || 1);
+
+  // Warm-up: compile every program, upload the screen texture and draw one frame with every part
+  // visible (open screen, streaks, wordmark) at the real size. Drivers such as ANGLE/SwiftShader build
+  // the actual pipeline on the first draw, which otherwise lands mid-scroll as a multi-second frame.
+  // The real frame is drawn right after, in the same task, so the warm-up frame is never shown.
+  // Paint a full demo frame (every caption and note) once, so glyphs and gradients are warm too.
+  drawScreen(screenCanvas[1], SCREEN_CANVAS.w, SCREEN_CANVAS.h, demoState(DEMO_CYCLE - 0.01));
+  screenTexture.needsUpdate = true;
+  try {
+    renderer.initTexture(screenTexture);
+    const real = state;
+    state = { rise: 1, open: 1, dolly: 0.2, wordmark: 1, handoff: 0 };
+    applyState();
+    const hidden = [streaks.mesh, laptop.screen, backing].filter((o) => !o.visible);
+    hidden.forEach((o) => (o.visible = true));
+    await renderer.compileAsync(scene, camera);
+    if (!disposed) {
+      renderer.setRenderTarget(bgTarget);
+      renderer.render(flowScene, flowCamera);
+      renderer.setRenderTarget(null);
+      renderer.render(scene, camera);
+    }
+    hidden.forEach((o) => (o.visible = false));
+    state = real;
+    applyState();
+    if (!disposed) renderer.render(scene, camera);
+  } catch {
+    // Warm-up is an optimisation only.
+  }
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver((entries) => {
       const rect = entries[entries.length - 1]?.contentRect;

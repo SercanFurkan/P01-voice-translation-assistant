@@ -18,17 +18,18 @@ function hoverCapable(): boolean {
 }
 
 /**
- * Works-with cards: waveform bars that move like live audio, only while their card is on screen.
- * The card entrance is the ReflectiveCard's own intro. Everything is skipped under reduced motion.
+ * Works-with cards: waveform bars that loop like live audio while their card is on screen and pause
+ * offscreen. Visibility comes from an IntersectionObserver, not from ScrollTrigger positions, so later
+ * layout changes (fonts, images, the stage switching to its static fallback) cannot leave the loop
+ * paused. The card entrance is the ReflectiveCard's own intro. Static under reduced motion.
  */
 export function useWorksMotion(ref: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !motionAllowed()) return;
+    const loopsBySlot = new Map<Element, gsap.core.Tween[]>();
     const ctx = gsap.context(() => {
-      const slots = gsap.utils.toArray<HTMLElement>('.lp-slot', root);
-
-      for (const slot of slots) {
+      for (const slot of gsap.utils.toArray<HTMLElement>('.lp-slot', root)) {
         const bars = gsap.utils.toArray<HTMLElement>('.lp-tab__wave i', slot);
         const loops = bars.map((bar, i) => {
           const r = ((i * 53) % 17) / 17;
@@ -40,24 +41,27 @@ export function useWorksMotion(ref: RefObject<HTMLElement | null>) {
             )
             .progress(r);
         });
-        ScrollTrigger.create({
-          trigger: slot,
-          start: 'top bottom',
-          end: 'bottom top',
-          onToggle: (self) => {
-            loops.forEach((t) => t.paused(!self.isActive));
-          },
-        });
+        loopsBySlot.set(slot, loops);
       }
     }, root);
+    const play = (slot: Element, on: boolean) => loopsBySlot.get(slot)?.forEach((t) => t.paused(!on));
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver === 'undefined') {
+      for (const slot of loopsBySlot.keys()) play(slot, true);
+    } else {
+      observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) play(entry.target, entry.isIntersecting);
+      });
+      for (const slot of loopsBySlot.keys()) observer.observe(slot);
+    }
     const offs = registerCardSettlers(root);
     return () => {
+      observer?.disconnect();
       offs.forEach((fn) => fn());
       ctx.revert();
     };
   }, [ref]);
 }
-
 
 /** Event a ReflectiveCard listens for: skip (or finish) its entrance intro. */
 export const CARD_SETTLE_EVENT = 'reflective-card:settle';

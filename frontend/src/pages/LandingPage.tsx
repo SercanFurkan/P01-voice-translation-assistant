@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import '../landing/landing.css';
 import '../landing/landing-close.css';
 import Close from '../landing/sections/Close';
@@ -28,6 +28,13 @@ export default function LandingPage({ sceneFactory = loadScene }: LandingPagePro
   const [mode, setMode] = useState<LandingMode>(() => (prefersReducedMotion() ? 'static' : 'story'));
   const fallback = useCallback(() => setMode('static'), []);
   useLandingStory({ rootRef, canvasRef, mode, factory: sceneFactory, onFallback: fallback });
+
+  // Opened with a section hash (/#export): same instant jump, scenes before it settled. Runs after
+  // the story effects (layout effects) have registered their settlers.
+  useEffect(() => {
+    const hash = window.location.hash;
+    if (hash.length > 1) jumpToSection(hash, null);
+  }, []);
 
   // In-page anchors (footer and any other '#' link) jump instead of scrolling through the scenes.
   const onClick = useCallback((event: MouseEvent<HTMLElement>) => {

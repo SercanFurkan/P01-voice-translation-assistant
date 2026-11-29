@@ -2,8 +2,8 @@ import { useLayoutEffect, type RefObject } from 'react';
 import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { featureProgress } from './feature-progress';
+import { handoffLayers, HANDOFF_SECONDS } from './handoff';
 import { registerSettler } from './jump';
-import { createOneWay, handoffLayers, HANDOFF_SECONDS } from './one-way';
 import { INITIAL_SCENE_STATE, type LandingScene, type SceneFactory, type SceneState } from './types';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -20,17 +20,16 @@ interface Options {
 }
 
 const FEATURE_COUNT = 4;
-/** Seconds the stage timeline needs to catch up with a new scroll maximum (replaces scrub smoothing). */
-export const STAGE_CATCH_UP = 0.6;
-/** Stage progress at which the screen hands over to the DOM card. */
+/** Stage progress at which the screen hands over to the DOM card (and back). */
 export const HANDOFF_AT = { wide: 0.86, narrow: 0.8 } as const;
 
 /**
  * Creates every scroll-driven piece of the landing page: the pinned laptop scene timeline,
  * the pinned feature section and the reveals. Pinning uses CSS sticky inside tall tracks.
  *
- * Every effect is one-way: the scroll triggers only feed a running maximum, so scrolling back up
- * never rewinds a scene, and each effect registers a settler so a nav jump can finish it at once.
+ * The laptop scene and the feature indicator follow scroll in both directions. The entrances
+ * below them (reveals, card stories, card intros) play once and never reverse. Each piece
+ * registers a settler so a nav jump can show the destination already settled.
  * In `static` mode nothing is created.
  */
 export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback }: Options) {
@@ -46,10 +45,6 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
     const one = (sel: string) => root.querySelector<HTMLElement>(sel);
     const unregister: Array<() => void> = [];
 
-    // Kept outside matchMedia so a breakpoint switch resumes from the furthest point reached.
-    const stageWay = createOneWay();
-    const hand = { t: 0 };
-
     const ctx = gsap.context(() => {
       const stage = one('[data-beat="stage"]');
       const mm = gsap.matchMedia();
@@ -61,8 +56,10 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
         const card = q('[data-story="stage-card"]');
         const handoffAt = wide ? HANDOFF_AT.wide : HANDOFF_AT.narrow;
 
-        // Screen-to-card hand-off: a short time-based swap once the threshold is passed,
-        // sequenced so the screen and the card are never both half transparent.
+        // Screen <-> card hand-off: a short time-based swap whenever the threshold is crossed, in
+        // either direction, sequenced so the screen and the card are never both half transparent.
+        const hand = { t: 0 };
+        let handWant = 0;
         let handTween: gsap.core.Tween | null = null;
         const applyHand = () => {
           const layers = handoffLayers(hand.t);
@@ -74,17 +71,24 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
           }
           push();
         };
-        const startHandoff = () => {
-          if (handTween || hand.t >= 1) return;
-          handTween = gsap.to(hand, { t: 1, duration: HANDOFF_SECONDS, ease: 'none', onUpdate: applyHand });
+        const aimHand = (want: number) => {
+          if (want === handWant) return;
+          handWant = want;
+          handTween?.kill();
+          handTween = gsap.to(hand, {
+            t: want,
+            duration: HANDOFF_SECONDS * Math.abs(want - hand.t),
+            ease: 'none',
+            onUpdate: applyHand,
+          });
         };
 
         const tl = gsap.timeline({
-          paused: true,
           defaults: { ease: 'none' },
+          scrollTrigger: { trigger: stage, start: 'top top', end: 'bottom bottom', scrub: 0.6 },
           onUpdate: () => {
             push();
-            if (tl.progress() >= handoffAt) startHandoff();
+            aimHand(tl.progress() >= handoffAt ? 1 : 0);
           },
         });
         tl.to(heroCopy, { opacity: 0, y: -48, duration: 0.12 }, 0.02);
@@ -98,42 +102,26 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
         }
         tl.to({}, { duration: 0.0001 }, 1);
         applyHand();
-        if (stageWay.value > 0) tl.progress(stageWay.value);
 
-        // The trigger only raises the maximum; the timeline eases toward it and never back.
-        let catchUp: gsap.core.Tween | null = null;
-        ScrollTrigger.create({
-          trigger: stage,
-          start: 'top top',
-          end: 'bottom bottom',
-          onUpdate: (self) => {
-            if (!stageWay.push(self.progress)) return;
-            catchUp?.kill();
-            catchUp = gsap.to(tl, { progress: stageWay.value, duration: STAGE_CATCH_UP, ease: 'power2.out' });
-          },
-        });
-
-        const off = registerSettler(stage, 'scene', () => {
-          stageWay.push(1);
-          catchUp?.kill();
-          handTween?.kill();
-          tl.progress(1);
-          hand.t = 1;
-          applyHand();
+        // After a nav jump: show the state of the new scroll position at once (no scrub catch-up,
+        // no hand-off fade), while the content is still faded out.
+        const off = registerSettler(stage, 'sync', () => {
+          ScrollTrigger.update();
+          tl.scrollTrigger?.getTween()?.progress(1);
+          aimHand(tl.progress() >= handoffAt ? 1 : 0);
+          handTween?.progress(1);
         });
         return () => {
           off();
-          catchUp?.kill();
           handTween?.kill();
         };
       });
 
-      // Pinned features: the active item follows the furthest point reached.
+      // Pinned features: the active item is an indicator and follows scroll both ways.
       const features = one('[data-beat="features"]');
       if (features) {
         const items = q('[data-feature]');
         const cards = q('[data-card]');
-        const featWay = createOneWay();
         const setActive = (index: number, local: number) => {
           items.forEach((el, i) => {
             const active = i === index;
@@ -146,28 +134,19 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
             if (el.dataset.active !== String(active)) el.dataset.active = String(active);
           });
         };
-        const render = () => {
-          const { index, local } = featureProgress(featWay.value, FEATURE_COUNT);
-          setActive(index, local);
-        };
-        render();
+        setActive(0, 0);
         ScrollTrigger.create({
           trigger: features,
           start: 'top top',
           end: 'bottom bottom',
           onUpdate: (self) => {
-            if (featWay.push(self.progress)) render();
+            const { index, local } = featureProgress(self.progress, FEATURE_COUNT);
+            setActive(index, local);
           },
         });
-        unregister.push(
-          registerSettler(features, 'scene', () => {
-            featWay.push(1);
-            render();
-          }),
-        );
       }
 
-      // Soft reveals: play once, never reverse; a jump past them finishes them.
+      // Entrances below the laptop: play once, never reverse; a jump past them finishes them.
       const reveal = (trigger: HTMLElement | null, targets: HTMLElement[], vars: gsap.TweenVars, start: string) => {
         if (!trigger || targets.length === 0) return;
         const tween = gsap.from(targets, {
@@ -216,10 +195,9 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
       unregister.forEach((fn) => fn());
       scene?.dispose();
       scene = null;
+      // Only our own context: killing every trigger inside the root would also kill the triggers of
+      // child sections (e.g. the works-with waveforms) whose effects do not re-run with this one.
       ctx.revert();
-      ScrollTrigger.getAll()
-        .filter((t) => t.trigger instanceof Node && root.contains(t.trigger))
-        .forEach((t) => t.kill());
     };
   }, [rootRef, canvasRef, mode, factory, onFallback]);
 }
