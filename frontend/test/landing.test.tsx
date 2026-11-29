@@ -7,6 +7,7 @@ import { featureProgress } from '../src/landing/feature-progress';
 import { createRenderGate } from '../src/landing/scene/render-gate';
 import { DEMO_CYCLE, DEMO_TURNS, PARTICIPANTS, demoKey, demoState } from '../src/landing/scene/screen-demo';
 import type { LandingScene, SceneFactory } from '../src/landing/types';
+import { LANDING_LANGUAGES } from '../src/landing/sections/Features';
 import LandingPage from '../src/pages/LandingPage';
 
 function stubMatchMedia(reduce: boolean) {
@@ -53,15 +54,39 @@ describe('LandingPage', () => {
     const factory = vi.fn<SceneFactory>(async () => fakeScene());
     renderLanding(factory);
     expect(
-      screen.getByRole('heading', { level: 1, name: 'Speak Turkish. Read English. Leave with the decisions.' }),
+      screen.getByRole('heading', { level: 1, name: 'Every language in the room. One set of notes.' }),
     ).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'Half the room missed what was decided.' })).toBeTruthy();
     expect(screen.getByRole('heading', { name: 'From speech to decisions.' })).toBeTruthy();
-    for (const item of ['Live transcript', 'Instant translation', 'Decisions and action items', 'Notes you can download']) {
+    for (const item of [
+      'Any language to any language',
+      'Live transcript and translation',
+      'Notes that catch what matters',
+      'Export as PDF or Markdown',
+    ]) {
       expect(screen.getByRole('heading', { level: 3, name: item })).toBeTruthy();
     }
     expect(screen.getByRole('heading', { name: 'Your next meeting, written down.' })).toBeTruthy();
     await waitFor(() => expect(factory).toHaveBeenCalled());
+  });
+
+  it('names 10 languages in the subline and shows all of them as chips', () => {
+    renderLanding(async () => fakeScene());
+    expect(screen.getByText(/listens in 10 languages/)).toBeTruthy();
+    const chips = within(screen.getByRole('list', { name: 'Supported languages' })).getAllByRole('listitem');
+    expect(chips.map((c) => c.textContent)).toEqual([...LANDING_LANGUAGES]);
+    expect(chips).toHaveLength(10);
+  });
+
+  it('shows a non-English example pair, the notes parts with keywords and the PDF export', () => {
+    renderLanding(async () => fakeScene());
+    expect(screen.getByText("Il nous faut plus de temps jusqu'à vendredi.").getAttribute('lang')).toBe('fr');
+    expect(screen.getByText('German to French')).toBeTruthy();
+    const keywords = within(screen.getByRole('list', { name: 'Keywords' })).getAllByRole('listitem');
+    expect(keywords.map((k) => k.textContent)).toEqual(['budget', 'draft', 'Friday']);
+    expect(screen.getByText('Downloads')).toBeTruthy();
+    expect(screen.getByText('Meeting notes')).toBeTruthy();
+    expect(screen.getByText('PDF')).toBeTruthy();
   });
 
   it('links sign up and log in to their routes', async () => {
