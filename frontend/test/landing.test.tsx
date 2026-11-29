@@ -1,5 +1,5 @@
 import { StrictMode } from 'react';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -113,7 +113,31 @@ describe('LandingPage', () => {
     }
   });
 
-  it('footer links resolve and nav goes glass after scrolling', () => {
+  it('scroll-spy marks the section in view as the current nav item', () => {
+    type Callback = (entries: Array<{ target: Element; isIntersecting: boolean }>) => void;
+    let callback: Callback = () => {};
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(cb: Callback) {
+          callback = cb;
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const { container } = renderLanding(async () => fakeScene());
+    const nav = within(screen.getByRole('navigation', { name: 'Sections' }));
+    expect(nav.queryByRole('link', { current: 'page' })).toBeNull();
+    act(() => callback([{ target: container.querySelector('#works-with')!, isIntersecting: true }]));
+    expect(nav.getByRole('link', { name: 'Works with' }).getAttribute('aria-current')).toBe('page');
+    expect(nav.getByRole('link', { name: 'Features' }).getAttribute('aria-current')).toBeNull();
+    act(() => callback([{ target: container.querySelector('#works-with')!, isIntersecting: false }]));
+    expect(nav.queryByRole('link', { current: 'page' })).toBeNull();
+  });
+
+  it('footer links resolve', () => {
     const { container } = renderLanding(async () => fakeScene());
     const footer = within(screen.getByRole('contentinfo'));
     expect(footer.getByRole('link', { name: 'Zoom web' }).getAttribute('href')).toBe('#works-with');
@@ -123,12 +147,6 @@ describe('LandingPage', () => {
     for (const a of container.querySelectorAll('footer a[href^="#"]')) {
       expect(container.querySelector(a.getAttribute('href')!)).not.toBeNull();
     }
-    const header = screen.getByRole('banner');
-    expect(header.getAttribute('data-solid')).toBe('false');
-    Object.defineProperty(window, 'scrollY', { value: 5000, configurable: true });
-    fireEvent.scroll(window);
-    expect(header.getAttribute('data-solid')).toBe('true');
-    Object.defineProperty(window, 'scrollY', { value: 0, configurable: true });
   });
 
   it('keeps the demo captions and feature cards in the DOM for screen readers', () => {
@@ -188,7 +206,7 @@ describe('LandingPage', () => {
     expect(screen.queryByTestId('lp-canvas')).toBeNull();
     expect(container.querySelector('.lp-laptop-art')).not.toBeNull();
     const hidden = Array.from(container.querySelectorAll<HTMLElement>('*')).filter(
-      (el) => el.style.opacity === '0' || el.style.visibility === 'hidden',
+      (el) => !el.closest('.pill-nav') && (el.style.opacity === '0' || el.style.visibility === 'hidden'),
     );
     expect(hidden).toHaveLength(0);
   });

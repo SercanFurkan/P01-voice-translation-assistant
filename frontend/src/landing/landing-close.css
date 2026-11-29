@@ -1,26 +1,16 @@
-/* Landing nav, close band and footer. Tokens only plus alpha mixes. */
+/* Landing nav (PillNav host), close band and footer. Tokens only plus alpha mixes. */
 html { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
-#features, #works-with, #export { scroll-margin-top: 4rem; }
+#features, #works-with, #export { scroll-margin-top: 5rem; }
 
-.lp-nav { position: fixed; inset: 0 0 auto 0; z-index: 50; height: 4rem; transition: background-color 0.25s, box-shadow 0.25s, border-color 0.25s; border-bottom: 1px solid transparent; }
-.lp-nav[data-solid='true'] {
-  background: var(--glass-bg);
-  border-bottom-color: var(--glass-edge);
-  box-shadow: var(--glass-shadow);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
-}
-.lp-nav__inner { max-width: 76rem; height: 100%; margin: 0 auto; padding: 0 var(--space-6); display: flex; align-items: center; gap: var(--space-6); }
-.lp-nav__brand { text-decoration: none; color: inherit; margin-right: auto; }
-.lp-nav__links { display: flex; gap: var(--space-6); }
-.lp-nav__links a, .lp-nav__login { color: var(--color-text); text-decoration: none; font-weight: 600; }
-.lp-nav__links a:hover, .lp-nav__login:hover { color: var(--color-primary); }
-.lp-nav__auth { display: flex; align-items: center; gap: var(--space-5); }
+.lp-nav { position: fixed; inset: 0 0 auto 0; z-index: 50; pointer-events: none; }
+.lp-nav__inner { max-width: 76rem; margin: 0 auto; padding: var(--space-4) var(--space-6); display: flex; align-items: flex-start; gap: var(--space-3); }
+.lp-nav__pill { flex: 1 1 auto; min-width: 0; pointer-events: none; }
+.lp-nav__pill .pill-nav, .lp-nav__signup { pointer-events: auto; }
+.lp-nav__pill .pill-nav { max-width: 100%; }
+.lp-nav__signup { flex: none; height: 44px; padding-block: 0; border-radius: 999px; box-shadow: 0 14px 28px -18px rgb(33 25 18 / 0.5); }
 @media (max-width: 47.99rem) {
-  .lp-nav__links { display: none; }
-  .lp-nav__inner { padding: 0 var(--space-4); }
-  .lp-nav__auth { gap: var(--space-3); }
+  .lp-nav__inner { padding: var(--space-3) var(--space-4); }
 }
 
 .lp-close { padding: var(--space-9) var(--space-6) var(--space-10); max-width: 76rem; margin: 0 auto; }
