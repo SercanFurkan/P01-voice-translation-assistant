@@ -5,7 +5,7 @@ import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { featureProgress } from '../src/landing/feature-progress';
 import { createRenderGate } from '../src/landing/scene/render-gate';
-import { DEMO_CYCLE, DEMO_LINES, demoFrame } from '../src/landing/scene/screen-demo';
+import { DEMO_CYCLE, DEMO_TURNS, PARTICIPANTS, demoKey, demoState } from '../src/landing/scene/screen-demo';
 import type { LandingScene, SceneFactory } from '../src/landing/types';
 import LandingPage from '../src/pages/LandingPage';
 
@@ -75,12 +75,23 @@ describe('LandingPage', () => {
 
   it('keeps the demo captions and feature cards in the DOM for screen readers', () => {
     renderLanding(async () => fakeScene());
-    expect(screen.getAllByText('Taslağı cuma günü gözden geçirelim.').length).toBeGreaterThan(0);
-    expect(screen.getAllByText("Let's review the draft on Friday.").length).toBeGreaterThan(0);
+    expect(screen.getAllByText('Wir brauchen bis Freitag mehr Zeit.').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('We need more time until Friday.').length).toBeGreaterThan(0);
     expect(screen.getByText('meeting-notes.md')).toBeTruthy();
-    expect(screen.getByText('Approve the budget')).toBeTruthy();
+    expect(screen.getAllByText('Approve the budget').length).toBeGreaterThan(0);
     const canvas = screen.getByTestId('lp-canvas');
     expect(canvas.getAttribute('aria-hidden')).toBe('true');
+  });
+
+  it('hands over to a meeting card: four participants, captions with translations and notes', () => {
+    renderLanding(async () => fakeScene());
+    const card = screen.getByRole('group', { name: /Meeting with live captions/ });
+    for (const name of ['Selin', 'Lukas', 'Amira', 'You']) expect(within(card).getAllByText(name).length).toBeGreaterThan(0);
+    expect(within(card).getByText('I will approve the budget.')).toBeTruthy();
+    const arabic = within(card).getByText('سأرسل الملاحظات اليوم.');
+    expect(arabic.getAttribute('dir')).toBe('rtl');
+    expect(within(card).getByText('Draft review moves to Friday')).toBeTruthy();
+    expect(within(card).getByText('budget')).toBeTruthy();
   });
 
   it('uses no em dashes in copy', () => {
@@ -219,22 +230,48 @@ describe('featureProgress', () => {
 });
 
 describe('screen demo', () => {
-  it('types the Turkish line first, then the English line, then the next pair', () => {
-    expect(demoFrame(0).rows[0]).toEqual({ tr: '', en: '' });
-    const early = demoFrame(0.5).rows[0]!;
-    expect(early.tr.length).toBeGreaterThan(0);
-    expect(early.en).toBe('');
-    const first = DEMO_LINES[0]!;
-    const done = demoFrame(2.5).rows[0]!;
-    expect(done.tr).toBe(first.tr);
-    expect(done.en.length).toBeGreaterThan(0);
-    const later = demoFrame(5.6);
-    expect(later.rows).toHaveLength(2);
-    expect(later.rows[0]).toEqual(first);
+  it('cycles through four speakers: original first, then its translation', () => {
+    expect(DEMO_TURNS.map((t) => PARTICIPANTS[t.speaker]!.name)).toEqual(['Lukas', 'You', 'Selin', 'Amira']);
+    expect(demoState(0)).toMatchObject({ turn: 0, originalWords: 0, translationWords: 0, notes: 0 });
+    const early = demoState(0.8);
+    expect(early.originalWords).toBeGreaterThan(0);
+    expect(early.translationWords).toBe(0);
+    const first = DEMO_TURNS[0]!;
+    const mid = demoState(2.3);
+    expect(mid.originalWords).toBe(first.original.split(' ').length);
+    expect(mid.translationWords).toBeGreaterThan(0);
   });
 
-  it('loops', () => {
-    expect(demoFrame(DEMO_CYCLE + 0.5)).toEqual(demoFrame(0.5));
+  it('uses the required example lines, with Arabic as a right-to-left speaker', () => {
+    expect(DEMO_TURNS[0]).toMatchObject({ original: 'Wir brauchen bis Freitag mehr Zeit.', translation: 'We need more time until Friday.' });
+    expect(DEMO_TURNS.find((t) => t.original === 'Bütçeyi ben onaylayacağım.')?.translation).toBe('I will approve the budget.');
+    expect(PARTICIPANTS.find((p) => p.name === 'Amira')).toMatchObject({ lang: 'AR', rtl: true });
+  });
+
+  it('reveals the notes one by one and clears them when the loop restarts', () => {
+    const counts: number[] = [];
+    for (let t = 0; t < DEMO_CYCLE; t += 0.05) counts.push(demoState(t).notes);
+    expect(Math.max(...counts)).toBe(4);
+    for (let i = 1; i < counts.length; i++) expect(counts[i]! - counts[i - 1]!).toBeLessThanOrEqual(1);
+    expect(counts.every((c, i) => i === 0 || c >= counts[i - 1]!)).toBe(true);
+    expect(demoState(DEMO_CYCLE + 0.01).notes).toBe(0);
+  });
+
+  it('loops, and gives equal keys only for equal states', () => {
+    expect(demoState(DEMO_CYCLE + 0.5)).toEqual(demoState(0.5));
+    expect(demoKey(demoState(0.5))).toBe(demoKey(demoState(DEMO_CYCLE + 0.5)));
+    expect(demoKey(demoState(0.5))).not.toBe(demoKey(demoState(1.5)));
+  });
+
+  it('changes state far less often than a frame loop would (cheap redraws)', () => {
+    let changes = 0;
+    let last = '';
+    for (let t = 0; t < DEMO_CYCLE; t += 1 / 60) {
+      const key = demoKey(demoState(t));
+      if (key !== last) changes++;
+      last = key;
+    }
+    expect(changes).toBeLessThan(DEMO_CYCLE * 8);
   });
 });
 

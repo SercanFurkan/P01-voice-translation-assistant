@@ -22,13 +22,12 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { INITIAL_SCENE_STATE, type LandingScene, type SceneState } from '../types';
 import { buildLaptop, LID_CLOSED, LID_OPEN } from './laptop';
 import { createRenderGate } from './render-gate';
-import { drawScreen } from './screen-demo';
+import { demoKey, demoState, drawScreen } from './screen-demo';
 import { BLIT_FRAG, FLOW_FRAG, FULLSCREEN_VERT } from './shaders';
 
 const FOV = 32;
 const COMPACT_MAX_WIDTH = 768;
 const SCREEN_CANVAS = { w: 1280, h: 800 };
-const SCREEN_FRAME_MS = 66;
 const LAPTOP_END_Y = -0.35;
 
 const smooth = (t: number) => t * t * (3 - 2 * t);
@@ -295,7 +294,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   }
 
   let raf = 0;
-  let lastScreenDraw = -1e9;
+  let lastScreenKey = '';
   const tick = (now: number) => {
     raf = requestAnimationFrame(tick);
     flowUniforms.uTime.value = now / 1000;
@@ -303,10 +302,15 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     renderer.render(flowScene, flowCamera);
     renderer.setRenderTarget(null);
 
-    if (laptop.screen.visible && state.open > 0.2 && now - lastScreenDraw > SCREEN_FRAME_MS) {
-      lastScreenDraw = now;
-      drawScreen(screenCanvas[1], SCREEN_CANVAS.w, SCREEN_CANVAS.h, now / 1000);
-      screenTexture.needsUpdate = true;
+    if (laptop.screen.visible && state.open > 0.2) {
+      // Repaint (and re-upload the texture) only when the demo state actually changed.
+      const demo = demoState(now / 1000);
+      const key = demoKey(demo);
+      if (key !== lastScreenKey) {
+        lastScreenKey = key;
+        drawScreen(screenCanvas[1], SCREEN_CANVAS.w, SCREEN_CANVAS.h, demo);
+        screenTexture.needsUpdate = true;
+      }
     }
     renderer.render(scene, camera);
   };
