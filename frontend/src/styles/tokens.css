@@ -1,15 +1,15 @@
-/* Minuvo tokens. Source of truth: .tastemaker/style-lock.md (dark only). */
+/* Minuvo tokens. Source of truth: .tastemaker/style-lock.md (light "Ember Light"). */
 :root {
-  color-scheme: dark;
+  color-scheme: light;
 
-  --color-text: #fcefe6;
-  --color-bg: #0e0906;
-  --color-surface: #19130f;
-  --color-primary: #aa6323;
+  --color-text: #211912;
+  --color-bg: #fef5ef;
+  --color-surface: #f4ebe5;
+  --color-primary: #a45d1c;
   --color-on-primary: #ffffff;
-  --color-secondary: #3e2818;
-  --color-accent: #2cb69e;
-  --color-border: #251f1b;
+  --color-secondary: #f4d8c4;
+  --color-accent: #147d6c;
+  --color-border: #e3dbd5;
 
   --font-heading: 'Epilogue Variable', system-ui, sans-serif;
   --font-body: 'Nunito Variable', system-ui, sans-serif;
@@ -34,10 +34,12 @@
 
   /* Glass: "strong" surfaces. The live transcript uses the readable variant (alpha >= 0.85, blur <= 8px). */
   --glass-blur: 20px;
-  --glass-bg: rgb(25 19 15 / 0.6);
-  --glass-border: rgb(252 239 230 / 0.12);
+  --glass-bg: rgb(255 250 246 / 0.55);
+  --glass-border: rgb(33 25 18 / 0.12);
+  --glass-edge: rgb(255 255 255 / 0.8);
+  --glass-shadow: 0 8px 30px rgb(120 72 30 / 0.1), 0 1px 2px rgb(120 72 30 / 0.06);
   --glass-readable-blur: 6px;
-  --glass-readable-bg: rgb(25 19 15 / 0.9);
+  --glass-readable-bg: rgb(255 250 246 / 0.92);
 
   --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-accent);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);

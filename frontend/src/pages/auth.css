@@ -4,8 +4,8 @@
   place-items: center;
   padding: var(--space-6) var(--space-4);
   background:
-    radial-gradient(60rem 34rem at 15% -10%, rgb(170 99 35 / 0.35), transparent 70%),
-    radial-gradient(48rem 30rem at 100% 110%, rgb(44 182 158 / 0.14), transparent 70%),
+    radial-gradient(60rem 34rem at 15% -10%, rgb(232 168 104 / 0.42), transparent 70%),
+    radial-gradient(48rem 30rem at 100% 110%, rgb(111 202 183 / 0.28), transparent 70%),
     var(--color-bg);
 }
 
@@ -77,7 +77,7 @@
   padding: var(--space-3);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-md);
-  background: rgb(14 9 6 / 0.5);
+  background: rgb(255 255 255 / 0.6);
 }
 
 .auth-form__error a,
@@ -109,7 +109,7 @@
 }
 
 .auth-toggle:hover {
-  background: rgb(252 239 230 / 0.08);
+  background: rgb(33 25 18 / 0.06);
 }
 
 .auth-toggle:focus-visible {

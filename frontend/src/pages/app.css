@@ -5,8 +5,8 @@
   flex-direction: column;
   min-height: 100dvh;
   background:
-    radial-gradient(60rem 36rem at 105% -10%, rgb(170 99 35 / 0.28), transparent 62%),
-    radial-gradient(48rem 32rem at -10% 108%, rgb(44 182 158 / 0.16), transparent 60%),
+    radial-gradient(60rem 36rem at 105% -10%, rgb(232 168 104 / 0.38), transparent 62%),
+    radial-gradient(48rem 32rem at -10% 108%, rgb(111 202 183 / 0.26), transparent 60%),
     var(--color-bg);
 }
 

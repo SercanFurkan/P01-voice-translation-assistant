@@ -61,7 +61,7 @@
   grid-area: time;
   font-size: 0.8125rem;
   font-variant-numeric: tabular-nums;
-  opacity: 0.6;
+  opacity: 0.72;
 }
 .ts-cell {
   display: grid;
@@ -115,7 +115,7 @@
 /* partial (open) line and translation draft: faded until the sentence is final */
 .ts-row[data-state='partial'] .ts-text,
 .ts-text[data-draft='true'] {
-  opacity: 0.5;
+  opacity: 0.62;
 }
 .ts-text[data-draft='true']::after {
   content: '';
