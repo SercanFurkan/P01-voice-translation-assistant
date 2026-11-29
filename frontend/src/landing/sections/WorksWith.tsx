@@ -1,4 +1,6 @@
+import { useRef } from 'react';
 import { GlassPanel } from '../../components/GlassPanel';
+import { useWorksMotion } from '../card-motion';
 import meetLogo from '../assets/logos/google-meet.svg';
 import teamsLogo from '../assets/logos/microsoft-teams.svg';
 import zoomLogo from '../assets/logos/zoom.svg';
@@ -11,8 +13,10 @@ export const MEETING_APPS = [
 
 /** Real brand marks in miniature browser tabs: Minuvo listens to the tab, no bot joins. */
 export default function WorksWith() {
+  const ref = useRef<HTMLElement>(null);
+  useWorksMotion(ref);
   return (
-    <section className="lp-works" data-beat="works" data-testid="beat-works" aria-labelledby="works-title">
+    <section ref={ref} className="lp-works" data-beat="works" data-testid="beat-works" aria-labelledby="works-title">
       <div className="lp-works__inner">
         <div className="lp-works__head" data-reveal>
           <h2 id="works-title">Works where you already meet.</h2>
@@ -23,7 +27,7 @@ export default function WorksWith() {
         </div>
         <ul className="lp-works__tabs" aria-label="Supported meeting apps">
           {MEETING_APPS.map((app) => (
-            <li key={app.name} data-reveal>
+            <li key={app.name} className="lp-slot">
               <GlassPanel strength="strong" className="lp-tab">
                 <div className="lp-tab__bar" aria-hidden="true">
                   <i />
@@ -39,7 +43,10 @@ export default function WorksWith() {
                       <i key={i} style={{ ['--h' as string]: `${30 + ((i * 37) % 60)}%`, ['--d' as string]: `${(i % 6) * 0.12}s` }} />
                     ))}
                   </p>
-                  <p className="lp-tab__cap">Tab audio captured</p>
+                  <p className="lp-tab__cap">
+                    <span className="lp-tab__dot" aria-hidden="true" />
+                    Tab audio captured
+                  </p>
                 </div>
               </GlassPanel>
             </li>

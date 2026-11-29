@@ -372,18 +372,45 @@
 .lp-tab__wave { display: flex; align-items: center; gap: 3px; height: 1.6rem; }
 .lp-tab__wave i { width: 3px; height: var(--h, 50%); border-radius: 2px; background: var(--color-accent); opacity: 0.7; }
 .lp-tab__cap { font-size: 0.85rem; color: var(--color-accent); font-weight: 700; letter-spacing: 0.04em; }
-.lp[data-motion='story'] .lp-tab__wave i { animation: lp-wave 1.4s ease-in-out infinite alternate; animation-delay: var(--d, 0s); }
-@keyframes lp-wave { from { transform: scaleY(0.45); } to { transform: scaleY(1); } }
-@media (prefers-reduced-motion: reduce) { .lp-tab__wave i { animation: none !important; } }
+.lp-tab__wave i { transform-origin: 50% 50%; will-change: transform; }
+.lp-tab__cap { display: inline-flex; align-items: center; gap: var(--space-2); }
+.lp-tab__dot { position: relative; width: 7px; height: 7px; border-radius: 50%; background: var(--color-accent); }
+.lp-tab__dot::after { content: ''; position: absolute; inset: 0; border-radius: 50%; background: var(--color-accent); opacity: 0; }
+@keyframes lp-pulse { 0% { transform: scale(1); opacity: 0.55; } 100% { transform: scale(3); opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .lp-slot[data-live='true'] .lp-tab__dot::after { animation: lp-pulse 1.8s var(--ease-out) infinite; }
+}
+
+/* Card slots: hover lift on pointer devices only. The shadow is a pseudo layer so only opacity changes. */
+.lp-slot { position: relative; isolation: isolate; }
+.lp-slot::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: var(--radius-lg);
+  box-shadow: 0 18px 40px rgb(164 93 28 / 0.22);
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .lp-slot { transition: translate 200ms var(--ease-out); }
+  .lp-slot::after { transition: opacity 200ms var(--ease-out); }
+  .lp-slot .lp-tab__logo { transition: scale 200ms var(--ease-out); }
+  .lp-slot:hover { translate: 0 -6px; }
+  .lp-slot:hover::after { opacity: 1; }
+  .lp-slot:hover .lp-tab__logo { scale: 1.06; }
+}
 
 .lp-target { display: flex; flex-direction: column; gap: var(--space-3); padding: var(--space-5); height: 100%; background: rgb(255 250 246 / 0.92); }
 .lp-target h3 { font-size: 1.25rem; }
 .lp-target p { color: rgb(33 25 18 / 0.78); font-size: 0.98rem; }
-.lp-target__preview { height: 15.5rem; display: grid; place-items: center; margin-bottom: var(--space-2); border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden; padding: var(--space-4); }
+.lp-target__preview { height: 17.5rem; display: grid; place-items: center; margin-bottom: var(--space-2); border-radius: var(--radius-md); background: var(--color-surface); overflow: hidden; padding: var(--space-4); }
 .lp-target__preview .lp-pdf { height: 100%; aspect-ratio: 210 / 297; rotate: -2deg; }
 
 .lp-md { margin: 0; align-self: center; width: 100%; padding: var(--space-4); border-radius: var(--radius-sm); background: #fff; border: 1px solid var(--color-border); font: 600 0.74rem/1.7 ui-monospace, 'Cascadia Mono', Consolas, monospace; color: rgb(33 25 18 / 0.85); white-space: pre-wrap; box-shadow: 0 10px 24px rgb(120 72 30 / 0.12); }
 .lp-md__h { color: var(--color-primary); }
+.lp-md__c { white-space: pre-wrap; }
 
 .lp-np { position: relative; width: 100%; padding: var(--space-4); border-radius: var(--radius-sm); background: #fff; border: 1px solid var(--color-border); box-shadow: 0 10px 24px rgb(120 72 30 / 0.12); display: flex; flex-direction: column; gap: 5px; }
 .lp-np__logo { position: absolute; top: 10px; right: 10px; width: 1.3rem; height: auto; border: 1px solid var(--color-border); border-radius: 4px; background: #fff; }
@@ -391,6 +418,8 @@
 .lp-np__h2 { margin-top: 4px; font-family: var(--font-heading); font-weight: 700; font-size: 0.8rem; }
 .lp-np__todo { display: flex; align-items: center; gap: 6px; font-size: 0.72rem; }
 .lp-np__todo i { flex: none; width: 11px; height: 11px; border: 1.5px solid rgb(33 25 18 / 0.55); border-radius: 3px; }
+.lp-np__todo i { position: relative; }
+.lp-np__tick { position: absolute; inset: -1.5px; width: calc(100% + 3px); height: calc(100% + 3px); padding: 1px; border-radius: 3px; background: var(--color-accent); fill: none; stroke: #fff; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
 .lp-np__table { display: grid; grid-template-columns: 1.4fr 1fr; border: 1px solid var(--color-border); border-radius: 4px; font-size: 0.7rem; }
 .lp-np__table b, .lp-np__table span { padding: 3px 7px; border-bottom: 1px solid var(--color-border); }
 .lp-np__table b { background: var(--color-surface); }
@@ -402,8 +431,11 @@
 .lp-nb__src { min-width: 0; overflow-wrap: anywhere; display: flex; align-items: center; gap: 8px; padding: 7px 8px; border-radius: 8px; border: 1px solid var(--color-border); font-size: 0.7rem; font-weight: 700; }
 .lp-nb__src i { flex: none; width: 11px; height: 11px; border-radius: 3px; border: 1.5px solid rgb(33 25 18 / 0.4); }
 .lp-nb__src--new span { font-size: 0.64rem; }
-.lp-nb__src--new { border-color: var(--color-accent); background: #e6f6f2; }
-.lp-nb__src--new i { background: var(--color-accent); border-color: var(--color-accent); }
+.lp-nb__src--new { position: relative; border-color: transparent; }
+.lp-nb__sel { position: absolute; inset: -1px; border-radius: 8px; border: 1px solid var(--color-accent); background: #e6f6f2; }
+.lp-nb__src--new i, .lp-nb__src--new span { position: relative; }
+.lp-nb__src--new i { border-color: var(--color-accent); }
+.lp-nb__mark { position: absolute; inset: -1.5px; border-radius: 3px; background: var(--color-accent); }
 .lp-nb__bar { display: block; width: 70%; height: 5px; border-radius: 3px; background: var(--color-border); }
 .lp-nb__bar--short { width: 45%; }
 
