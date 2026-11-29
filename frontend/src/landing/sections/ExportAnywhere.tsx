@@ -1,5 +1,6 @@
 import { useRef } from 'react';
-import { GlassPanel } from '../../components/GlassPanel';
+import ReflectiveCard from '../../components/reflective-card/ReflectiveCard';
+import { WARM_SILVER } from '../../components/reflective-card/presets';
 import notebookLogo from '../assets/logos/notebook-lm.svg';
 import notionLogo from '../assets/logos/notion-icon.svg';
 import { useExportMotion } from '../card-motion';
@@ -107,14 +108,14 @@ export default function ExportAnywhere() {
         </div>
         <ul className="lp-targets" aria-label="Export options">
           {EXPORT_TARGETS.map(({ id, title, caption, Preview }) => (
-            <li key={id} className="lp-slot">
-              <GlassPanel strength="strong" className="lp-target" data-target={id}>
+            <li key={id} className="lp-slot" data-target={id}>
+              <ReflectiveCard {...WARM_SILVER} className="lp-target">
                 <div className="lp-target__preview">
                   <Preview />
                 </div>
                 <h3>{title}</h3>
                 <p>{caption}</p>
-              </GlassPanel>
+              </ReflectiveCard>
             </li>
           ))}
         </ul>

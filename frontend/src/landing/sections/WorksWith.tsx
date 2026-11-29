@@ -1,5 +1,6 @@
 import { useRef } from 'react';
-import { GlassPanel } from '../../components/GlassPanel';
+import ReflectiveCard from '../../components/reflective-card/ReflectiveCard';
+import { WARM_SILVER } from '../../components/reflective-card/presets';
 import { useWorksMotion } from '../card-motion';
 import meetLogo from '../assets/logos/google-meet.svg';
 import teamsLogo from '../assets/logos/microsoft-teams.svg';
@@ -28,7 +29,7 @@ export default function WorksWith() {
         <ul className="lp-works__tabs" aria-label="Supported meeting apps">
           {MEETING_APPS.map((app) => (
             <li key={app.name} className="lp-slot">
-              <GlassPanel strength="strong" className="lp-tab">
+              <ReflectiveCard {...WARM_SILVER} className="lp-tab">
                 <div className="lp-tab__bar" aria-hidden="true">
                   <i />
                   <i />
@@ -43,12 +44,8 @@ export default function WorksWith() {
                       <i key={i} style={{ ['--h' as string]: `${30 + ((i * 37) % 60)}%`, ['--d' as string]: `${(i % 6) * 0.12}s` }} />
                     ))}
                   </p>
-                  <p className="lp-tab__cap">
-                    <span className="lp-tab__dot" aria-hidden="true" />
-                    Tab audio captured
-                  </p>
                 </div>
-              </GlassPanel>
+              </ReflectiveCard>
             </li>
           ))}
         </ul>

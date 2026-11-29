@@ -16,31 +16,16 @@ function hoverCapable(): boolean {
   return typeof window.matchMedia === 'function' && window.matchMedia('(hover: hover) and (pointer: fine)').matches;
 }
 
-/** Staggered rise-and-fade of the card slots, once, when the list scrolls into view. */
-function enter(list: HTMLElement, slots: HTMLElement[], onEnter?: () => void) {
-  gsap.from(slots, {
-    y: 28,
-    opacity: 0,
-    duration: 0.6,
-    stagger: 0.12,
-    ease: EASE,
-    scrollTrigger: { trigger: list, start: 'top 85%', once: true, onEnter },
-  });
-}
-
 /**
- * Works-with cards: entrance, plus waveform bars that move like live audio. The bars and the
- * live dot only run while their card is on screen. Everything is skipped under reduced motion.
+ * Works-with cards: waveform bars that move like live audio, only while their card is on screen.
+ * The card entrance is the ReflectiveCard's own intro. Everything is skipped under reduced motion.
  */
 export function useWorksMotion(ref: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !motionAllowed()) return;
     const ctx = gsap.context(() => {
-      const list = root.querySelector<HTMLElement>('.lp-works__tabs');
       const slots = gsap.utils.toArray<HTMLElement>('.lp-slot', root);
-      if (!list || slots.length === 0) return;
-      enter(list, slots);
 
       for (const slot of slots) {
         const bars = gsap.utils.toArray<HTMLElement>('.lp-tab__wave i', slot);
@@ -60,7 +45,6 @@ export function useWorksMotion(ref: RefObject<HTMLElement | null>) {
           end: 'bottom top',
           onToggle: (self) => {
             loops.forEach((t) => t.paused(!self.isActive));
-            slot.dataset.live = String(self.isActive);
           },
         });
       }
@@ -106,25 +90,28 @@ const STORIES: Record<string, Story> = {
   },
 };
 
-/** Export cards: entrance, then each preview plays its story when it enters view and replays on hover. */
+/** Export cards: each preview plays its story once when it enters view and replays on hover. */
 export function useExportMotion(ref: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const root = ref.current;
     if (!root || !motionAllowed()) return;
     const cleanups: Array<() => void> = [];
     const ctx = gsap.context(() => {
-      const list = root.querySelector<HTMLElement>('.lp-targets');
       const slots = gsap.utils.toArray<HTMLElement>('.lp-slot', root);
-      if (!list || slots.length === 0) return;
       const stories = new Map<HTMLElement, gsap.core.Timeline>();
-      for (const slot of slots) {
-        const card = slot.querySelector<HTMLElement>('[data-target]');
-        const make = card ? STORIES[card.dataset.target ?? ''] : undefined;
-        const tl = card && make ? make(card) : null;
-        if (tl) stories.set(slot, tl);
-      }
-      enter(list, slots, () => {
-        slots.forEach((slot, i) => stories.get(slot)?.delay(0.25 + i * 0.12).restart());
+      slots.forEach((slot, i) => {
+        const make = STORIES[slot.dataset.target ?? ''];
+        const tl = make ? make(slot) : null;
+        if (!tl) return;
+        stories.set(slot, tl);
+        ScrollTrigger.create({
+          trigger: slot,
+          start: 'top 85%',
+          once: true,
+          onEnter: () => {
+            tl.delay(0.4 + (i % 4) * 0.12).restart();
+          },
+        });
       });
       if (hoverCapable()) {
         for (const [slot, tl] of stories) {

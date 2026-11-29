@@ -40,7 +40,8 @@ describe('card motion: reduced motion', () => {
       expect(el.style.opacity).toBe('');
       expect(el.style.transform).toBe('');
     }
-    expect(container.textContent).toContain('Tab audio captured');
+    expect(container.textContent).not.toContain('Tab audio captured');
+    expect(container.querySelector('.lp-tab__dot')).toBeNull();
     expect(container.textContent).toContain('# Budget review');
     expect(container.textContent).toContain('minuvo-notes-2026-11-29.md');
   });
@@ -51,8 +52,8 @@ describe('card motion: motion allowed', () => {
     stubMotion(false);
     const baseline = gsap.globalTimeline.getChildren(true, true, true).length;
     const works = render(<WorksWith />);
-    // one live-audio trigger per card (the once-only entrance trigger may already have fired)
-    expect(ScrollTrigger.getAll().length).toBeGreaterThanOrEqual(3);
+    // one live-audio trigger per card
+    expect(ScrollTrigger.getAll()).toHaveLength(3);
     works.unmount();
     expect(ScrollTrigger.getAll()).toHaveLength(0);
 
