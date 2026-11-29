@@ -182,6 +182,8 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
           }
           scene = created;
           push();
+          // Reveal the canvas only now (CSS fades it in), never while it is still warming up.
+          host.dataset.ready = 'true';
         })
         .catch(() => {
           if (!cancelled) onFallback();
@@ -195,6 +197,7 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
       unregister.forEach((fn) => fn());
       scene?.dispose();
       scene = null;
+      if (host) delete host.dataset.ready;
       // Only our own context: killing every trigger inside the root would also kill the triggers of
       // child sections (e.g. the works-with waveforms) whose effects do not re-run with this one.
       ctx.revert();

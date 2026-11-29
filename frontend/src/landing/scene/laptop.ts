@@ -97,15 +97,18 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
 
   // Lower body: slim rounded slab. The well floor is its top face.
   const bodyH = 0.12;
-  const body = new Mesh(track(new RoundedBoxGeometry(W, bodyH, D, 8, 0.06)), aluminium);
+  // Inset so the deck shell below is the only visible outer wall (no seam / second slab).
+  const body = new Mesh(track(new RoundedBoxGeometry(W - 0.08, bodyH, D - 0.08, 2, 0.02)), aluminium);
   body.position.y = bodyH / 2;
   group.add(body);
 
   // Top deck: extruded plate with a keyboard well and a trackpad cut-out (a real recess).
   // The shape lives in XY and is rotated flat, so shape +y becomes world -z.
-  const deckT = 0.035;
+  const bevel = 0.014;
+  const deckTop = 0.16;
+  const deckT = deckTop - 2 * bevel;
   const outer = new Shape();
-  roundedRect(outer, 0, 0, W - 0.02, D - 0.02, 0.07);
+  roundedRect(outer, 0, 0, W - 0.028, D - 0.028, 0.06);
   const wellW = 3.04;
   const wellD = 1.16;
   const wellZ = -0.5;
@@ -122,8 +125,8 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
       new ExtrudeGeometry(outer, {
         depth: deckT,
         bevelEnabled: true,
-        bevelThickness: 0.014,
-        bevelSize: 0.014,
+        bevelThickness: bevel,
+        bevelSize: bevel,
         bevelSegments: 4,
         curveSegments: 10,
       }),
@@ -131,9 +134,9 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
     aluminium,
   );
   deck.rotation.x = -Math.PI / 2;
-  deck.position.y = bodyH - 0.01;
+  // One extrusion spans floor to top: a single aluminium wall with a chamfer at both edges.
+  deck.position.y = bevel;
   group.add(deck);
-  const deckTop = bodyH - 0.01 + deckT + 0.014;
 
   const wellFloor = new Mesh(track(new RoundedBoxGeometry(wellW - 0.02, 0.01, wellD - 0.02, 2, 0.004)), wellMat);
   wellFloor.position.set(0, bodyH + 0.002, wellZ);
@@ -149,7 +152,7 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
   for (let r = 0; r < 4; r++) widths.push(Array<number>(14).fill(1));
   widths.push([1, 1, 1, 6, 1, 1, 1, 1, 1]);
   const keyH = 0.055;
-  const cap = track(new RoundedBoxGeometry(1, keyH, 1, 3, 0.15));
+  const cap = track(new RoundedBoxGeometry(1, keyH, 1, 3, 0.2));
   const count = widths.reduce((n, row) => n + row.length, 0);
   const keys = new InstancedMesh(cap, keyMat, count);
   const m = new Matrix4();
@@ -162,7 +165,7 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
     const z = wellZ - wellD / 2 + 0.12 + pitch * r;
     for (const w of row) {
       pos.set(x + (w * pitch) / 2, bodyH + keyH / 2 + 0.008, z);
-      scale.set(w * pitch * 0.9, 1, pitch * 0.9);
+      scale.set(w * pitch - 0.045, 1, pitch - 0.045);
       m.compose(pos, identity, scale);
       keys.setMatrixAt(index++, m);
       x += w * pitch;

@@ -200,6 +200,20 @@ describe('LandingPage', () => {
     await waitFor(() => expect(scene.dispose).toHaveBeenCalledTimes(1));
   });
 
+  it('shows the hero text on the first render and keeps the canvas hidden until the scene is ready', async () => {
+    let resolve!: (s: LandingScene) => void;
+    const pending = new Promise<LandingScene | null>((r) => (resolve = r));
+    const { container } = renderLanding(() => pending);
+    const h1 = screen.getByRole('heading', { level: 1 });
+    expect(h1.closest<HTMLElement>('[data-story="hero-copy"]')?.style.opacity).toBe('');
+    expect(h1.style.opacity).toBe('');
+    expect(container.querySelector('.lp-laptop-art')).toBeNull();
+    const host = screen.getByTestId('lp-canvas');
+    expect(host.dataset.ready).toBeUndefined();
+    resolve(fakeScene());
+    await waitFor(() => expect(host.dataset.ready).toBe('true'));
+  });
+
   it('creates no scene and no ScrollTrigger under reduced motion, with all content visible', () => {
     stubMatchMedia(true);
     const factory = vi.fn<SceneFactory>(async () => fakeScene());
