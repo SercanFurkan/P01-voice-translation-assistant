@@ -360,10 +360,12 @@ async function landing(browser: Browser, base: string, size: Size) {
   await audit(page, `${where} hero`, size.touch);
   check(h1.top >= nav.bottom, where, `headline (${Math.round(h1.top)}) is under the nav (${Math.round(nav.bottom)})`);
   check(h1.bottom <= lede.top, where, 'headline covers the subline');
-  // The lid edge peeks in at about 98% of the stage height.
-  check(lede.bottom <= hero.bottom - 0.03 * (hero.bottom - hero.top), where, `subline (${Math.round(lede.bottom)}) touches the laptop edge`);
+  // Story: the closed laptop (its hinge) starts at 88% of the height (portrait: 90% on tablets, 92% on phones). Stacked: a thin edge.
+  const story = await isStory(page);
+  const laptopTop = story ? hero.top + (hero.bottom - hero.top) * (size.w >= size.h ? 0.88 : size.w >= 700 ? 0.9 : 0.92) : hero.bottom - 18;
+  check(lede.bottom + 8 <= laptopTop, where, `subline (${Math.round(lede.bottom)}) touches the laptop edge (${Math.round(laptopTop)})`);
 
-  if (await isStory(page)) {
+  if (story) {
     for (const p of [0.3, 0.62]) {
       await scrollStage(page, p);
       await page.waitForTimeout(p === 0.62 ? 2600 : 1400);
@@ -411,6 +413,8 @@ async function resizes(browser: Browser, base: string) {
     [{ w: 1920, h: 1030 }, { w: 1280, h: 650 }],
     [{ w: 1280, h: 650 }, { w: 1920, h: 1030 }],
     [{ w: 1440, h: 900 }, { w: 768, h: 1024 }],
+    [{ w: 820, h: 1180, touch: true }, { w: 1180, h: 820, touch: true }],
+    [{ w: 1180, h: 820, touch: true }, { w: 820, h: 1180, touch: true }],
     [{ w: 390, h: 844, touch: true }, { w: 844, h: 390, touch: true }],
     [{ w: 844, h: 390, touch: true }, { w: 390, h: 844, touch: true }],
   ];
