@@ -232,3 +232,19 @@
     padding-inline-start: var(--space-4);
   }
 }
+
+@media (pointer: coarse) {
+  .ts-retry {
+    min-height: 44px;
+  }
+}
+/* Short screens: the rows get the room, not the gaps around them. */
+@media (max-height: 479.98px) {
+  .ts-scroll {
+    padding-block: var(--space-1);
+  }
+  .ts-row {
+    gap: var(--space-1);
+    padding-block: var(--space-2);
+  }
+}

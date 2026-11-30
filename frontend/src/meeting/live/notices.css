@@ -49,3 +49,10 @@
 .notice__dismiss:hover {
   background: var(--glass-bg);
 }
+
+@media (pointer: coarse) {
+  .notice__dismiss {
+    width: 44px;
+    height: 44px;
+  }
+}

@@ -211,3 +211,36 @@
     padding-inline-end: var(--space-2);
   }
 }
+
+/* ---------- small, short and touch screens ---------- */
+.app-bar {
+  padding-inline: max(var(--space-5), env(safe-area-inset-left, 0px)) max(var(--space-5), env(safe-area-inset-right, 0px));
+}
+.app-bar__logo {
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+.app-menu__panel {
+  max-width: calc(100vw - 2 * var(--space-3));
+}
+@media (max-width: 480px) {
+  .app-bar {
+    gap: var(--space-2);
+    padding-inline: var(--space-3);
+  }
+  .app-bar__end {
+    gap: var(--space-2);
+  }
+}
+/* The mark alone: the link keeps its accessible name. */
+@media (max-width: 360px) {
+  .app-bar__logo .mn-logo > span {
+    display: none;
+  }
+}
+@media (max-height: 479.98px) {
+  .app-shell {
+    --topbar-h: 52px;
+  }
+}

@@ -196,3 +196,105 @@
     justify-content: flex-end;
   }
 }
+
+/* ---------- small and short screens: the transcript gets the room ---------- */
+@media (pointer: coarse) {
+  .live {
+    padding-block-end: max(var(--space-4), env(safe-area-inset-bottom, 0px));
+  }
+}
+/* The chip values say enough here; the names stay available to screen readers. */
+@media (max-width: 599px), (max-height: 479.98px) {
+  .status-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .controls__hint {
+    display: none;
+  }
+}
+@media (max-width: 599px) {
+  .live {
+    gap: var(--space-2);
+    padding: var(--space-3);
+    padding-block-end: max(var(--space-3), env(safe-area-inset-bottom, 0px));
+  }
+  .controls {
+    gap: var(--space-2);
+    padding: var(--space-2);
+  }
+  .controls__sources,
+  .controls__actions {
+    gap: var(--space-2);
+  }
+  .controls__actions {
+    flex: 1 1 100%;
+    flex-wrap: nowrap;
+  }
+  .controls__actions .mn-button {
+    flex: 1;
+    min-width: 0;
+    padding-inline: var(--space-3);
+  }
+}
+@media (max-width: 360px) {
+  .controls__actions .mn-button svg {
+    display: none;
+  }
+}
+/* Phone landscape and strong zoom: one row of status, one row of controls. */
+@media (max-height: 479.98px) {
+  .live {
+    gap: var(--space-2);
+    padding: var(--space-2) max(var(--space-3), env(safe-area-inset-right, 0px)) max(var(--space-2), env(safe-area-inset-bottom, 0px)) max(var(--space-3), env(safe-area-inset-left, 0px));
+  }
+  .live__notices {
+    max-height: 22dvh;
+  }
+  .lnotes__header {
+    padding: var(--space-2) var(--space-4) 0;
+  }
+  .lnotes__body {
+    padding: var(--space-1) var(--space-4) var(--space-3);
+  }
+}
+@media (max-height: 479.98px) and (min-width: 600px) {
+  /* Notes beside the transcript: there is width to spare, but no height. */
+  .live__body[data-notes='open'] {
+    grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .controls {
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    padding: var(--space-1) var(--space-2);
+  }
+  .controls__sources,
+  .controls__actions {
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+  }
+  .controls__sources {
+    min-width: 0;
+  }
+  .controls__actions {
+    flex: none;
+  }
+  .controls__button {
+    padding-inline: var(--space-3);
+  }
+  .controls__level {
+    flex: 0 1 48px;
+    min-width: 0;
+  }
+}
+@media (max-height: 479.98px) and (min-width: 600px) and (max-width: 799.98px) {
+  .controls__label,
+  .controls__badge {
+    display: none;
+  }
+}

@@ -326,3 +326,9 @@
     grid-auto-flow: row;
   }
 }
+
+@media (pointer: coarse) {
+  .sf-segmented__option {
+    min-height: 44px;
+  }
+}

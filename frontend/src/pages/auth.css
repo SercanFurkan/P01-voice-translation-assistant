@@ -122,3 +122,18 @@
     padding: var(--space-7) var(--space-5);
   }
 }
+
+@media (pointer: coarse) {
+  .auth-toggle {
+    width: 44px;
+    height: 44px;
+  }
+}
+@media (max-height: 479.98px) {
+  .auth-page {
+    padding-block: var(--space-4);
+  }
+  .auth-card {
+    padding-block: var(--space-6);
+  }
+}

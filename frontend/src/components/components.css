@@ -250,3 +250,16 @@
 .mn-toast__dismiss:hover {
   background: var(--glass-bg);
 }
+
+@media (pointer: coarse) {
+  .mn-toast__dismiss {
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.mn-dialog {
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+}

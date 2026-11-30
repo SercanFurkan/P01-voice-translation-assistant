@@ -322,3 +322,10 @@
   font-weight: 700;
   text-underline-offset: 3px;
 }
+
+@media (pointer: coarse) {
+  .ended__link,
+  .nls__option {
+    min-height: 44px;
+  }
+}
