@@ -20,20 +20,18 @@ import {
 } from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { INITIAL_SCENE_STATE, type LandingScene, type SceneState } from '../types';
-import { buildLaptop, LID_CLOSED, LID_OPEN, SCREEN_H, SCREEN_W } from './laptop';
+import { measureStage } from '../stage-layout';
+import { clamp01, FOV, frameStage, lerp, poseAt, smooth, type StageFrame } from './framing';
+import { buildLaptop } from './laptop';
 import { createRenderGate } from './render-gate';
 import { DEMO_CYCLE, demoKey, demoState, drawScreen } from './screen-demo';
 import { createStreaks } from './streaks';
 import { BLIT_FRAG, FLOW_FRAG, FULLSCREEN_VERT } from './shaders';
 
-const FOV = 32;
-const COMPACT_MAX_WIDTH = 768;
+/** Phones render at 1x. This only tunes cost; the layout (wide or portrait) comes from measureStage. */
+const SMALL_MAX_WIDTH = 768;
+const TAN_HALF_FOV = Math.tan((FOV * Math.PI) / 360);
 const SCREEN_CANVAS = { w: 1280, h: 800 };
-const LAPTOP_END_Y = -0.35;
-
-const smooth = (t: number) => t * t * (3 - 2 * t);
-const clamp01 = (t: number) => Math.min(1, Math.max(0, t));
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 
 async function waitForFonts(): Promise<void> {
   if (typeof document === 'undefined' || !document.fonts) return;
@@ -108,6 +106,26 @@ function glareTexture(): CanvasTexture {
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = SRGBColorSpace;
   return texture;
+}
+
+/**
+ * Calls back when devicePixelRatio changes. Moving the window to a monitor with another scale can keep
+ * the CSS size, so the ResizeObserver stays silent and the picture would stay blurry.
+ */
+function watchPixelRatio(onChange: () => void): () => void {
+  if (typeof window.matchMedia !== 'function') return () => undefined;
+  let query: MediaQueryList | null = null;
+  const arm = () => {
+    query?.removeEventListener?.('change', changed);
+    query = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+    query.addEventListener?.('change', changed);
+  };
+  const changed = () => {
+    arm();
+    onChange();
+  };
+  arm();
+  return () => query?.removeEventListener?.('change', changed);
 }
 
 /** Builds the hero light + laptop scene. Returns null when WebGL is not available. */
@@ -187,7 +205,6 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   const glareMat = new MeshBasicMaterial({ map: glareTex, toneMapped: false, transparent: true, depthWrite: false });
 
   const laptop = buildLaptop(screenMat, glareMat, envTarget.texture);
-  const pose = laptop.openScreenPose();
   scene.add(laptop.group);
 
   // Cream backing right behind the screen panel: the screen fades into the page colour, not into the black bezel glass.
@@ -220,12 +237,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   const streakTarget = new Vector2();
 
   // Values derived from the viewport (recomputed on resize only).
-  const startPos = new Vector3();
-  const startTarget = new Vector3(0, 0.75, 0);
-  const endPos = new Vector3();
-  const endTarget = new Vector3();
-  let laptopStartY = -2;
-  let compact = false;
+  let frame: StageFrame;
   let state: SceneState = { ...INITIAL_SCENE_STATE };
   let disposed = false;
 
@@ -233,44 +245,22 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   const sizeVec = new Vector2();
 
   function layout(width: number, height: number) {
-    compact = width < COMPACT_MAX_WIDTH;
+    const small = width < SMALL_MAX_WIDTH;
     const aspect = width / Math.max(1, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, compact ? 1 : 1.5));
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, small ? 1 : 1.5));
     renderer.setSize(width, height, false);
     renderer.getDrawingBufferSize(sizeVec);
-    const scale = compact ? 0.4 : 0.5;
+    const scale = small ? 0.4 : 0.5;
     bgTarget.setSize(Math.max(16, Math.round(sizeVec.x * scale)), Math.max(16, Math.round(sizeVec.y * scale)));
     flowUniforms.uRes.value.set(width, height);
     streaks.setViewport(aspect, sizeVec.x, sizeVec.y);
 
+    frame = frameStage(measureStage(host, width, height));
     camera.aspect = aspect;
-    const tanV = Math.tan((FOV * Math.PI) / 360);
-    const fitWidth = compact ? 3.9 : 5.4;
-    const dist = Math.max(8.2, fitWidth / (2 * tanV * aspect));
-    startPos.set(0, 2.5, dist);
-    camera.updateProjectionMatrix();
-
-    // End of the dolly: on the screen normal, far enough that the screen fills the view.
-    endTarget.copy(pose.center).add(new Vector3(0, LAPTOP_END_Y, 0));
-    const screenW = SCREEN_W;
-    const screenH = SCREEN_H;
-    const dW = screenW / 0.8 / (2 * tanV * aspect);
-    const dH = screenH / 0.74 / (2 * tanV);
-    endPos.copy(endTarget).addScaledVector(pose.normal, Math.max(dW, dH));
-
-    // Start height: lid edge peeks above the bottom of the viewport.
-    camera.position.copy(startPos);
-    camera.lookAt(startTarget);
-    camera.updateMatrixWorld(true);
-    const peekNdc = compact ? -0.965 : -0.96;
-    const probe = (y: number) => tmp.set(0, y, -0.4).project(camera).y;
-    const y0 = probe(0.2);
-    const y1 = probe(1.2);
-    laptopStartY = 0.2 + ((peekNdc - y0) / (y1 - y0)) * 1.0 - 0.2;
 
     // Wordmark: ~96% of the visible width at its depth.
     const wmZ = -2.6;
-    const visW = 2 * tanV * aspect * (dist + 2.6);
+    const visW = 2 * TAN_HALF_FOV * aspect * (frame.distance + 2.6);
     wordmark.scale.set(visW * 0.98, (visW * 0.98) / wm.aspect, 1);
     wordmark.position.z = wmZ;
 
@@ -280,14 +270,16 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
   function applyState() {
     const rise = smooth(clamp01(state.rise));
     const open = smooth(clamp01(state.open));
-    const dolly = compact ? 0 : smooth(clamp01(state.dolly));
+    const pose = poseAt(frame, state);
 
-    laptop.group.position.y = lerp(laptopStartY, LAPTOP_END_Y, rise);
-    laptop.lid.rotation.x = lerp(LID_CLOSED, LID_OPEN, open);
+    laptop.group.position.y = pose.laptopY;
+    laptop.lid.rotation.x = pose.lidAngle;
 
-    camera.position.lerpVectors(startPos, endPos, dolly);
-    tmp.lerpVectors(startTarget, endTarget, dolly);
-    camera.lookAt(tmp);
+    camera.position.set(0, pose.camera.y, pose.camera.z);
+    camera.lookAt(0, pose.target.y, pose.target.z);
+    // A lens shift moves the picture by exact pixels without changing the perspective.
+    const { width, height } = frame.box;
+    camera.setViewOffset(width, height, 0, -pose.shift, width, height);
 
     wordmarkMat.opacity = clamp01(state.wordmark);
     wordmark.position.y = lerp(-0.2, 0.85, smooth(clamp01(state.wordmark)));
@@ -375,6 +367,12 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
     });
     observer.observe(canvas);
   }
+  const relayout = () => {
+    if (!disposed && canvas.clientWidth > 0 && canvas.clientHeight > 0) layout(canvas.clientWidth, canvas.clientHeight);
+  };
+  // Late fonts change the height of the lead line and the portrait card that the laptop is fitted between.
+  void document.fonts?.ready.then(relayout);
+  const unwatchPixelRatio = watchPixelRatio(relayout);
 
   return {
     setState(next) {
@@ -387,6 +385,7 @@ export async function createLandingScene(host: HTMLElement): Promise<LandingScen
       cancelAnimationFrame(raf);
       gate.dispose();
       observer?.disconnect();
+      unwatchPixelRatio();
       laptop.dispose();
       streaks.dispose();
       [quadGeometry, shadowGeo, wordmarkGeo].forEach((g) => g.dispose());

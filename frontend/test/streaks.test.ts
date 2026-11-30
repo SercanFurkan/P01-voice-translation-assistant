@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { STREAK_COUNT, buildStreakData, streakStrength } from '../src/landing/scene/streaks';
-import { SCREEN_H, SCREEN_W, W } from '../src/landing/scene/laptop';
+import { SCREEN_H, SCREEN_W, W } from '../src/landing/scene/laptop-dims';
 
 describe('streakStrength', () => {
   it('is zero while the lid is closed', () => {

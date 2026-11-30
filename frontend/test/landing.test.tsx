@@ -14,7 +14,7 @@ function stubMatchMedia(reduce: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => {
     let matches = false;
     if (query.includes('prefers-reduced-motion: reduce')) matches = reduce;
-    else if (query.includes('min-width')) matches = true;
+    else if (query.includes('min-aspect-ratio')) matches = true;
     return {
       matches,
       media: query,

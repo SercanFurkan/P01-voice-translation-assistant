@@ -10,6 +10,7 @@ import Stage from '../landing/sections/Stage';
 import WorksWith from '../landing/sections/WorksWith';
 import { jumpToSection } from '../landing/jump';
 import { loadScene } from '../landing/scene/load-scene';
+import { useStageTooShort } from '../landing/use-stage-too-short';
 import type { SceneFactory } from '../landing/types';
 import { useLandingStory, type LandingMode } from '../landing/use-landing-story';
 
@@ -25,8 +26,10 @@ interface LandingPageProps {
 export default function LandingPage({ sceneFactory = loadScene }: LandingPageProps) {
   const rootRef = useRef<HTMLElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
-  const [mode, setMode] = useState<LandingMode>(() => (prefersReducedMotion() ? 'static' : 'story'));
-  const fallback = useCallback(() => setMode('static'), []);
+  const [unavailable, setUnavailable] = useState(prefersReducedMotion);
+  const fallback = useCallback(() => setUnavailable(true), []);
+  const tooShort = useStageTooShort(rootRef);
+  const mode: LandingMode = unavailable || tooShort ? 'static' : 'story';
   useLandingStory({ rootRef, canvasRef, mode, factory: sceneFactory, onFallback: fallback });
 
   // Opened with a section hash (/#export): same instant jump, scenes before it settled. Runs after

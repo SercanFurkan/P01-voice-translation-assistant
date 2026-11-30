@@ -6,12 +6,28 @@
 #features, #works-with, #export { scroll-margin-top: 5rem; }
 
 .lp-nav { position: fixed; inset: 0 0 auto 0; z-index: 50; pointer-events: none; }
-.lp-nav__inner { max-width: 76rem; margin: 0 auto; padding: var(--space-4) var(--space-6); }
+.lp-nav__inner {
+  max-width: 76rem;
+  margin: 0 auto;
+  padding: max(var(--space-4), env(safe-area-inset-top, 0px)) max(var(--space-6), env(safe-area-inset-right, 0px)) var(--space-4) max(var(--space-6), env(safe-area-inset-left, 0px));
+}
 .lp-nav__pill { pointer-events: none; }
 .lp-nav__pill .pill-nav { display: flex; width: 100%; justify-content: space-between; pointer-events: auto; }
 .lp-nav__pill .pill-nav__panel { left: auto; width: min(100%, 16rem); }
-@media (max-width: 47.99rem) {
-  .lp-nav__inner { padding: var(--space-3) var(--space-4); }
+.lp-nav__pill .pill-nav__panel { max-height: calc(100dvh - 2rem); overflow-y: auto; }
+@media (max-width: 767.98px) {
+  .lp { --lp-nav-h: calc(68px + env(safe-area-inset-top, 0px)); }
+  .lp-nav__inner { padding: max(var(--space-3), env(safe-area-inset-top, 0px)) var(--space-4) var(--space-3); }
+}
+/* Touch: items are 44px tall (the sizes are inline variables set by PillNav). */
+@media (pointer: coarse) {
+  .lp { --lp-nav-h: calc(84px + env(safe-area-inset-top, 0px)); }
+  .lp-nav__pill .pill-nav { --pn-h: 52px !important; --pn-inner: 44px !important; }
+  .lp-footer nav li a { display: inline-flex; align-items: center; min-width: 44px; min-height: 44px; }
+  .lp-footer ul { gap: 0; }
+}
+@media (pointer: coarse) and (max-width: 767.98px) {
+  .lp { --lp-nav-h: calc(76px + env(safe-area-inset-top, 0px)); }
 }
 
 .lp-close { padding: var(--space-9) var(--space-6) var(--space-10); max-width: 76rem; margin: 0 auto; }
@@ -38,7 +54,7 @@
 .lp-footer nav a:hover { color: var(--color-primary); text-decoration: underline; }
 .lp-footer__bottom { display: flex; flex-wrap: wrap; justify-content: space-between; gap: var(--space-3); padding-top: var(--space-5); border-top: 1px solid var(--color-border); font-size: 0.9rem; color: rgb(33 25 18 / 0.78); }
 
-@media (max-width: 47.99rem) {
+@media (max-width: 767.98px) {
   .lp-close { padding: var(--space-8) var(--space-4) var(--space-9); }
   .lp-close__panel { grid-template-columns: 1fr; gap: var(--space-7); padding: var(--space-6); }
   .lp-footer { padding: 0 var(--space-5) var(--space-5); }

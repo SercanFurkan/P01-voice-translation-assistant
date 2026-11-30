@@ -4,6 +4,8 @@ import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { featureProgress } from './feature-progress';
 import { handoffLayers, HANDOFF_SECONDS } from './handoff';
 import { registerSettler } from './jump';
+import { finalScreenRect, frameStage } from './scene/framing';
+import { measureStage, STAGE_WIDE_QUERY } from './stage-layout';
 import { INITIAL_SCENE_STATE, type LandingScene, type SceneFactory, type SceneState } from './types';
 
 gsap.registerPlugin(ScrollTrigger);
@@ -17,6 +19,18 @@ interface Options {
   factory: SceneFactory;
   /** Called when the WebGL scene could not be created: the page falls back to the static version. */
   onFallback: () => void;
+}
+
+/** Puts the hand-off card's slot exactly on the rectangle where the 3D screen ends up. */
+export function placeScreenSlot(host: HTMLElement): void {
+  const slot = host.closest('.lp-stage')?.querySelector<HTMLElement>('.lp-screen-slot');
+  const { clientWidth: width, clientHeight: height } = host;
+  if (!slot || width === 0 || height === 0) return;
+  const { left, top, right, bottom } = finalScreenRect(frameStage(measureStage(host, width, height)));
+  slot.style.setProperty('--screen-left', `${left.toFixed(2)}px`);
+  slot.style.setProperty('--screen-top', `${top.toFixed(2)}px`);
+  slot.style.setProperty('--screen-width', `${(right - left).toFixed(2)}px`);
+  slot.style.setProperty('--screen-height', `${(bottom - top).toFixed(2)}px`);
 }
 
 const FEATURE_COUNT = 4;
@@ -48,9 +62,14 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
     const ctx = gsap.context(() => {
       const stage = one('[data-beat="stage"]');
       const mm = gsap.matchMedia();
-      mm.add({ wide: '(min-width: 768px)', narrow: '(max-width: 767px)' }, (c) => {
+      // One query (shared with the CSS and the 3D scene) and its complement: a pair such as
+      // min-width 768 / max-width 767 matches neither at fractional widths (browser zoom).
+      mm.add({ wide: STAGE_WIDE_QUERY, always: 'all' }, (c) => {
         const wide = Boolean((c.conditions as { wide?: boolean } | undefined)?.wide);
         if (!stage) return;
+        // Re-runs when the layout flips mid-story (rotation): start from a clean state, or the new
+        // timeline would record half-finished values as its starting point.
+        Object.assign(state, INITIAL_SCENE_STATE);
         const heroCopy = q('[data-story="hero-copy"]');
         const lead = q('[data-story="lead"]');
         const card = q('[data-story="stage-card"]');
@@ -169,6 +188,12 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
     }, root);
 
     const host = canvasRef.current;
+    const place = () => {
+      if (host && !cancelled) placeScreenSlot(host);
+    };
+    place();
+    const slotObserver = typeof ResizeObserver === 'undefined' || !host ? null : new ResizeObserver(place);
+    if (host) slotObserver?.observe(host);
     if (host) {
       factory(host)
         .then((created) => {
@@ -194,6 +219,7 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
 
     return () => {
       cancelled = true;
+      slotObserver?.disconnect();
       unregister.forEach((fn) => fn());
       scene?.dispose();
       scene = null;

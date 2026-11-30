@@ -6,7 +6,6 @@ import {
   Matrix4,
   Mesh,
   MeshPhysicalMaterial,
-  Object3D,
   Path,
   PlaneGeometry,
   Quaternion,
@@ -17,31 +16,29 @@ import {
   type Texture,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-
-/** Dimensions in scene units. */
-export const W = 3.4;
-export const D = 2.3;
-const LID_H = 2.22;
-const LID_T = 0.07;
-const HINGE_Y = 0.225;
-const HINGE_Z = -D / 2 + 0.08;
-/** Screen panel sits inside the bezel with the same 0.05 margin on every side. */
-export const SCREEN_W = W - 0.2;
-export const SCREEN_H = (SCREEN_W * 10) / 16;
-const BEZEL_H = SCREEN_H + 0.1;
-const SCREEN_Y = 0.045 + LID_H / 2 + 0.012;
-const SCREEN_Z = LID_T / 2 + 0.01;
-
-export const LID_CLOSED = Math.PI / 2 - 0.004;
-export const LID_OPEN = -0.32;
+import {
+  BEZEL_H,
+  BEZEL_W,
+  D,
+  DECK_TOP,
+  HINGE_Y,
+  HINGE_Z,
+  LID_CENTER_Y,
+  LID_CLOSED,
+  LID_H,
+  LID_T,
+  SCREEN_H,
+  SCREEN_W,
+  SCREEN_Y,
+  SCREEN_Z,
+  W,
+} from './laptop-dims';
 
 export interface Laptop {
   group: Group;
   lid: Group;
   screen: Mesh;
   dispose(): void;
-  /** Screen centre and outward normal when the lid is fully open and the group sits at the origin. */
-  openScreenPose(): { center: Vector3; normal: Vector3 };
 }
 
 /** Rounded rectangle path centred on (cx, cy). */
@@ -105,7 +102,7 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
   // Top deck: extruded plate with a keyboard well and a trackpad cut-out (a real recess).
   // The shape lives in XY and is rotated flat, so shape +y becomes world -z.
   const bevel = 0.014;
-  const deckTop = 0.16;
+  const deckTop = DECK_TOP;
   const deckT = deckTop - 2 * bevel;
   const outer = new Shape();
   roundedRect(outer, 0, 0, W - 0.028, D - 0.028, 0.06);
@@ -185,10 +182,10 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
   lid.position.set(0, HINGE_Y, HINGE_Z);
   group.add(lid);
   const shell = new Mesh(track(new RoundedBoxGeometry(W, LID_H, LID_T, 8, 0.034)), aluminium);
-  shell.position.y = 0.045 + LID_H / 2;
+  shell.position.y = LID_CENTER_Y;
   lid.add(shell);
-  const bezel = new Mesh(track(new RoundedBoxGeometry(W - 0.1, BEZEL_H, 0.014, 4, 0.02)), glassMat);
-  bezel.position.set(0, shell.position.y + 0.012, LID_T / 2 + 0.002);
+  const bezel = new Mesh(track(new RoundedBoxGeometry(BEZEL_W, BEZEL_H, 0.014, 4, 0.02)), glassMat);
+  bezel.position.set(0, SCREEN_Y, LID_T / 2 + 0.002);
   lid.add(bezel);
 
   const screen = new Mesh(track(new PlaneGeometry(SCREEN_W, SCREEN_H)), screenMaterial);
@@ -207,20 +204,6 @@ export function buildLaptop(screenMaterial: Material, glareMaterial: Material, e
     dispose() {
       geometries.forEach((g) => g.dispose());
       materials.forEach((mt) => mt.dispose());
-    },
-    openScreenPose() {
-      const prev = lid.rotation.x;
-      lid.rotation.x = LID_OPEN;
-      const root = new Object3D();
-      root.add(group);
-      root.updateMatrixWorld(true);
-      const center = new Vector3();
-      screen.getWorldPosition(center);
-      const normal = new Vector3(0, 0, 1).applyQuaternion(screen.getWorldQuaternion(new Quaternion()));
-      root.remove(group);
-      lid.rotation.x = prev;
-      group.updateMatrixWorld(true);
-      return { center, normal };
     },
   };
 }

@@ -11,7 +11,7 @@ import LandingPage from '../src/pages/LandingPage';
 
 function stubMatchMedia(reduce: boolean) {
   vi.stubGlobal('matchMedia', (query: string) => ({
-    matches: query.includes('prefers-reduced-motion: reduce') ? reduce : query.includes('min-width'),
+    matches: query.includes('prefers-reduced-motion: reduce') ? reduce : query.includes('min-aspect-ratio'),
     media: query,
     onchange: null,
     addEventListener: () => {},

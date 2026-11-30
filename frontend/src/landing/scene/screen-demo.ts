@@ -359,11 +359,14 @@ export function drawScreen(ctx: CanvasRenderingContext2D, w: number, h: number, 
   ctx.textBaseline = 'middle';
   ctx.fillText('Budget review', 126, 35);
   ctx.fillStyle = C.accent;
-  ctx.beginPath();
-  ctx.arc(w - 196, 35, 7, 0, Math.PI * 2);
-  ctx.fill();
   ctx.font = `700 20px ${BODY}`;
-  ctx.fillText('Minuvo is listening', w - 180, 36);
+  // Placed from its right edge (same margin as the cards), so it cannot run off the panel in any font.
+  const status = 'Minuvo is listening';
+  const statusX = w - 28 - ctx.measureText(status).width;
+  ctx.fillText(status, statusX, 36);
+  ctx.beginPath();
+  ctx.arc(statusX - 16, 35, 7, 0, Math.PI * 2);
+  ctx.fill();
 
   const left = 28;
   const top = 70;
