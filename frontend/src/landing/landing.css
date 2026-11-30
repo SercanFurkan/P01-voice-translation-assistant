@@ -143,8 +143,8 @@
   height: 100svh;
   overflow: hidden;
 }
-/* The lid edge peeks in at about 98% of the height: the bottom padding keeps the text off it. */
-.lp[data-motion='story'] .lp-hero { position: absolute; inset: 0; min-height: 0; padding-block: var(--lp-nav-h) max(7svh, 2.5rem); }
+/* The closed laptop starts at about 88% of the height (90% or lower in portrait): the bottom padding stays above it. */
+.lp[data-motion='story'] .lp-hero { position: absolute; inset: 0; min-height: 0; padding-block: var(--lp-nav-h) 15svh; }
 @media (max-height: 43.99em) { .lp[data-motion='story'] .lp-hero__copy { gap: var(--space-4); } }
 .lp[data-motion='story'] .lp-laptop { position: absolute; inset: 0; padding: 0; pointer-events: none; }
 .lp[data-motion='story'] .lp-lead {
@@ -205,14 +205,16 @@
 }
 /* Portrait story: no slot, the card sits under the laptop. */
 @media (max-aspect-ratio: 9999/10000) {
+  .lp[data-motion='story'] .lp-hero { padding-bottom: 10svh; }
   .lp[data-motion='story'] .lp-screen-slot { display: contents; }
   .lp[data-motion='story'] .lp-stage { height: calc(100svh + 230vh); }
   .lp[data-motion='story'] .lp-lead h2 { font-size: clamp(1.5rem, min(8vw, 4.6svh), 3rem); }
   .lp[data-motion='story'] .lp-caption {
     position: absolute;
-    left: 50%;
+    /* Centred with auto margins: GSAP would bake a CSS translate into its inline transform. */
+    inset-inline: 0;
+    margin-inline: auto;
     bottom: max(4%, env(safe-area-inset-bottom, 0px) + 12px);
-    translate: -50% 0;
     width: min(100% - 2 * var(--space-5), 40rem);
     grid-template-columns: 1fr;
     padding: clamp(14px, 2.4svh, 32px) clamp(16px, 4vw, 40px);

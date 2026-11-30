@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { act, render, waitFor } from '@testing-library/react';
+import { gsap } from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -104,6 +105,28 @@ describe('stage layout', () => {
 });
 
 describe('short viewports', () => {
+  it('leave none of the hand-off inline styles on the card when they replace the story', async () => {
+    stubMedia();
+    const { factory, one } = renderLanding();
+    await waitFor(() => expect(factory).toHaveBeenCalled());
+    const card = one('[data-story="stage-card"]');
+    // Finish a real hand-off: its styles are written by tween callbacks, outside the GSAP context.
+    const stage = ScrollTrigger.getAll().find((t) => t.trigger === one('[data-beat="stage"]'))!;
+    act(() => void (stage.animation as gsap.core.Timeline).progress(0.95));
+    const hand = gsap.globalTimeline
+      .getChildren(false, true, false)
+      .find((t) => (t as gsap.core.Tween).targets().some((x) => typeof (x as { t?: unknown }).t === 'number'))!;
+    act(() => void hand.progress(1));
+    expect(card.style.opacity).toBe('1');
+    expect(card.style.transform).not.toBe('');
+    env.short = true;
+    act(() => void window.dispatchEvent(new Event('resize')));
+    expect(one('main').dataset.motion).toBe('static');
+    expect(card.style.opacity).toBe('');
+    expect(card.style.transform).toBe('');
+    expect(card.style.getPropertyValue('translate')).toBe('');
+  });
+
   it('stack instead of pinning, and pin again once there is room', async () => {
     stubMedia({ short: true });
     const { factory, one } = renderLanding();

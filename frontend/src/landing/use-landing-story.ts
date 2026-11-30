@@ -133,6 +133,8 @@ export function useLandingStory({ rootRef, canvasRef, mode, factory, onFallback 
         return () => {
           off();
           handTween?.kill();
+          // Written from tween callbacks, which the context does not record and so cannot revert.
+          gsap.set(card, { clearProps: 'opacity,transform,translate,rotate,scale' });
         };
       });
 
