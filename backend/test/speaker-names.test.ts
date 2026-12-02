@@ -1,0 +1,60 @@
+import { describe, expect, it } from 'vitest';
+import { MAX_SPEAKER_NAME_LENGTH } from '@p01/shared';
+import { normalizeSpeakerName } from '../src/speakers/names';
+
+const ok = (input: unknown) => {
+  const r = normalizeSpeakerName(input);
+  if (!r.ok) throw new Error(`expected ok, got: ${r.reason}`);
+  return r.name;
+};
+const bad = (input: unknown) => {
+  const r = normalizeSpeakerName(input);
+  if (r.ok) throw new Error(`expected failure, got: ${r.name}`);
+  return r.reason;
+};
+
+describe('normalizeSpeakerName', () => {
+  it('trims and keeps ordinary names', () => {
+    expect(ok('  Ayşe Yılmaz ')).toBe('Ayşe Yılmaz');
+    expect(ok('A')).toBe('A');
+  });
+
+  it('collapses whitespace runs (spaces, tabs, line breaks, NBSP) to one space', () => {
+    expect(ok('Ayşe    Yılmaz')).toBe('Ayşe Yılmaz');
+    expect(ok('Ayşe\t\nYılmaz')).toBe('Ayşe Yılmaz');
+    expect(ok('Ayşe  Yılmaz')).toBe('Ayşe Yılmaz');
+  });
+
+  it('normalizes to NFC (decomposed input equals precomposed input)', () => {
+    const decomposed = 'Ayşe'.normalize('NFD');
+    expect(decomposed).not.toBe('Ayşe');
+    expect(ok(decomposed)).toBe('Ayşe');
+  });
+
+  it('rejects control characters', () => {
+    for (const c of ['\u0000', '\u0007', '\u001b', '\u007f', '\u0085']) expect(bad(`Ay${c}se`)).toMatch(/control/i);
+  });
+
+  it('rejects bidi controls U+202A-U+202E and U+2066-U+2069, but not other format characters', () => {
+    for (const cp of [0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]) {
+      expect(bad(`Ay${String.fromCodePoint(cp)}se`)).toMatch(/direction/i);
+    }
+    expect(ok('Ay​se')).toBe('Ay​se'); // zero width space is outside the spec list
+  });
+
+  it('length is counted in code points after normalization: 1..60', () => {
+    expect(bad('')).toMatch(/empty/i);
+    expect(bad('   \n\t ')).toMatch(/empty/i);
+    expect(ok('x'.repeat(MAX_SPEAKER_NAME_LENGTH))).toHaveLength(MAX_SPEAKER_NAME_LENGTH);
+    expect(bad('x'.repeat(MAX_SPEAKER_NAME_LENGTH + 1))).toMatch(/at most 60/);
+    // 60 emoji = 60 code points (120 UTF-16 units) is fine, 61 is not
+    expect(ok('😀'.repeat(60))).toBe('😀'.repeat(60));
+    expect(bad('😀'.repeat(61))).toMatch(/at most 60/);
+    // trimming happens before counting
+    expect(ok(` ${'y'.repeat(60)} `)).toBe('y'.repeat(60));
+  });
+
+  it('rejects non-strings', () => {
+    for (const v of [null, undefined, 5, {}, [], true]) expect(bad(v)).toMatch(/string/i);
+  });
+});
