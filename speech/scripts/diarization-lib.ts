@@ -102,7 +102,7 @@ export function parseJsonReference(text: string): RefTurn[] {
 
 /** Either format: JSON if the text starts with `{`, Audacity labels otherwise. Sorted by start time. */
 export function parseReference(text: string): RefTurn[] {
-  const clean = text.replace(/^﻿/u, '');
+  const clean = text.replace(/^\uFEFF/u, '');
   const turns = clean.trimStart().startsWith('{') ? parseJsonReference(clean) : parseAudacityLabels(clean);
   if (turns.length === 0) throw new Error('the reference has no turns');
   return turns.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);

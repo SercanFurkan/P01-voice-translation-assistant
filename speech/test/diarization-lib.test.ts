@@ -36,7 +36,7 @@ const TURNS = [turn(0, 10, 'Ayşe'), turn(10, 20, 'Mehmet'), turn(20, 30, 'Ayşe
 
 describe('reference parsing', () => {
   it('parses an Audacity label export (tabs, comma decimals, blank and frequency lines, CRLF, BOM)', () => {
-    const text = '﻿0.000000\t5.250000\tAyşe\r\n\\\t100.0\t2000.0\r\n\r\n5,5\t8.0\tMehmet Bey\r\n';
+    const text = '\uFEFF0.000000\t5.250000\tAyşe\r\n\\\t100.0\t2000.0\r\n\r\n5,5\t8.0\tMehmet Bey\r\n';
     expect(parseReference(text)).toEqual([
       { startMs: 0, endMs: 5250, speaker: 'Ayşe' },
       { startMs: 5500, endMs: 8000, speaker: 'Mehmet Bey' },
