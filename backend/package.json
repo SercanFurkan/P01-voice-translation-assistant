@@ -19,6 +19,8 @@
   "dependencies": {
     "@p01/shared": "*",
     "@p01/speech": "*",
+    "docx": "^9.16.2",
+    "fflate": "^0.8.3",
     "ws": "^8.23.0"
   },
   "devDependencies": {

@@ -153,6 +153,8 @@ without a line here.
 - ws + @types/ws (speech, runtime/dev), @anthropic-ai/sdk (speech, runtime): installed as planned above — Soniox WS client with auth header; official Claude client for translation/summary — speech, 2026-11-20
 - playwright (tests, dev): Playwright e2e click-through exploration of the UI in real Chrome, mock mode; not part of `npm test` — lead/qa, 2026-11-23
 - @fontsource-variable/geist, @fontsource-variable/literata (frontend, runtime): self-hosted UI/heading fonts from DESIGN-BRIEF; OFL; no runtime request to Google — frontend, 2026-11-23
+- docx (backend, runtime): pure-JS DOCX writer for the server-side export (headings, bullets, tables, RTL paragraphs) — backend, 2026-12-02
+- fflate (backend, runtime): small deterministic ZIP writer (`zipSync`) for the NotebookLM bundle; tests also use it to unzip DOCX/ZIP — backend, 2026-12-02
 
 **PDF rendering: headless Chromium (option A), 2026-12-02 (issue #7).** PDFs are rendered from the same HTML the export
 doc model produces, through `playwright-core` driving a system Chromium. Rationale: Arabic shaping/RTL and print fidelity
