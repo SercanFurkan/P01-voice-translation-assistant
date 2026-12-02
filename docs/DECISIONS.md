@@ -282,3 +282,77 @@ Whole meeting, 60 min: STT $0.12 + translation ≈ $0.03 + notes $0.22 ≈ **$0.
 | Old sessions on disk (`summary.json`, record v1) | Read-only conversion on load (ARCHITECTURE §12.7); old files are never rewritten |
 | More calls send transcript text to Anthropic during the meeting | Same data and provider as per-sentence translation already uses; no new data category; nothing new in logs |
 - three@0.187.0 + @types/three@0.187.0 (frontend, runtime + types): hand-built WebGL laptop scene and flowing-light shader for the landing; lazy-loaded chunk, no downloaded models — frontend-landing-v2, 2026-11-29
+
+---
+
+## 6. Speakers (protocol v3, issue #4) — status: **proposed 2026-12-02**
+
+Contract and plan: `ARCHITECTURE.md` §15. **No new dependencies** (the eval script reuses `ws` and the existing
+script helpers; the assignment solver is ~40 lines of our own code).
+
+### 6.1 Soniox speaker diarization: facts checked 2026-12-02
+Legend as in §1.2: ✅ verified on the vendor's official page · ❓ not confirmed.
+
+| Fact | Status | Source |
+|---|---|---|
+| Config flag `enable_speaker_diarization: true` (boolean) in the first WS message | ✅ | Diarization concept page; WebSocket API reference |
+| Token field `speaker` (optional string, e.g. `"1"`, `"2"`), "Speaker label (if diarization enabled)" | ✅ | WebSocket API reference |
+| Up to 15 speakers per transcription session; accuracy drops with many similar voices | ✅ | Diarization concept page, feature page |
+| Real-time has higher attribution errors than async; temporary speaker switches stabilize with more context | ✅ | Diarization concept page, feature page |
+| Endpoint detection and manual finalization force early finalization and lower diarization accuracy | ✅ | Diarization concept page |
+| The API reference's example config uses `model: "stt-rt-v6"` with `enable_speaker_diarization: true` and shows a token with `"speaker": "1"`; the v6 release note (2026-11-03) says "Improved meeting transcription and speaker diarization for AI note taking" | ✅ (indirect) | WebSocket API reference; Models changelog |
+| A per-model feature table that states real-time diarization support for `stt-rt-v6` | ❓ none exists; the eval confirms it empirically | Models page |
+| Labels restart per stream (a new connection is a new "transcription session") | ❓ inferred from "per transcription session"; the design assumes it (safe either way) | — |
+| Whether diarization adds finalization latency | ❓ measured by the eval (`off@1000` vs `on@1000`) | — |
+| `stt-rt-v5` is deprecated and removed 2026-12-15 (routes to v6); we already use v6 | ✅ | Models page |
+| **Price: real-time $0.12 per audio hour (async $0.10); "Speaker diarization, language identification, and smart formatting are bundled into the hourly rate"** | ✅ | Pricing page; diarization feature page FAQ |
+
+So turning diarization on does **not** change the STT price (confirms §1.2).
+Sources: [diarization concept](https://docs.soniox.com/stt/concepts/speaker-diarization) ·
+[WebSocket API](https://docs.soniox.com/stt/api-reference/websocket-api) ·
+[models](https://docs.soniox.com/stt/models) ·
+[diarization feature page](https://soniox.com/speech-to-text/features/diarization) ·
+[pricing](https://soniox.com/pricing)
+
+### 6.2 Default and the eval that decides it
+- `DIARIZATION=false` until the real eval (`speech/scripts/diarization-eval.ts`, ARCHITECTURE §15.6) has run on at
+  least one labelled 2–5 min recording with 2–3 speakers. Running it needs the user's approval.
+- **Pre-registered rule.** Default becomes `true` (with `STT_MAX_ENDPOINT_DELAY_MS=1000`) only if `on@1000` gives, on
+  every recording: duration-weighted attribution accuracy ≥ 85%; hypothesis speaker count within ±1 of the reference;
+  p95 `pipelineMs` ≤ 3000 ms (with `--translate`; without it p95 `sttFinalMs` ≤ 1300 ms); and p95 `sttFinalMs` at most
+  300 ms worse than `off@1000`. If only `on@2000` reaches the accuracy bar, the default stays `false` and the user
+  decides (2000 ms breaks the ≤ 3 s budget, ARCHITECTURE §7). Otherwise it stays `false`; v3 clients can still turn it
+  on per meeting.
+- **Eval cost:** STT $0.002 per audio minute. One 5-min recording × 3 runs (`off@1000`, `on@1000`, `on@2000`) ≈ $0.03,
+  ≈ $0.04 with `--translate` (Haiku). Minimum (one 3-min recording) ≈ $0.02. Three 5-min recordings ≈ $0.12.
+  Wall time ≈ 3 × recording length sequentially, or ≈ 1 × with `--parallel`.
+
+### 6.3 Protocol versioning
+- The server accepts v2 and v3 per connection and projects every message to the v2 shape by **whitelist** for v2
+  connections. REST stays unversioned (additive fields only).
+- `PROTOCOL_VERSION` stays 2 and `LATEST_PROTOCOL_VERSION = 3` is added, instead of bumping `PROTOCOL_VERSION`: the
+  web app sends `PROTOCOL_VERSION`, and it must not silently claim v3 before #14 teaches it v3. The v2 message unions
+  stay unchanged because the web reducer's exhaustive switch would stop type-checking (ARCHITECTURE §15.10 D1, D2).
+
+### 6.4 Notes cost of speaker attribution (estimate; task KS3 measures it)
+Assumptions from §5.1 (≈ 420 compact tokens/min, ≈ 15 lines/min). A prefix like `Ayşe: ` or `Speaker 2: ` adds
+≈ 3–4 tokens per line, so ≈ +45–60 tokens/min (+11–14% input). The `<speakers>` block, prompt rules and the larger
+schema add ≈ 250 tokens per call; `ownerRef`/`speakerRefs` add ≈ 120 visible output tokens per final call.
+
+| Item (60-min meeting) | Change |
+|---|---|
+| Final notes (Opus 5.5): input +3.0–3.9k × $4/MTok, output +0.12k × $20/MTok | ≈ +$0.015–0.018 |
+| Live notes (Haiku 5.5, 20 calls × ≈ +360 input tokens) | ≈ +$0.001 |
+| STT (diarization included in the price) | $0 |
+| **Total** | **≈ +$0.02 per meeting hour** (meeting total ≈ $0.37 → ≈ $0.39) |
+
+With diarization off, every notes request is byte-identical to today, so the cost does not change.
+
+### 6.5 Risks
+| Risk | Mitigation |
+|---|---|
+| Real-time labels are wrong or unstable; endpointing lowers accuracy | Eval before the default changes; short-flip rule; majority speaker per segment; rename and merge; notes prompt says labels can be wrong and forbids guessing owners |
+| Every reconnect / client resume / rotation restarts Soniox numbering, so one person becomes several speakers | Expected and namespaced (`s<n>:<label>`); merge is cheap and pushes to every view; #3 later names speakers from the meeting page |
+| A model rejects the flag | First open with `STT_BAD_REQUEST` retries once without diarization; the meeting continues unattributed |
+| Personal data: display names of people who did not install the app | Names stay in `speakers.json` with the session, never logged at `info`, deleted with the session (#6); consent flow is #3 |
+| Unchanged web app and future v3 changes | It stays on v2 (D1); the server strips by whitelist |
