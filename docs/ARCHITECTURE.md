@@ -1385,7 +1385,7 @@ plus the answers to its open points. Code: `backend/src/auth/` (service, store, 
   `ownerId` is written to `session.json` (absent for anonymous sessions) and survives restarts.
 - Access rule (`canAccessSession`, used by REST and `/ws`): a session with an owner is visible only to that user. A
   session without an owner is visible only while `AUTH_REQUIRED=false`.
-- REST (`/api/sessions/:id`, `/transcript`, `/notes*`, `/export`): another user's session answers **404 `NOT_FOUND`**,
+- REST (`/api/sessions/:id`, `/transcript`, `/notes*`, `/speakers*`, `/export`): another user's session answers **404 `NOT_FOUND`**,
   the same as an unknown id. With `AUTH_REQUIRED=true` an anonymous caller gets **401 `UNAUTHENTICATED`** before any lookup.
 - `/ws`: `session.resume` of another user's session fails with fatal `SESSION_NOT_FOUND`. The origin check (§6.1) is
   unchanged.

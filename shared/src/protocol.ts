@@ -1187,7 +1187,7 @@ export interface ExportBundleMetadata {
   languages: LanguageCode[];
   /** Languages whose notes are actually included in the bundle. */
   notesLanguages: LanguageCode[];
-  /** Speaker display names; empty until issue #4. */
+  /** Current speaker display names (§17); empty without speakers. */
   speakers: string[];
   appVersion: string;
 }

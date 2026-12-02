@@ -2,7 +2,7 @@
 
 Owner: **architect**. Exception: anyone may append one line to section 4,
 "Dependency log", when they add a dependency (CLAUDE.md rule). Only the architect
-edits sections 1–3, 5 and 6 (second exception: speech fills the "Speaker-prefix token impact"
+edits sections 1–3 and 5–7 (second exception: speech fills the "Speaker-prefix token impact"
 placeholder line in §5.1, task KS3). To change a decision, message the architect and the team lead.
 New dependency lines go at the end of §4, directly above the §5 heading.
 
