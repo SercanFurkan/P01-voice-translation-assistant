@@ -155,6 +155,9 @@ without a line here.
 - @fontsource-variable/geist, @fontsource-variable/literata (frontend, runtime): self-hosted UI/heading fonts from DESIGN-BRIEF; OFL; no runtime request to Google — frontend, 2026-11-23
 - docx (backend, runtime): pure-JS DOCX writer for the server-side export (headings, bullets, tables, RTL paragraphs) — backend, 2026-12-02
 - fflate (backend, runtime): small deterministic ZIP writer (`zipSync`) for the NotebookLM bundle; tests also use it to unzip DOCX/ZIP — backend, 2026-12-02
+- playwright-core (backend, runtime): drives a system headless Chromium to render the export HTML to PDF (`page.pdf()`); no browser download, same minor as `playwright` in tests — backend, 2026-12-02
+- @fontsource/noto-sans, @fontsource/noto-naskh-arabic (backend, runtime): Noto fonts (OFL) read from disk and inlined as `data:` URIs so PDFs render Turkish, Cyrillic and Arabic offline — backend, 2026-12-02
+- pdfjs-dist (backend, dev): extracts text from the rendered PDF in the smoke test ("ığüşöç İ"); legacy build because the default build needs Node 22 `Iterator` — backend, 2026-12-02
 
 **PDF rendering: headless Chromium (option A), 2026-12-02 (issue #7).** PDFs are rendered from the same HTML the export
 doc model produces, through `playwright-core` driving a system Chromium. Rationale: Arabic shaping/RTL and print fidelity

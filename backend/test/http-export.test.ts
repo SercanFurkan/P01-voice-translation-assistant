@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, SpeechServices } from '@p01/shared';
 import type { RunningApp } from '../src/app';
 import type { ExportDocument } from '../src/export/doc-model';
-import type { PdfRenderer } from '../src/export/pdf-renderer';
+import { UnavailablePdfRenderer, type PdfRenderer } from '../src/export/pdf-renderer';
 import { createLogger } from '../src/log';
 import { startTestApp } from './helpers/app';
 import { FakeNotesGenerator, FakeNotesTranslator, createFakeServices, fakeNotes } from './helpers/fake-services';
@@ -35,9 +35,9 @@ async function boot(opts: { renderer?: PdfRenderer | null; env?: Record<string, 
   const zipCalls: number[] = [];
   const pdfHtml: string[] = [];
   const logLines: string[] = [];
-  const renderer: PdfRenderer | undefined =
+  const renderer: PdfRenderer =
     opts.renderer === null
-      ? undefined
+      ? new UnavailablePdfRenderer()
       : (opts.renderer ?? {
           render: async (html) => {
             pdfHtml.push(html);
@@ -46,7 +46,7 @@ async function boot(opts: { renderer?: PdfRenderer | null; env?: Record<string, 
         });
   const app = await startTestApp({ LIVE_NOTES: 'false', ...opts.env }, services, {
     logger: createLogger({ level: 'debug', sink: (l) => logLines.push(l) }),
-    ...(renderer ? { pdfRenderer: renderer } : {}),
+    pdfRenderer: renderer,
     exportBuilders: {
       docx: (doc) => {
         docxDocs.push(doc);
