@@ -6,6 +6,10 @@ import type { AppContext } from './context';
 import { createStaticHandler } from './http/static';
 import { Router } from './http/router';
 import { registerRoutes } from './http/routes';
+import { ChromiumPdfRenderer } from './export/pdf/chromium-renderer';
+import { loadFontCss } from './export/pdf/fonts';
+import { ExportService, type ExportBuilders } from './export/service';
+import type { PdfRenderer } from './export/pdf-renderer';
 import { collectSecrets, createLogger, type Logger } from './log';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
@@ -22,6 +26,10 @@ export interface CreateAppOptions {
   logger?: Logger;
   /** Folder served for non-API requests. Default: <repo>/frontend/dist (only used when it exists). */
   frontendDistDir?: string;
+  /** PDF renderer (tests inject a fake). Default: headless Chromium (PDF answers 503 when none is installed). */
+  pdfRenderer?: PdfRenderer;
+  /** Overrides of the DOCX/ZIP builders (tests). */
+  exportBuilders?: Partial<ExportBuilders>;
   /** WS-level heartbeat tuning (tests). */
   wsHeartbeat?: HeartbeatOptions;
 }
@@ -56,7 +64,14 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
   });
   const sessions: SessionManager = new SessionManager({ config, services, log, store });
-  const context: AppContext = { config, services, log, sessions, store, startedAtMs: Date.now() };
+  const exports = new ExportService({
+    log,
+    pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
+    renderer: options.pdfRenderer ?? new ChromiumPdfRenderer({ executablePath: config.pdfChromiumPath, sandbox: config.pdfChromiumSandbox }),
+    fontCss: loadFontCss,
+    ...(options.exportBuilders ? { builders: options.exportBuilders } : {}),
+  });
+  const context: AppContext = { config, services, log, sessions, store, exports, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));

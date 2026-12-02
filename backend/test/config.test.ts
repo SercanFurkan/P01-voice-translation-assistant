@@ -101,3 +101,22 @@ describe('loadDotEnv', () => {
     expect(process.env.P01_TEST_FROM_DOTENV).toBe('hello');
   });
 });
+
+describe('PDF export settings', () => {
+  it('defaults', () => {
+    const c = parseConfig({});
+    expect(c.pdfRenderTimeoutMs).toBe(20_000);
+    expect(c.pdfChromiumPath).toBeNull();
+    expect(c.pdfChromiumSandbox).toBe(true);
+  });
+  it('parses overrides; blank path means auto-detect', () => {
+    const c = parseConfig({ PDF_RENDER_TIMEOUT_MS: '1000', PDF_CHROMIUM_PATH: ' /usr/bin/chromium ', PDF_CHROMIUM_SANDBOX: 'false' });
+    expect(c).toMatchObject({ pdfRenderTimeoutMs: 1000, pdfChromiumPath: '/usr/bin/chromium', pdfChromiumSandbox: false });
+    expect(parseConfig({ PDF_CHROMIUM_PATH: '  ' }).pdfChromiumPath).toBeNull();
+  });
+  it('enforces the timeout range and boolean syntax', () => {
+    for (const bad of [{ PDF_RENDER_TIMEOUT_MS: '999' }, { PDF_RENDER_TIMEOUT_MS: '120001' }, { PDF_RENDER_TIMEOUT_MS: 'x' }, { PDF_CHROMIUM_SANDBOX: 'maybe' }]) {
+      expect(() => parseConfig(bad)).toThrow(ConfigError);
+    }
+  });
+});

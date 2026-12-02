@@ -153,6 +153,19 @@ without a line here.
 - ws + @types/ws (speech, runtime/dev), @anthropic-ai/sdk (speech, runtime): installed as planned above — Soniox WS client with auth header; official Claude client for translation/summary — speech, 2026-11-20
 - playwright (tests, dev): Playwright e2e click-through exploration of the UI in real Chrome, mock mode; not part of `npm test` — lead/qa, 2026-11-23
 - @fontsource-variable/geist, @fontsource-variable/literata (frontend, runtime): self-hosted UI/heading fonts from DESIGN-BRIEF; OFL; no runtime request to Google — frontend, 2026-11-23
+- docx (backend, runtime): pure-JS DOCX writer for the server-side export (headings, bullets, tables, RTL paragraphs) — backend, 2026-12-02
+- fflate (backend, runtime): small deterministic ZIP writer (`zipSync`) for the NotebookLM bundle; tests also use it to unzip DOCX/ZIP — backend, 2026-12-02
+- playwright-core (backend, runtime): drives a system headless Chromium to render the export HTML to PDF (`page.pdf()`); no browser download, same minor as `playwright` in tests — backend, 2026-12-02
+- @fontsource/noto-sans, @fontsource/noto-naskh-arabic (backend, runtime): Noto fonts (OFL) read from disk and inlined as `data:` URIs so PDFs render Turkish, Cyrillic and Arabic offline — backend, 2026-12-02
+- pdfjs-dist (backend, dev): extracts text from the rendered PDF in the smoke test ("ığüşöç İ"); legacy build because the default build needs Node 22 `Iterator` — backend, 2026-12-02
+
+**PDF rendering: headless Chromium (option A), 2026-12-02 (issue #7).** PDFs are rendered from the same HTML the export
+doc model produces, through `playwright-core` driving a system Chromium. Rationale: Arabic shaping/RTL and print fidelity
+(page breaks, tables, fonts) are weak in pure-JS PDF libraries, and the same HTML is reused by #8 (Google Docs).
+Install weight for #11: Chromium or the headless shell takes ~100–300 MB on disk and ~100 MB RAM per render; the image must
+install Chromium and its system libs (e.g. `npx playwright install --with-deps chromium-headless-shell`, or the distro
+package with `PDF_CHROMIUM_PATH`). Without Chromium, PDF answers 503 and DOCX/ZIP still work. Render queue concurrency 2
+plus a waiting list of 8 (further requests get a retryable 503 at once) bounds memory. The sandbox stays on (`PDF_CHROMIUM_SANDBOX=true`); root-in-container setups may need `false`.
 
 ---
 
