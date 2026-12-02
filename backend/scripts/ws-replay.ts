@@ -527,7 +527,18 @@ export async function runReplay(args: ReplayArgs, audio: WavAudio, out: Out): Pr
       pipelineMs: { p50, p95 },
     };
   } finally {
-    if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
+    if (ws.readyState === WebSocket.OPEN) {
+      // A run that failed half way must not leave the meeting running (and billing): end it, then close gracefully.
+      if (sessionId !== '' && !ended) {
+        try {
+          ws.send(JSON.stringify({ type: 'session.end' }));
+        } catch {
+          /* the socket is going away anyway */
+        }
+      }
+      ws.close();
+      setTimeout(() => ws.terminate(), 2000).unref(); // a peer that never answers the close handshake
+    } else if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
   }
 }
 

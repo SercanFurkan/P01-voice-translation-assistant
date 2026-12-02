@@ -307,6 +307,26 @@ describe('runReplay against a running backend (mock services, offline)', () => {
     expect(app.gateway.connectionCount).toBe(0);
   }, 20_000);
 
+  it('a run that fails after the session started ends the meeting on the backend before closing', async () => {
+    app = await startTestApp({}, createFakeServices({ stt: new TalkingStt() }));
+    let id = '';
+    await expect(
+      runReplay(baseArgs({ url: app.url, speed: 0, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 7 })), (l) => {
+        const m = /^session (\S+) started/.exec(l);
+        if (m) id = m[1]!;
+        if (l.startsWith('streaming ')) throw new Error('boom while streaming');
+      }),
+    ).rejects.toThrow(/boom/);
+    expect(id).not.toBe('');
+    let state = '';
+    for (let i = 0; i < 100 && state !== 'ended'; i++) {
+      await new Promise((r) => setTimeout(r, 20));
+      state = (await app.context.sessions.find(id))?.state ?? '';
+    }
+    expect(state).toBe('ended');
+    expect(app.gateway.connectionCount).toBe(0);
+  }, 20_000);
+
   it('fails clearly when the backend is not reachable or does not speak v3', async () => {
     await expect(runReplay(baseArgs({ url: 'http://127.0.0.1:9' }), parseWav(wav()), () => {})).rejects.toThrow();
     app = await startTestApp({}, createFakeServices({ stt: new TalkingStt() }));
