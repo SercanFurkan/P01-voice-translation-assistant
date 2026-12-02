@@ -1,7 +1,7 @@
 ---
 name: architect
 description: Yazılım mimarı. Teknoloji seçimi, sistem tasarımı ve bileşenler arası arayüz sözleşmelerini belirler.
-tools: Read, Write, Edit, Grep, Glob, WebSearch, WebFetch
+tools: Read, Write, Edit, Grep, Glob, WebSearch, WebFetch, SendMessage, TaskList, TaskGet, TaskUpdate
 model: opus
 effort: high
 ---

@@ -1,7 +1,7 @@
 ---
 name: speech-engineer
 description: Ses ve yapay zeka hattı mühendisi. Ses yakalama, STT entegrasyonu, Claude ile çeviri ve toplantı özeti.
-tools: Read, Write, Edit, Bash, Grep, Glob, WebSearch, WebFetch
+tools: Read, Write, Edit, Bash, Grep, Glob, WebSearch, WebFetch, SendMessage, TaskList, TaskGet, TaskUpdate
 model: sonnet
 effort: medium
 ---
