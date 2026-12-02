@@ -33,6 +33,7 @@ import {
   planRuns,
   rawFinalTokenSpans,
   referenceSpeakers,
+  runAllOrAbort,
   verdictFor,
 } from './diarization-lib';
 import type { EvalArgs, FinalRecord, PartialRecord, RefTurn, RunMetrics, RunSpec } from './diarization-lib';
@@ -68,7 +69,7 @@ interface Context {
   dumps: Array<{ recording: string; run: string; responses: SonioxResponse[] }>;
 }
 
-async function runOne(ctx: Context, recording: Recording, spec: RunSpec): Promise<{ name: string; metrics: RunMetrics; finals: FinalRecord[] }> {
+async function runOne(ctx: Context, recording: Recording, spec: RunSpec, signal?: AbortSignal): Promise<{ name: string; metrics: RunMetrics; finals: FinalRecord[] }> {
   const { args, env } = ctx;
   const hints = args.hints as LanguageCode[];
   const responses: SonioxResponse[] = [];
@@ -122,8 +123,16 @@ async function runOne(ctx: Context, recording: Recording, spec: RunSpec): Promis
     },
   );
 
+  if (signal?.aborted) {
+    stream.abort();
+    throw new Error('aborted: another run failed');
+  }
   t0 = Date.now();
   for (let offset = 0, i = 0; offset < recording.pcm.length; offset += AUDIO_FRAME_BYTES, i++) {
+    if (signal?.aborted) {
+      stream.abort(); // stop streaming and billing at once
+      throw new Error('aborted: another run failed');
+    }
     stream.write(recording.pcm.subarray(offset, offset + AUDIO_FRAME_BYTES));
     const wait = t0 + (i + 1) * AUDIO_FRAME_DURATION_MS - Date.now();
     if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -207,7 +216,7 @@ async function main(): Promise<void> {
     console.log(`\nStreaming ${recording.name} (${formatDuration(recording.audioMs)}) in ${args.parallel ? 'parallel' : 'sequence'}...`);
     const results: Array<{ name: string; metrics: RunMetrics; finals: FinalRecord[] }> = [];
     try {
-      if (args.parallel) results.push(...(await Promise.all(runs.map((spec) => runOne(ctx, recording, spec)))));
+      if (args.parallel) results.push(...(await runAllOrAbort(runs.map((spec) => (signal: AbortSignal) => runOne(ctx, recording, spec, signal)))));
       else for (const spec of runs) results.push(await runOne(ctx, recording, spec));
     } catch (e) {
       console.error(`  run failed: ${sanitizeMessage(e instanceof Error ? e.message : String(e), [env.sonioxApiKey])}`);

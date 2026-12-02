@@ -671,3 +671,31 @@ export function formatPlan(
   );
   return lines;
 }
+
+/* ------------------------------------------------------------------ */
+/* Parallel runs: stop everything when one fails                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Start all tasks at once. If any task rejects, the shared signal is aborted at once so the others stop streaming
+ * (and stop billing); the function waits until every task has settled, then throws the first error. Tasks must
+ * watch the signal and return or throw soon after it aborts.
+ */
+export async function runAllOrAbort<T>(tasks: ReadonlyArray<(signal: AbortSignal) => Promise<T>>): Promise<T[]> {
+  const controller = new AbortController();
+  let firstError: { error: unknown } | null = null;
+  const settled = await Promise.all(
+    tasks.map((task) =>
+      task(controller.signal).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => {
+          firstError ??= { error };
+          controller.abort();
+          return { ok: false as const };
+        },
+      ),
+    ),
+  );
+  if (firstError) throw (firstError as { error: unknown }).error;
+  return settled.map((r) => (r as { ok: true; value: T }).value);
+}

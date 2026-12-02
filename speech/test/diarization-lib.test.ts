@@ -22,6 +22,7 @@ import {
   parseJsonReference,
   parseReference,
   planRuns,
+  runAllOrAbort,
   rawFinalTokenSpans,
   verdictFor,
 } from '../scripts/diarization-lib';
@@ -366,5 +367,47 @@ describe('diarization-eval.ts without --yes', () => {
     const badWav = run(['--audio', join(dir, 'a.txt'), '--ref', join(dir, 'a.txt')]);
     expect(badWav.status).toBe(2);
     expect(`${badWav.stdout}${badWav.stderr}`).not.toContain('NETWORK-ATTEMPT');
+  });
+});
+
+describe('runAllOrAbort (parallel runs stop together)', () => {
+  const tick = () => new Promise((r) => setTimeout(r, 5));
+
+  it('aborts the other runs as soon as one fails, waits for them, then throws the first error', async () => {
+    const framesSent = { b: 0, c: 0 };
+    let bStopped = false;
+    const streaming = (key: 'b' | 'c') => async (signal: AbortSignal): Promise<string> => {
+      for (let i = 0; i < 1000; i++) {
+        if (signal.aborted) {
+          if (key === 'b') bStopped = true;
+          throw new Error('aborted: another run failed');
+        }
+        framesSent[key]++;
+        await tick();
+      }
+      return key;
+    };
+    const failing = async (): Promise<string> => {
+      await tick();
+      await tick();
+      throw new Error('open failed');
+    };
+    await expect(runAllOrAbort([failing, streaming('b'), streaming('c')])).rejects.toThrow('open failed');
+    expect(bStopped).toBe(true);
+    const after = { ...framesSent };
+    await new Promise((r) => setTimeout(r, 30));
+    expect(framesSent).toEqual(after); // nothing keeps streaming once it returned
+    expect(after.b).toBeLessThan(50);
+  });
+
+  it('returns all results in order when nothing fails, and never aborts', async () => {
+    const signals: boolean[] = [];
+    const task = (v: number) => async (signal: AbortSignal) => {
+      await tick();
+      signals.push(signal.aborted);
+      return v;
+    };
+    expect(await runAllOrAbort([task(1), task(2), task(3)])).toEqual([1, 2, 3]);
+    expect(signals).toEqual([false, false, false]);
   });
 });

@@ -82,6 +82,18 @@ describe('assembler: speakers', () => {
     ]);
   });
 
+  it('an unlabeled first token does not disable splitting: first run = first defined label', () => {
+    const ev = run([[
+      fin('Um', 0, 100),
+      fin(' hello', 100, 3100, '1'),
+      fin(' there', 3100, 6100, '2'),
+    ]]);
+    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['Um hello', '1']]);
+    expect(partials(ev).at(-1)).toMatchObject({ text: 'there', speaker: '2' });
+    const closed = run([[fin('Um', 0, 100), fin(' hello', 100, 3100, '1'), fin(' there', 3100, 6100, '2'), END]]);
+    expect(finals(closed).map((f) => [f.text, f.speaker])).toEqual([['Um hello', '1'], ['there', '2']]);
+  });
+
   it('a short flip inside a segment does not split and the majority speaker wins', () => {
     const ev = run([[fin('Yes', 0, 500, '1'), fin(' but', 500, 700, '2'), fin(' maybe', 700, 1300, '1'), fin('.', 1300, 1310), END]]);
     expect(finals(ev)).toEqual([

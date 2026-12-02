@@ -131,7 +131,8 @@ export class TokenAssembler {
   private splitOnSpeakerChange(events: AssemblerEvent[]): void {
     const speakers = resolveSpeakers(this.pending);
     const last = speakers[speakers.length - 1];
-    const first = speakers[0];
+    // The segment's first run is the first DEFINED label: unlabeled leading tokens must not disable splitting.
+    const first = speakers.find((x) => x !== undefined);
     if (last === undefined || first === undefined || last === first) return;
     let runStart = speakers.length - 1;
     while (runStart > 0 && speakers[runStart - 1] === last) runStart--;
