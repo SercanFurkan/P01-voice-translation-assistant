@@ -70,6 +70,8 @@ export function renderTranscriptFiles(
   const total = groups.length;
   return groups.map((group, i) => {
     const part = total > 1 ? { n: i + 1, total } : null;
+    // Markdown parts keep transcript.md's English wording on purpose (same file format as GET /transcript); only
+    // the HTML and DOCX renderers use the localized labels of the document model.
     const body = group.length === 0 ? '_No speech was transcribed._\n' : group.join('\n\n') + '\n';
     return { name: total > 1 ? `transcript-${lang}-${i + 1}.md` : `transcript-${lang}.md`, content: transcriptHeader(view, lang, part, options) + body };
   });

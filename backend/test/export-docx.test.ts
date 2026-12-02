@@ -41,6 +41,21 @@ describe('DOCX export', () => {
     expect(xml).toContain('[translation unavailable]');
   });
 
+  it('breaks a multi-line overview into line breaks, never a literal newline inside a run', async () => {
+    const xml = await documentXml(trEn(), 'tr', ['notes']);
+    expect(xml).toMatch(/Ekip cuma günü yayına çıkmayı kararlaştırdı\.<\/w:t><\/w:r><w:r>(?:(?!<\/w:r>).)*<w:br\/>(?:(?!<\/w:r>).)*<w:t[^>]*>Dokümantasyon hâlâ açık\./);
+    expect(xml).not.toMatch(/<w:t[^>]*>[^<]*\n[^<]*<\/w:t>/);
+  });
+
+  it('uses the localized transcript labels of the document model (same as the PDF)', async () => {
+    const empty = sampleView({ segments: [], durationMs: 0 });
+    const tr = await documentXml(empty, 'all', ['transcript']);
+    expect(tr).toContain('Transkript');
+    expect(tr).toContain('Konuşma yazıya dökülmedi.');
+    const en = await documentXml(sampleView({ segments: [], config: { ...sampleView().config, sourceLanguage: 'en', targetLanguage: 'tr' } }), 'all', ['transcript']);
+    expect(en).toContain('No speech was transcribed.');
+  });
+
   it('shows speakers when present', async () => {
     const doc = buildExportDocument(trEn(), { lang: 'all', include: ['transcript'], speakers: { version: 1, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe' : null) } });
     const files = unzipSync(new Uint8Array(await buildDocx(doc)));

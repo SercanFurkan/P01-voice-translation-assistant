@@ -77,12 +77,28 @@ export interface ExportTranscriptEntry {
   translation: ExportTranslation | null;
 }
 
+/** Labels of the transcript part of a document, in the document language (all renderers read these). */
+export interface TranscriptLabels {
+  transcriptHeading: string;
+  noSpeech: string;
+}
+
+const TRANSCRIPT_LABELS: Partial<Record<LanguageCode, TranscriptLabels>> = {
+  tr: { transcriptHeading: 'Transkript', noSpeech: 'Konuşma yazıya dökülmedi.' },
+  en: { transcriptHeading: 'Transcript', noSpeech: 'No speech was transcribed.' },
+};
+
+/** Other languages fall back to English, like the notes labels. */
+export const transcriptLabels = (language: LanguageCode): TranscriptLabels => TRANSCRIPT_LABELS[language] ?? TRANSCRIPT_LABELS.en!;
+
 export interface ExportDocument {
   sessionId: string;
   title: string;
   /** Language of the document itself (HTML lang attribute). */
   language: LanguageCode;
   dir: TextDir;
+  /** Heading and empty-state text of the transcript in the document language (HTML and DOCX). */
+  labels: TranscriptLabels;
   lang: LanguageCode | 'all';
   /** Date, duration and language pair of the meeting. */
   metaParts: string[];
@@ -194,6 +210,7 @@ export function buildExportDocument(view: SessionView, options: BuildExportOptio
     title: notes[0]?.title ?? `Meeting transcript — ${date}`,
     language,
     dir: dirOf(language),
+    labels: transcriptLabels(language),
     lang,
     metaParts: [date, formatClock(view.durationMs), languagePair(view.config)],
     notes,

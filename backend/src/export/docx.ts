@@ -14,13 +14,13 @@ import {
 import type { ExportDocument, ExportNoteItem, ExportNotesBlock, ExportTranscriptEntry, TextDir } from './doc-model';
 
 type Child = Paragraph | Table;
-type Run = { text: string; bold?: boolean; italics?: boolean; color?: string; size?: number };
+type Run = { text: string; break?: number; bold?: boolean; italics?: boolean; color?: string; size?: number };
 
 /** A paragraph in the given direction: RTL paragraphs get `<w:bidi/>`, their runs `<w:rtl/>`. */
 function para(dir: TextDir, runs: Run[], extra: Partial<ConstructorParameters<typeof Paragraph>[0] & object> = {}): Paragraph {
   const rtl = dir === 'rtl';
   const children: ParagraphChild[] = runs.map(
-    (r) => new TextRun({ text: r.text, bold: r.bold, italics: r.italics, color: r.color, size: r.size, rightToLeft: rtl, ...(rtl ? { font: { name: 'Noto Naskh Arabic' } } : {}) }),
+    (r) => new TextRun({ text: r.text, break: r.break, bold: r.bold, italics: r.italics, color: r.color, size: r.size, rightToLeft: rtl, ...(rtl ? { font: { name: 'Noto Naskh Arabic' } } : {}) }),
   );
   return new Paragraph({ ...extra, children, ...(rtl ? { bidirectional: true, alignment: AlignmentType.START } : {}) });
 }
@@ -44,7 +44,12 @@ function notesBlock(b: ExportNotesBlock, index: number): Child[] {
   if (index > 0) out.push(heading(b.dir, b.title, HeadingLevel.HEADING_2));
   out.push(para(b.dir, [{ text: b.metaParts.join(' · '), color: '555555', size: 18 }]));
   out.push(heading(b.dir, l.overview, HeadingLevel.HEADING_3));
-  out.push(para(b.dir, [{ text: b.overview === '' ? none : b.overview, ...(b.overview === '' ? { italics: true } : {}) }]));
+  // One run per line: a literal "\n" inside a run would not break the line in Word.
+  const overviewRuns: Run[] =
+    b.overview === ''
+      ? [{ text: none, italics: true }]
+      : b.overview.split(/\r?\n/).map((line, i) => ({ text: line.trim(), ...(i > 0 ? { break: 1 } : {}) }));
+  out.push(para(b.dir, overviewRuns));
   out.push(heading(b.dir, l.keyPoints, HeadingLevel.HEADING_3), ...bullets(b.dir, b.keyPoints, none));
   out.push(heading(b.dir, l.decisions, HeadingLevel.HEADING_3), ...bullets(b.dir, b.decisions, none));
   out.push(heading(b.dir, l.actionItems, HeadingLevel.HEADING_3));
@@ -74,8 +79,6 @@ function entry(e: ExportTranscriptEntry): Paragraph[] {
   return out;
 }
 
-const TRANSCRIPT_WORD: Record<string, string> = { tr: 'Transkript', en: 'Transcript' };
-
 /** DOCX from the export document model (ARCHITECTURE §13). */
 export async function buildDocx(doc: ExportDocument): Promise<Buffer> {
   const children: Child[] = [
@@ -84,9 +87,9 @@ export async function buildDocx(doc: ExportDocument): Promise<Buffer> {
   ];
   doc.notes.forEach((b, i) => children.push(...notesBlock(b, i)));
   if (doc.transcript) {
-    children.push(heading(doc.dir, TRANSCRIPT_WORD[doc.language] ?? 'Transcript', HeadingLevel.HEADING_2));
+    children.push(heading(doc.dir, doc.labels.transcriptHeading, HeadingLevel.HEADING_2));
     if (doc.speakers.length > 0) children.push(para(doc.dir, [{ text: doc.speakers.join(', '), color: '555555', size: 18 }]));
-    if (doc.transcript.length === 0) children.push(para(doc.dir, [{ text: 'No speech was transcribed.', italics: true }]));
+    if (doc.transcript.length === 0) children.push(para(doc.dir, [{ text: doc.labels.noSpeech, italics: true }]));
     for (const e of doc.transcript) children.push(...entry(e));
   }
   const document = new Document({

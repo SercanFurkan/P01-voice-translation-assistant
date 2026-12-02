@@ -11,8 +11,6 @@ export interface RenderHtmlOptions {
 /** No script, no network: only inline styles, data: fonts and data: images (ARCHITECTURE §13.6). */
 export const CSP = "default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:";
 
-const TRANSCRIPT_WORD: Partial<Record<LanguageCode, string>> = { tr: 'Transkript', en: 'Transcript' };
-const NO_SPEECH: Partial<Record<LanguageCode, string>> = { tr: 'Konuşma yazıya dökülmedi.', en: 'No speech was transcribed.' };
 
 /** `lang="x" dir="y"` attributes (lang omitted when unknown). */
 const langDir = (language: LanguageCode | null, dir: string): string =>
@@ -62,9 +60,9 @@ function entry(e: ExportTranscriptEntry): string {
 }
 
 function transcriptSection(doc: ExportDocument, entries: readonly ExportTranscriptEntry[]): string {
-  const out = [`<section class="transcript">`, `<h2>${esc(TRANSCRIPT_WORD[doc.language] ?? 'Transcript')}</h2>`];
+  const out = [`<section class="transcript">`, `<h2>${esc(doc.labels.transcriptHeading)}</h2>`];
   if (doc.speakers.length > 0) out.push(`<p class="meta">${esc(doc.speakers.join(', '))}</p>`);
-  if (entries.length === 0) out.push(`<p class="none">${esc(NO_SPEECH[doc.language] ?? 'No speech was transcribed.')}</p>`);
+  if (entries.length === 0) out.push(`<p class="none">${esc(doc.labels.noSpeech)}</p>`);
   out.push(...entries.map(entry), '</section>');
   return out.join('\n');
 }
