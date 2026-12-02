@@ -357,6 +357,6 @@ With diarization off, every notes request is byte-identical to today, so the cos
 |---|---|
 | Real-time labels are wrong or unstable; endpointing lowers accuracy | Eval before the default changes; short-flip rule; majority speaker per segment; rename and merge; notes prompt says labels can be wrong and forbids guessing owners |
 | Every reconnect / client resume / rotation restarts Soniox numbering, so one person becomes several speakers | Expected and namespaced (`s<n>:<label>`); merge is cheap and pushes to every view; #3 later names speakers from the meeting page |
-| A model rejects the flag | First open with `STT_BAD_REQUEST` retries once without diarization; the meeting continues unattributed |
+| A model rejects the flag | If the session's first stream closes with `STT_BAD_REQUEST` before any final, it reopens once without diarization (clients get a non-fatal error); the meeting continues unattributed |
 | Personal data: display names of people who did not install the app | Names stay in `speakers.json` with the session, never logged at `info`, deleted with the session (#6); consent flow is #3 |
 | Unchanged web app and future v3 changes | It stays on v2 (D1); the server strips by whitelist |
