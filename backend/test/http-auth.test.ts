@@ -38,14 +38,15 @@ describe('POST /api/auth/signup', () => {
     expect(res.headers.get('set-cookie')).toMatch(/; Secure$/);
   });
 
-  it.each([
+  const badSignups: Array<[unknown, string]> = [
     [{ email: 'ana@example.com', password: 'password-123' }, 'missing name'],
     [{ name: '   ', email: 'ana@example.com', password: 'password-123' }, 'blank name'],
     [{ name: 'Ana', email: 'not-an-email', password: 'password-123' }, 'bad email'],
     [{ name: 'Ana', email: 'ana@example.com', password: 'short' }, 'short password'],
     ['{not json', 'invalid JSON'],
     [[], 'not an object'],
-  ])('400 INVALID_MESSAGE for %j (%s)', async (body) => {
+  ];
+  it.each(badSignups)('400 INVALID_MESSAGE for %j (%s)', async (body) => {
     const app = await boot();
     const res = await post(`${app.url}/api/auth/signup`, body);
     expect(res.status).toBe(400);
