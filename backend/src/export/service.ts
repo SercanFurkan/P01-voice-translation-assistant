@@ -56,7 +56,7 @@ export class ExportService {
     this.renderer = options.renderer ?? new UnavailablePdfRenderer();
     this.builders = {
       docx: options.builders?.docx ?? buildDocx,
-      zip: options.builders?.zip ?? ((view, req) => buildBundle(view, req)),
+      zip: options.builders?.zip ?? ((view, req, speakers) => buildBundle(view, req, speakers)),
     };
   }
 
