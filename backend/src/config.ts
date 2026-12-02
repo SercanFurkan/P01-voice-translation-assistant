@@ -32,6 +32,12 @@ export interface AppConfig {
   liveNotesIntervalMs: number;
   liveNotesMinNewSegments: number;
   liveNotesTimeoutMs: number;
+  /** PDF_RENDER_TIMEOUT_MS: max time of one PDF export, counted from the moment it enters the render queue. */
+  pdfRenderTimeoutMs: number;
+  /** PDF_CHROMIUM_PATH: explicit Chromium binary, or null to auto-detect. */
+  pdfChromiumPath: string | null;
+  /** PDF_CHROMIUM_SANDBOX: keep Chromium's sandbox on (default). Root-in-container setups may need false. */
+  pdfChromiumSandbox: boolean;
   logLevel: LogLevel;
   mockMode: boolean;
 }
@@ -135,6 +141,9 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     liveNotesIntervalMs: int('LIVE_NOTES_INTERVAL_MS', 180_000, 1000, 1_800_000),
     liveNotesMinNewSegments: int('LIVE_NOTES_MIN_NEW_SEGMENTS', 8, 1, 500),
     liveNotesTimeoutMs: int('LIVE_NOTES_TIMEOUT_MS', 30_000, 1000, 300_000),
+    pdfRenderTimeoutMs: int('PDF_RENDER_TIMEOUT_MS', 20_000, 1000, 120_000),
+    pdfChromiumPath: blank(env.PDF_CHROMIUM_PATH) ? null : env.PDF_CHROMIUM_PATH!.trim(),
+    pdfChromiumSandbox: bool('PDF_CHROMIUM_SANDBOX', true),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
   };
