@@ -40,6 +40,24 @@ export interface AppConfig {
   pdfChromiumSandbox: boolean;
   logLevel: LogLevel;
   mockMode: boolean;
+  /** DATABASE_PATH: SQLite file of the user store. Default `<DATA_DIR>/minuvo.db`; `:memory:` for tests. */
+  databasePath: string;
+  /** AUTH_REQUIRED: true rejects anonymous /api/sessions/* and /ws. False keeps the anonymous local mode. */
+  authRequired: boolean;
+  /** SESSION_COOKIE_TTL_MS: absolute lifetime of a login session (and the cookie's Max-Age). */
+  sessionCookieTtlMs: number;
+  /** SESSION_IDLE_TTL_MS: a login session unused this long is invalid. */
+  sessionIdleTtlMs: number;
+  /** EXTENSION_TOKEN_TTL_MS: lifetime of an extension bearer token. */
+  extensionTokenTtlMs: number;
+  /** LOGIN_RATE_LIMIT_MAX: login/signup attempts per email per window. */
+  loginRateLimitMax: number;
+  /** LOGIN_RATE_LIMIT_IP_MAX: login/signup attempts per client IP per window. */
+  loginRateLimitIpMax: number;
+  /** LOGIN_RATE_LIMIT_WINDOW_MS: fixed window of both limits. */
+  loginRateLimitWindowMs: number;
+  /** PUBLIC_BASE_URL: when it starts with https://, the session cookie gets `Secure`. */
+  publicBaseUrl: string | null;
 }
 
 /** Thrown for invalid environment values. Messages name the variable, never its value. */
@@ -146,6 +164,21 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     pdfChromiumSandbox: bool('PDF_CHROMIUM_SANDBOX', true),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
+    databasePath: blank(env.DATABASE_PATH)
+      ? resolve(dataDir, 'minuvo.db')
+      : env.DATABASE_PATH!.trim() === ':memory:'
+        ? ':memory:'
+        : isAbsolute(env.DATABASE_PATH!.trim())
+          ? env.DATABASE_PATH!.trim()
+          : resolve(root, env.DATABASE_PATH!.trim()),
+    authRequired: bool('AUTH_REQUIRED', false),
+    sessionCookieTtlMs: int('SESSION_COOKIE_TTL_MS', 30 * 24 * 3_600_000, 60_000, 365 * 24 * 3_600_000),
+    sessionIdleTtlMs: int('SESSION_IDLE_TTL_MS', 7 * 24 * 3_600_000, 60_000, 365 * 24 * 3_600_000),
+    extensionTokenTtlMs: int('EXTENSION_TOKEN_TTL_MS', 12 * 3_600_000, 60_000, 30 * 24 * 3_600_000),
+    loginRateLimitMax: int('LOGIN_RATE_LIMIT_MAX', 10, 1, 10_000),
+    loginRateLimitIpMax: int('LOGIN_RATE_LIMIT_IP_MAX', 50, 1, 100_000),
+    loginRateLimitWindowMs: int('LOGIN_RATE_LIMIT_WINDOW_MS', 15 * 60_000, 1000, 24 * 3_600_000),
+    publicBaseUrl: blank(env.PUBLIC_BASE_URL) ? null : env.PUBLIC_BASE_URL!.trim().replace(/\/+$/, ''),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);

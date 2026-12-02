@@ -2,6 +2,7 @@ import type { IncomingMessage, Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
+  type AuthUser,
   MAX_AUDIO_FRAME_BYTES,
   MAX_TEXT_MESSAGE_BYTES,
   WS_PATH,
@@ -9,8 +10,11 @@ import {
   type ErrorInfo,
   type ServerMessage,
 } from '@p01/shared';
+import { AuthError } from '../auth/service';
 import type { AppContext } from '../context';
 import { errorInfo, toErrorInfo } from '../errors';
+import { canAccessSession } from '../http/access';
+import { userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
 import type { ClientSink } from '../session/types';
 import { parseClientMessage } from './guards';
@@ -85,8 +89,20 @@ export class WsGateway {
       reject(socket, 403, 'Forbidden');
       return;
     }
+    // §14.5: browsers on a web origin authenticate with the session cookie at the upgrade. Extension pages and
+    // non-browser clients send `auth {token}` as their first message instead (tokens never go in the URL).
+    const cookieUser = userFromRequest(req, this.app.auth);
+    const extension = origin !== undefined && origin.startsWith('chrome-extension://');
+    const webOrigin = origin !== undefined && /^https?:\/\//i.test(origin);
+    if (this.app.config.authRequired && !cookieUser && webOrigin) {
+      reject(socket, 401, 'Unauthorized');
+      return;
+    }
     this.wss.handleUpgrade(req, socket, head, (ws) => {
-      const connection = new Connection(ws, this.app, this.heartbeat, () => this.connections.delete(connection));
+      const connection = new Connection(ws, this.app, this.heartbeat, () => this.connections.delete(connection), {
+        user: cookieUser,
+        tokenRequired: extension,
+      });
       this.connections.add(connection);
     });
   }
@@ -98,9 +114,17 @@ function reject(socket: Duplex, status: number, text: string): void {
 }
 
 /** State and message routing for one browser socket. A connection holds at most one session. */
+interface ConnectionAuth {
+  /** Cookie user from the upgrade, replaced by the token user after `auth`. */
+  user: AuthUser | null;
+  /** Extension origins must send `auth` before session.start / session.resume (cookie not accepted). */
+  tokenRequired: boolean;
+}
+
 class Connection implements ClientSink {
   private session: Session | null = null;
   private starting = false;
+  private tokenAuthed = false;
   private readonly stopHeartbeat: () => void;
 
   constructor(
@@ -108,6 +132,7 @@ class Connection implements ClientSink {
     private readonly app: AppContext,
     heartbeat: HeartbeatOptions,
     private readonly onGone: () => void,
+    private readonly auth: ConnectionAuth,
   ) {
     this.stopHeartbeat = startHeartbeat(ws, heartbeat);
     ws.on('message', (data, isBinary) => {
@@ -157,14 +182,30 @@ class Connection implements ClientSink {
         this.send({ type: 'pong', t: msg.t, serverTime: Date.now() });
         return;
 
+      case 'auth': {
+        if (this.session || this.starting) {
+          this.sendError(errorInfo('INVALID_STATE', 'auth must be sent before session.start.'), false);
+          return;
+        }
+        try {
+          this.auth.user = this.app.auth.verifyExtensionToken(msg.token);
+          this.tokenAuthed = true;
+        } catch (err) {
+          const code = err instanceof AuthError ? err.code : 'UNAUTHENTICATED';
+          this.sendError(errorInfo(code, err instanceof AuthError ? err.message : 'Authentication failed.'), true);
+        }
+        return;
+      }
+
       case 'session.start': {
         if (this.session || this.starting) {
           this.sendError(errorInfo('INVALID_STATE', 'A session is already running on this connection.'), false);
           return;
         }
+        if (!this.authenticatedEnough()) return;
         this.starting = true;
         try {
-          const session = await this.app.sessions.start(msg.config, this);
+          const session = await this.app.sessions.start(msg.config, this, this.auth.user?.id ?? null);
           if (this.ws.readyState === this.ws.OPEN) this.session = session;
           else session.detach(this);
         } catch (err) {
@@ -181,8 +222,13 @@ class Connection implements ClientSink {
           this.sendError(errorInfo('INVALID_STATE', 'A session is already running on this connection.'), false);
           return;
         }
+        if (!this.authenticatedEnough()) return;
         try {
-          this.session = this.app.sessions.resume(msg.sessionId, msg.resumeToken, this);
+          const user = this.auth.user;
+          const authRequired = this.app.config.authRequired;
+          this.session = this.app.sessions.resume(msg.sessionId, msg.resumeToken, this, (ownerId) =>
+            canAccessSession(ownerId, user, authRequired),
+          );
         } catch (err) {
           this.sendError(toErrorInfo(err), true);
         }
@@ -208,6 +254,19 @@ class Connection implements ClientSink {
         await this.session.end('user');
         return;
     }
+  }
+
+  /** §14.5: extension origins need a token; AUTH_REQUIRED needs some user. Sends a fatal error otherwise. */
+  private authenticatedEnough(): boolean {
+    if (this.auth.tokenRequired && !this.tokenAuthed) {
+      this.sendError(errorInfo('UNAUTHENTICATED', 'Send auth {token} before starting a session.'), true);
+      return false;
+    }
+    if (this.app.config.authRequired && !this.auth.user) {
+      this.sendError(errorInfo('UNAUTHENTICATED', 'Log in to start a session.'), true);
+      return false;
+    }
+    return true;
   }
 
   private onAudio(data: RawData): void {

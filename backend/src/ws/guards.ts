@@ -16,6 +16,7 @@ export type ParseResult =
   | { ok: false; fatal: boolean; error: ErrorInfo };
 
 const MAX_ID_LENGTH = 200;
+const MAX_TOKEN_LENGTH = 512;
 
 function fail(code: ErrorInfo['code'], message: string, fatal = false): ParseResult {
   return { ok: false, fatal, error: errorInfo(code, message) };
@@ -43,6 +44,7 @@ function isShortString(v: unknown): v is string {
  *  - session.start with unknown/identical languages     -> fatal UNSUPPORTED_LANGUAGE
  *  - session.start with invalid notesLanguages          -> fatal UNSUPPORTED_LANGUAGE (§12.3)
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
+ *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
  */
 export function parseClientMessage(text: string): ParseResult {
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_MESSAGE_BYTES) {
@@ -65,6 +67,13 @@ export function parseClientMessage(text: string): ParseResult {
 
     case 'session.end':
       return { ok: true, message: { type: 'session.end' } };
+
+    case 'auth':
+      // A malformed credential is fatal: the client must not stream as nobody.
+      if (typeof raw.token !== 'string' || raw.token.length === 0 || raw.token.length > MAX_TOKEN_LENGTH) {
+        return fail('UNAUTHENTICATED', 'auth.token must be a non-empty string.', true);
+      }
+      return { ok: true, message: { type: 'auth', token: raw.token } };
 
     case 'translation.retry':
       if (!isShortString(raw.segmentId)) return fail('INVALID_MESSAGE', 'translation.retry.segmentId must be a string.');

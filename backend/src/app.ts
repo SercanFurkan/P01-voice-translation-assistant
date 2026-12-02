@@ -11,6 +11,9 @@ import { loadFontCss } from './export/pdf/fonts';
 import { ExportService, type ExportBuilders } from './export/service';
 import type { PdfRenderer } from './export/pdf-renderer';
 import { collectSecrets, createLogger, type Logger } from './log';
+import { AuthService } from './auth/service';
+import { SqliteUserStore } from './auth/user-store';
+import { openDatabase } from './db/database';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
 import { loadSpeechServices } from './services';
@@ -71,7 +74,20 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     fontCss: loadFontCss,
     ...(options.exportBuilders ? { builders: options.exportBuilders } : {}),
   });
-  const context: AppContext = { config, services, log, sessions, store, exports, startedAtMs: Date.now() };
+  const db = openDatabase(config.databasePath);
+  const auth = new AuthService({
+    store: new SqliteUserStore(db),
+    log: log.child({ component: 'auth' }),
+    settings: {
+      sessionTtlMs: config.sessionCookieTtlMs,
+      sessionIdleTtlMs: config.sessionIdleTtlMs,
+      extensionTokenTtlMs: config.extensionTokenTtlMs,
+      rateLimitMax: config.loginRateLimitMax,
+      rateLimitIpMax: config.loginRateLimitIpMax,
+      rateLimitWindowMs: config.loginRateLimitWindowMs,
+    },
+  });
+  const context: AppContext = { config, services, log, sessions, store, exports, auth, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
@@ -83,13 +99,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const gateway = new WsGateway(context, options.wsHeartbeat ? { heartbeat: options.wsHeartbeat } : {});
   gateway.attach(server);
 
-  await new Promise<void>((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(config.port, config.host, () => {
-      server.off('error', reject);
-      resolve();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(config.port, config.host, () => {
+        server.off('error', reject);
+        resolve();
+      });
     });
-  });
+  } catch (err) {
+    db.close();
+    throw err;
+  }
 
   const port = (server.address() as AddressInfo).port;
   if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
@@ -101,6 +122,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     translator: `${services.modes.translator.model}(${services.modes.translator.mode})`,
     notes: `${services.modes.notes.model}(${services.modes.notes.mode})`,
     liveNotes: services.modes.liveNotes.enabled ? `${services.modes.liveNotes.model}(${services.modes.liveNotes.mode})` : 'off',
+    authRequired: config.authRequired,
   });
 
   let closing: Promise<void> | null = null;
@@ -113,6 +135,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      db.close();
     })();
     return closing;
   };

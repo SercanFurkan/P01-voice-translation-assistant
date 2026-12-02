@@ -39,6 +39,10 @@ export class Router {
     return this.add('POST', pattern, handler);
   }
 
+  delete(pattern: string, handler: RouteHandler): this {
+    return this.add('DELETE', pattern, handler);
+  }
+
   setFallback(fn: FallbackHandler): void {
     this.fallback = fn;
   }

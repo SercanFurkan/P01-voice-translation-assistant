@@ -3,10 +3,9 @@ import { PdfQueueFullError, PdfTimeoutError, PdfUnavailableError } from '../../e
 import { exportFilename } from '../../export/format';
 import { selectNotes } from '../../export/notes-md';
 import type { ExportRequest } from '../../export/service';
-import { isValidSessionId } from '../../storage/session-store';
-import { assertSessionAccess } from '../access';
 import { sendApiError, sendBuffer } from '../respond';
 import type { Router } from '../router';
+import { findSessionOr404 } from './sessions';
 
 const FORMATS: readonly ExportFormat[] = ['pdf', 'docx', 'zip'];
 const INCLUDES: readonly ExportInclude[] = ['notes', 'transcript'];
@@ -44,13 +43,8 @@ export function registerExportRoute(router: Router): void {
       sendApiError(ctx.res, 400, 'INVALID_MESSAGE', parsed);
       return;
     }
-    const id = ctx.params.id ?? '';
-    const view = isValidSessionId(id) ? await ctx.app.sessions.find(id) : null;
-    if (!view) {
-      sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
-      return;
-    }
-    if (!assertSessionAccess(ctx, view)) return;
+    const view = await findSessionOr404(ctx);
+    if (!view) return;
 
     const { format, lang, preset } = parsed;
     if (lang !== 'all' && lang !== view.config.sourceLanguage && lang !== view.config.targetLanguage) {

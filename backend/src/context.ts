@@ -1,4 +1,5 @@
 import type { SpeechServices } from '@p01/shared';
+import type { AuthService } from './auth/service';
 import type { AppConfig } from './config';
 import type { ExportService } from './export/service';
 import type { Logger } from './log';
@@ -13,6 +14,8 @@ export interface AppContext {
   sessions: SessionManager;
   store: SessionStore;
   exports: ExportService;
+  /** Accounts, login sessions and extension credentials (§14). */
+  auth: AuthService;
   /** Date.now() at process/app start. */
   startedAtMs: number;
 }

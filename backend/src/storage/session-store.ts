@@ -33,6 +33,8 @@ export interface SessionRecord {
   segmentCount: number;
   durationMs: number;
   notes: NotesInfo;
+  /** Owner user id (ARCHITECTURE §14.4). Absent in anonymous and pre-account sessions. */
+  ownerId?: string;
 }
 
 /** Format of `notes.json` (ARCHITECTURE §12.7). */
@@ -218,6 +220,7 @@ export class SessionStore {
       notes,
       liveNotes,
       finalNotes,
+      ...(typeof (raw as { ownerId?: unknown }).ownerId === 'string' ? { ownerId: (raw as { ownerId: string }).ownerId } : {}),
     };
   }
 
@@ -320,6 +323,7 @@ function toRecord(view: SessionView): SessionRecord {
     segmentCount: view.segments.length,
     durationMs: view.durationMs,
     notes: view.notes,
+    ...(view.ownerId ? { ownerId: view.ownerId } : {}),
   };
 }
 
