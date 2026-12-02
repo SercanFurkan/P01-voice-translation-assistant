@@ -36,3 +36,13 @@ Convert any audio to the expected format with
 ## Notes eval (manual, spends ≈ $0.15)
 `npx tsx speech/scripts/notes-eval.ts` runs 10 live updates, the final notes and one translation on a synthetic
 30-minute TR/EN transcript and prints latency and token usage per call. Needs `ANTHROPIC_API_KEY`; not part of `npm test`.
+
+## Speakers (protocol v3, issue #4)
+- `stt-smoke.ts <wav> tr,en --diarization` asks Soniox for speaker labels and prints the raw label of every final
+  (labels are per stream and can change before they settle; the assembler splits a segment when another speaker talks
+  for 500 ms or more). No extra STT cost.
+- `notes-eval.ts --speakers` compares final notes without and with speaker attribution on a synthetic 10-minute meeting
+  with known owners (about $0.05). Without `--yes` it only prints the plan and the prompt size delta.
+- `diarization-eval.ts --audio a.wav --ref a.labels.txt [--translate] [--parallel] --yes` measures real diarization
+  accuracy and latency (ARCHITECTURE §15.6, about $0.03 per 5-minute recording). Without `--yes` it only prints the
+  plan and the cost and makes no network call. Audio and labels stay outside the repo.
