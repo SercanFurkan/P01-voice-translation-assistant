@@ -1325,3 +1325,54 @@ no longer matches are also evicted.
 ### 13.8 Logging
 One `info` line per export: `sessionId`, `format`, `lang`, `include`, `bytes`, `durationMs`, `cacheHit`. Transcript or notes text, titles
 and file contents are never logged, also not in error logs (only error code/name).
+
+## 15. Live meeting integration: Chrome extension (skeleton, issue #1)
+
+Status: **skeleton, proposed 2026-12-02.** Decision in DECISIONS §6 (extension first). Detailed design comes with #2 (MVP)
+and #3 (meeting awareness). Numbering: §14 is accounts (#5), so the extension is §15.
+
+### 15.1 Workspaces and owners (no overlap with §5)
+
+```
+├── client-core/            frontend   @p01/client-core — browser code shared by the web app and the extension
+│   ├── src/audio/                  dsp.ts, mixer.ts, pcm-worklet.ts (moved from frontend/src/audio)
+│   ├── src/net/                    ws-client.ts protocol client (moved from frontend/src/net)
+│   └── src/state/                  session reducer (moved from frontend/src/state/session-store.ts)
+├── extension/              integration  @p01/extension — Chrome MV3 extension (new role "integration")
+│   ├── manifest.json               MV3: tabCapture, offscreen, sidePanel, storage; host permissions for Meet/Teams/Zoom web
+│   ├── src/background.ts           service worker: action click → tabCapture.getMediaStreamId → offscreen document
+│   ├── src/offscreen.ts            getUserMedia(chromeMediaSource: tab) + optional mic → client-core DSP → /ws
+│   ├── src/sidepanel/              live transcript UI (React), reuses client-core state
+│   ├── src/content/                (#3) meeting detection, participant names, active speaker
+│   └── test/
+└── bot/                    (not planned) only if DECISIONS §6.2 reopens option B; owner integration
+```
+
+- `extension/` must not import from `frontend/`. Shared browser code moves to `client-core/` (owned by frontend, like the
+  code it came from). `frontend` and `extension` both import `@p01/client-core` and `@p01/shared`.
+- Moving code into `client-core/` is a refactor of `frontend` and is done at the start of #2, in its own commit, with no
+  behaviour change (the frontend test suite must pass unchanged).
+- The new **integration** role owns `extension/` and any future `bot/`. Root tooling stays with backend (§5).
+
+### 15.2 Audio path
+
+1. The user clicks the extension icon in the meeting tab. The service worker calls `chrome.tabCapture.getMediaStreamId`
+   (this needs the user gesture) and opens an offscreen document. Since Chrome 116 a stream id made in the service worker
+   can be used in the offscreen document (DECISIONS §6.4 [S4]).
+2. The offscreen document calls `getUserMedia({audio: {mandatory: {chromeMediaSource: 'tab', chromeMediaSourceId}}})`.
+   Capturing mutes the tab for the user, so the offscreen document also plays the stream back through an `AudioContext`.
+3. Tab audio (and the microphone, if chosen) go through the same mixer, DSP and `pcm-worklet` as the web app:
+   16 kHz mono `pcm_s16le`, 100 ms frames (§4.2).
+
+### 15.3 Protocol and auth
+
+- The extension speaks **protocol version 2** (`PROTOCOL_VERSION`), the same `/ws` contract as the web app (§6.1).
+- First text frame: `auth {token}` with an extension token (§14.5). The extension origin (`chrome-extension://<id>`) is
+  added to `ALLOWED_ORIGINS`.
+- Token: from the logged-in web app (`POST /api/extension/token`) or the pairing fallback (§14.5). Stored in
+  `chrome.storage.session` (cleared when the browser closes), never in a URL.
+- Speaker names (#3) will need protocol v3 (diarization, issue #4); the extension does not change the protocol in #2.
+
+### 15.4 Not covered by the extension
+
+Desktop Zoom/Teams/Meet apps (§4.3). Zoom desktop is the reason for RTMS as the second option (DECISIONS §6.2).
