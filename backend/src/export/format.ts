@@ -60,11 +60,15 @@ export function languagePair(config: Pick<SessionConfig, 'sourceLanguage' | 'tar
 }
 
 /**
- * Backslash-escape Markdown specials in a speaker name: backslash, `*`, `_`, backtick, `[`, `]`, `<`, `>`, `|`
- * (ARCHITECTURE §15.5). Names are single-lined first.
+ * Backslash-escape Markdown specials in a speaker name: backslash, `*`, `_`, backtick, `[`, `]`, `<`, `>`, `|`, `~`
+ * (ARCHITECTURE §15.5). Bare URLs must not turn into links either: the colon of `scheme://` and the dot after a
+ * leading `www` are escaped too (`https\://example.com`, `www\.example.com`). Names are single-lined first.
  */
 export function escapeMarkdown(text: string): string {
-  return singleLine(text).replace(/[\\*_`[\]<>|]/g, '\\$&');
+  return singleLine(text)
+    .replace(/[\\*_`[\]<>|~]/g, '\\$&')
+    .replace(/:(?=\/\/)/g, '\\:')
+    .replace(/\b(www)\./gi, '$1\\.');
 }
 
 /** Collapse line breaks so one segment is one line in the exports. */

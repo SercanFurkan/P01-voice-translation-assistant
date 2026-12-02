@@ -135,6 +135,13 @@ describe('exports with speakers: rules', () => {
   it('Markdown escaping of names: backslash before backslash, *, _, `, [, ], <, >, |', () => {
     expect(escapeMarkdown('a\\b*c_d`e[f]g<h>i|j')).toBe('a\\\\b\\*c\\_d\\`e\\[f\\]g\\<h\\>i\\|j');
     expect(escapeMarkdown('Ayşe Yılmaz (PM) #1 & Co.')).toBe('Ayşe Yılmaz (PM) #1 & Co.');
+    expect(escapeMarkdown('~~strike~~')).toBe('\\~\\~strike\\~\\~');
+    // bare URLs must not auto-link
+    expect(escapeMarkdown('http://evil.example/x')).toBe('http\\://evil.example/x');
+    expect(escapeMarkdown('HTTPS://evil.example')).toBe('HTTPS\\://evil.example');
+    expect(escapeMarkdown('www.evil.example')).toBe('www\\.evil.example');
+    expect(escapeMarkdown('see WWW.Evil.example now')).toBe('see WWW\\.Evil.example now');
+    expect(escapeMarkdown('Ayşe: PM (www)')).toBe('Ayşe: PM (www)');
     const reg = registry();
     reg.rename('spk-1', '**Bold** <b>x</b> [l](u) |t|');
     const view = withSpeakers(reg);

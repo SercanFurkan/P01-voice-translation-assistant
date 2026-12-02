@@ -39,7 +39,7 @@ describe('normalizeSpeakerName', () => {
     for (const cp of [0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069]) {
       expect(bad(`Ay${String.fromCodePoint(cp)}se`)).toMatch(/direction/i);
     }
-    expect(ok('Ay​se')).toBe('Ay​se'); // zero width space is outside the spec list
+    expect(ok('Ay​se')).toBe('Ayse'); // other invisible format characters are stripped, not rejected
   });
 
   it('length is counted in code points after normalization: 1..60', () => {
@@ -56,5 +56,26 @@ describe('normalizeSpeakerName', () => {
 
   it('rejects non-strings', () => {
     for (const v of [null, undefined, 5, {}, [], true]) expect(bad(v)).toMatch(/string/i);
+  });
+
+  it('strips invisible format characters (zero-width, LRM/RLM/ALM, U+061C, BOM, soft hyphen)', () => {
+    for (const cp of [0x200b, 0x200c, 0x200d, 0x200e, 0x200f, 0x061c, 0xfeff, 0x00ad, 0x2060]) {
+      expect(ok(`Ay${String.fromCodePoint(cp)}se`)).toBe('Ayse');
+    }
+    expect(ok('​Ayşe‏')).toBe('Ayşe');
+    expect(ok('Ay​ se')).toBe('Ay se');
+  });
+
+  it('rejects names whose characters are all invisible or blank-looking', () => {
+    for (const bad_ of ['​', '​‌‍', '‎‏؜', '﻿', ' ​ ', 'ㅤ', '⠀⠀', 'ᅟᅠ']) {
+      expect(bad(bad_)).toMatch(/empty|visible/i);
+    }
+  });
+
+  it('accepts a name made of a single number, punctuation or symbol; rejects marks only', () => {
+    expect(ok('1')).toBe('1');
+    expect(ok('?')).toBe('?');
+    expect(ok('😀')).toBe('😀');
+    expect(bad('́')).toMatch(/visible/i); // a lone combining accent shows nothing by itself
   });
 });
