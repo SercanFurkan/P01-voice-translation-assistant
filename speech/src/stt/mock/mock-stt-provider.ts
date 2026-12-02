@@ -9,7 +9,7 @@ import type {
   SttStreamOptions,
 } from '@p01/shared';
 import { SpeechError, toErrorInfo } from '../../errors';
-import { scriptSentence } from './script';
+import { scriptSentence, scriptSpeaker } from './script';
 
 /** One partial update per this much received audio. */
 export const MOCK_PARTIAL_INTERVAL_MS = 300;
@@ -33,6 +33,12 @@ export interface MockSttOptions {
  * That matches what the backend does: it replays only audio after the last final, so the new stream's
  * first sentence is the one that was open when the old stream dropped. Without a `clientReferenceId`
  * every stream starts at sentence 0.
+ *
+ * Speakers (only when `options.diarization` is true): the true speaker alternates every 2 script sentences
+ * (A, A, B, B, A, ...). Labels are per stream, in order of first appearance ("1" for the first speaker heard in
+ * that stream), like Soniox restarting its numbering on a new connection. `sttSpeakerFlipEvery: N` makes every Nth
+ * sentence of a stream show the other speaker's label in the first half of its partials; its final is always true.
+ * Without diarization no event carries a `speaker`.
  *
  * Faults: `sttOpenError` makes every openStream reject; `sttDropAfterMs` closes the FIRST stream
  * opened by this provider instance with STT_STREAM_DROPPED once it has received that much audio
@@ -67,7 +73,7 @@ export class MockSttProvider implements SttProvider {
             next: this.cursors.get(key) ?? 0,
             advance: (index) => this.setCursor(key, index + 1),
           };
-    return new MockSttStream(handlers, dropAfterMs, cursor);
+    return new MockSttStream(handlers, dropAfterMs, cursor, options.diarization === true, this.faults.sttSpeakerFlipEvery);
   }
 
   private setCursor(key: string, next: number): void {
@@ -101,11 +107,15 @@ class MockSttStream implements SttStream {
   private readonly queue: Array<() => void> = [];
   private flushScheduled = false;
   private closeResolvers: Array<() => void> = [];
+  /** Per-stream raw labels by true speaker, in order of first appearance. */
+  private readonly labels = new Map<'A' | 'B', string>();
 
   constructor(
     private readonly handlers: SttStreamHandlers,
     private readonly dropAfterMs: number | undefined,
     private readonly cursor: ScriptCursor,
+    private readonly diarization: boolean,
+    private readonly speakerFlipEvery: number | undefined,
   ) {
     this.sentenceIndex = cursor.next;
   }
@@ -174,6 +184,7 @@ class MockSttStream implements SttStream {
         text: words.slice(0, count).join(' '),
         language: scriptSentence(this.sentenceIndex).language,
         startMs: this.sentenceStartMs,
+        ...this.speakerField(this.isFlipped(this.emittedSteps)),
       };
       this.enqueue(() => this.handlers.onPartial(event));
     }
@@ -186,12 +197,40 @@ class MockSttStream implements SttStream {
       startMs: this.sentenceStartMs,
       endMs,
       confidence: 0.95,
+      ...this.speakerField(false),
     };
     const index = this.sentenceIndex;
     this.enqueue(() => {
       this.handlers.onFinal(event);
       this.cursor.advance(index);
     });
+  }
+
+  /** True while a flipped sentence is still in the first half of its partials. */
+  private isFlipped(step: number): boolean {
+    const every = this.speakerFlipEvery;
+    if (!this.diarization || every === undefined || every <= 0) return false;
+    const sentenceInStream = this.sentenceIndex - this.cursor.next + 1;
+    return sentenceInStream % every === 0 && step <= STEPS_PER_SEGMENT / 2;
+  }
+
+  /**
+   * `{ speaker }` for the current sentence, or `{}` without diarization. A true label is committed on first
+   * use; a flipped label for a speaker not heard yet is the next free number, committed only by a true use.
+   */
+  private speakerField(flipped: boolean): { speaker?: string } {
+    if (!this.diarization) return {};
+    const truth = scriptSpeaker(this.sentenceIndex);
+    const shown = flipped ? (truth === 'A' ? 'B' : 'A') : truth;
+    const known = this.labels.get(shown);
+    if (known !== undefined) return { speaker: known };
+    if (!flipped) {
+      const next = String(this.labels.size + 1);
+      this.labels.set(shown, next);
+      return { speaker: next };
+    }
+    // The true speaker takes the next free number if it has none yet; the phantom label is the one after.
+    return { speaker: String(this.labels.size + (this.labels.has(truth) ? 1 : 2)) };
   }
 
   /** Force-final whatever is open (words shown in the last partial). */

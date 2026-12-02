@@ -106,6 +106,13 @@ export function parseMockFaults(raw: string | undefined): MockFaults {
     throw new Error('MOCK_FAULTS.summaryError was removed in protocol v2; use notesError');
   }
   const faults: MockFaults = {};
+  const flip = input.sttSpeakerFlipEvery;
+  if (flip !== undefined) {
+    if (typeof flip !== 'number' || !Number.isInteger(flip) || flip < 1) {
+      throw new Error('MOCK_FAULTS.sttSpeakerFlipEvery must be a positive integer');
+    }
+    faults.sttSpeakerFlipEvery = flip;
+  }
   for (const key of NUMERIC_FAULTS) {
     const v = input[key];
     if (v === undefined) continue;
