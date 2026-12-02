@@ -71,9 +71,9 @@ async function meeting(app: RunningApp, stt: FakeStt, version: 2 | 3 = 3, diariz
   clients.push(c);
   c.send(startMessage({ config: { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(version === 3 ? { diarization } : {}) } }, version));
   const started = await c.waitFor('session.started');
-  stt.current.final('Merhaba, ben Ayşe.', 'tr', 0, 800, '1');
-  stt.current.final('Selam, ben Mehmet.', 'tr', 800, 1600, '2');
-  stt.current.final('Ben de Zeynep.', 'tr', 1600, 2400, '3');
+  stt.current.final('Merhaba, ben Ayşe.', 'tr', 0, 1500, '1');
+  stt.current.final('Selam, ben Mehmet.', 'tr', 800, 2300, '2');
+  stt.current.final('Ben de Zeynep.', 'tr', 1600, 3100, '3');
   await c.waitFor('translation.final', (m) => m.segmentId === 'seg-000003');
   return { c, id: started.sessionId };
 }

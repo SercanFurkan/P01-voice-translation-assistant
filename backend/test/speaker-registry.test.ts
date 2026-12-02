@@ -11,6 +11,24 @@ function withSpeakers(n: number): SpeakerRegistry {
 const byId = (reg: SpeakerRegistry, id: string) => reg.list().find((s) => s.id === id)!;
 const mergeCode = (r: MergeResult) => (r.ok ? 'ok' : r.code);
 
+describe('bindFinal with audio accumulation (MIN_SPEAKER_AUDIO_MS)', () => {
+  it('returns null until the label has 1500 ms of final audio, then allocates once', () => {
+    const reg = new SpeakerRegistry();
+    expect(reg.bindFinal(0, '7', 1000)).toBeNull();
+    expect(reg.list()).toEqual([]);
+    expect(reg.bindFinal(0, '7', 500)).toEqual({ id: 'spk-1', created: true });
+    expect(reg.bindFinal(0, '7', 10)).toEqual({ id: 'spk-1', created: false });
+  });
+
+  it('accumulates per stream and per label', () => {
+    const reg = new SpeakerRegistry();
+    expect(reg.bindFinal(0, '1', 1000)).toBeNull();
+    expect(reg.bindFinal(1, '1', 1000)).toBeNull();
+    expect(reg.bindFinal(0, '2', 1000)).toBeNull();
+    expect(reg.bindFinal(0, '1', 1000)).toEqual({ id: 'spk-1', created: true });
+  });
+});
+
 describe('bindFinal / lookup', () => {
   it('allocates speakers with ordinal, id and label in allocation order', () => {
     const reg = new SpeakerRegistry();

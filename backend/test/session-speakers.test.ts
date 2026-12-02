@@ -5,6 +5,7 @@ import type { MeetingNotes, ServerMessageV3, Translator } from '@p01/shared';
 import { createLogger } from '../src/log';
 import { CapturingSink, FakeStt, openHarness, tick, err, type Harness } from './helpers/fakes';
 import { fakeNotes } from './helpers/fake-services';
+import { MIN_SPEAKER_AUDIO_MS } from '../src/speakers/registry';
 
 /** Translates at once, so ending a session never waits for the drain timeout. */
 const instantTranslator: Translator = {
@@ -70,7 +71,7 @@ describe('config.diarization', () => {
   it('with diarization off, provider labels are ignored: no speakers, no speakerId, no update', async () => {
     const h = await openHarness();
     h.stt.current.partial('Merhaba', 'tr', 0, '1');
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     expect(h.sink.ofType('speakers.update')).toHaveLength(0);
     expect(h.sink.ofType('transcript.partial')[0]).not.toHaveProperty('speakerId');
     expect(finalsOf(h)[0]).not.toHaveProperty('speakerId');
@@ -83,7 +84,7 @@ describe('finals and the ordering rule', () => {
   it('creates the speaker, persists speakers.json, announces it and only then appends and sends the final', async () => {
     const h = await diarized();
     const order = trace(h);
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     expect(order).toEqual(['store:writeSpeakers', 'send:speakers.update', 'send:transcript.final', 'store:appendSegment']);
     expect(speakersOf(h.sink)).toEqual([{ id: 'spk-1', ordinal: 1, label: 'Speaker 1', displayName: null, origin: 'diarization', mergedInto: null }]);
     expect(finalsOf(h)[0]).toMatchObject({ speakerId: 'spk-1' });
@@ -92,10 +93,10 @@ describe('finals and the ordering rule', () => {
 
   it('a known speaker sends no new update; a second one is announced before its first final', async () => {
     const h = await diarized();
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
-    h.stt.current.final('Iki.', 'tr', 500, 900, '1');
-    h.stt.current.final('Uc.', 'tr', 900, 1200, '2');
-    h.stt.current.final('Dort.', 'tr', 1200, 1500, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
+    h.stt.current.final('Iki.', 'tr', 500, 2000, '1');
+    h.stt.current.final('Uc.', 'tr', 900, 2400, '2');
+    h.stt.current.final('Dort.', 'tr', 1200, 2700, '1');
     const types = h.sink.types.filter((t) => t === 'speakers.update' || t === 'transcript.final');
     expect(types).toEqual([
       'speakers.update', 'transcript.final', 'transcript.final', 'speakers.update', 'transcript.final', 'transcript.final',
@@ -107,9 +108,9 @@ describe('finals and the ordering rule', () => {
 
   it('every speakers.update strictly precedes the first message that references its speaker (finals and partials)', async () => {
     const h = await diarized();
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
     h.stt.current.partial('Iki', 'tr', 500, '2'); // unknown label: never creates, no id
-    h.stt.current.final('Iki devam.', 'tr', 500, 900, '2');
+    h.stt.current.final('Iki devam.', 'tr', 500, 2000, '2');
     h.stt.current.partial('Uc', 'tr', 900, '2'); // now known
     const known = new Set<string>();
     for (const m of h.sink.messages) {
@@ -123,7 +124,7 @@ describe('finals and the ordering rule', () => {
   it('a final without a label has no speaker; an empty final creates nothing', async () => {
     const h = await diarized();
     h.stt.current.final('Etiketsiz.', 'tr', 0, 500);
-    h.stt.current.final('   ', 'tr', 500, 600, '3');
+    h.stt.current.final('   ', 'tr', 500, 2000, '3');
     expect(finalsOf(h)[0]).not.toHaveProperty('speakerId');
     expect(h.session.speakers.list()).toEqual([]);
     h.session.dispose();
@@ -131,11 +132,46 @@ describe('finals and the ordering rule', () => {
 
   it('stores speakerId in segments.jsonl and the segment kept in memory', async () => {
     const h = await diarized();
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '4');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '4');
     await h.store.flush(h.session.id);
     const line = JSON.parse(readFileSync(join(h.store.sessionDir(h.session.id), 'segments.jsonl'), 'utf8').split('\n')[0]!);
     expect(line).toMatchObject({ kind: 'segment', id: 'seg-000001', speakerId: 'spk-1' });
     expect(h.session.segments[0]!.speakerId).toBe('spk-1');
+    h.session.dispose();
+  });
+});
+
+describe('MIN_SPEAKER_AUDIO_MS: a new label needs 1500 ms of final audio before it is a speaker', () => {
+  it('a short "Evet." with a stray label creates no speaker and no update', async () => {
+    const h = await diarized();
+    h.stt.current.final('Toplanti baslasin.', 'tr', 0, 3000, '1');
+    h.stt.current.final('Evet.', 'tr', 3000, 3250, '9');
+    expect(h.session.speakers.list().map((s) => s.id)).toEqual(['spk-1']);
+    expect(h.sink.ofType('speakers.update')).toHaveLength(1);
+    expect(finalsOf(h).map((s) => s.speakerId)).toEqual(['spk-1', undefined]);
+    h.session.dispose();
+  });
+
+  it('a label that keeps talking is allocated at the crossing final; earlier finals stay without an id', async () => {
+    const h = await diarized();
+    const order = trace(h);
+    h.stt.current.final('Bir.', 'tr', 0, 700, '2');
+    h.stt.current.final('Iki.', 'tr', 700, 1400, '2');
+    expect(h.session.speakers.list()).toEqual([]);
+    expect(MIN_SPEAKER_AUDIO_MS).toBe(1500);
+    order.length = 0;
+    h.stt.current.final('Uc.', 'tr', 1400, 2100, '2'); // 700 + 700 + 700 = 2100 >= 1500
+    expect(order).toEqual(['store:writeSpeakers', 'send:speakers.update', 'send:transcript.final', 'store:appendSegment']);
+    h.stt.current.final('Dort.', 'tr', 2100, 2300, '2');
+    expect(finalsOf(h).map((s) => s.speakerId)).toEqual([undefined, undefined, 'spk-1', 'spk-1']);
+    h.session.dispose();
+  });
+
+  it('partials of a still-pending label carry no id', async () => {
+    const h = await diarized();
+    h.stt.current.final('Kisa.', 'tr', 0, 300, '5');
+    h.stt.current.partial('Devam', 'tr', 300, '5');
+    expect(h.sink.ofType('transcript.partial').at(-1)).not.toHaveProperty('speakerId');
     h.session.dispose();
   });
 });
@@ -148,7 +184,7 @@ describe('partials (unstable labels)', () => {
     expect(h.session.speakers.list()).toEqual([]);
     expect(h.sink.ofType('speakers.update')).toHaveLength(0);
 
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     h.stt.current.partial('Nasilsin', 'tr', 800, '1');
     expect(h.sink.ofType('transcript.partial').at(-1)).toMatchObject({ speakerId: 'spk-1' });
     expect(h.session.partial).toMatchObject({ speakerId: 'spk-1' });
@@ -157,12 +193,12 @@ describe('partials (unstable labels)', () => {
 
   it('the id may change between revisions (flip), and flipping to an unseen label creates nothing', async () => {
     const h = await diarized();
-    h.stt.current.final('A.', 'tr', 0, 500, '1');
-    h.stt.current.final('B.', 'tr', 500, 900, '2');
+    h.stt.current.final('A.', 'tr', 0, 1500, '1');
+    h.stt.current.final('B.', 'tr', 500, 2000, '2');
     h.stt.current.partial('c', 'tr', 900, '2');
     h.stt.current.partial('cd', 'tr', 900, '1');
     h.stt.current.partial('cde', 'tr', 900, '7');
-    h.stt.current.final('cde.', 'tr', 900, 1200, '1');
+    h.stt.current.final('cde.', 'tr', 900, 2400, '1');
     const partials = h.sink.ofType('transcript.partial');
     expect(partials.map((p) => p.speakerId)).toEqual(['spk-2', 'spk-1', undefined]);
     expect(h.session.speakers.list().map((s) => s.id)).toEqual(['spk-1', 'spk-2']); // no phantom speaker for "7"
@@ -171,7 +207,7 @@ describe('partials (unstable labels)', () => {
 
   it('a partial without a label, or with diarization off, has no id', async () => {
     const h = await diarized();
-    h.stt.current.final('A.', 'tr', 0, 500, '1');
+    h.stt.current.final('A.', 'tr', 0, 1500, '1');
     h.stt.current.partial('x', 'tr', 500);
     expect(h.sink.ofType('transcript.partial').at(-1)).not.toHaveProperty('speakerId');
     h.session.dispose();
@@ -181,11 +217,11 @@ describe('partials (unstable labels)', () => {
 describe('stream index: new streams give new speakers (Soniox restarts its numbering)', () => {
   it('after an STT drop and reconnect the same raw label is a new speaker', async () => {
     const h = await diarized({ supervisor: { backoffMs: [5], steadyMs: 5 } });
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
     h.stt.current.drop();
     await tick(40);
     expect(h.stt.streams).toHaveLength(2);
-    h.stt.current.final('Iki.', 'tr', 600, 900, '1');
+    h.stt.current.final('Iki.', 'tr', 600, 2100, '1');
     expect(finalsOf(h).map((s) => s.speakerId)).toEqual(['spk-1', 'spk-2']);
     expect(speakersOf(h.sink).map((s) => s.id)).toEqual(['spk-1', 'spk-2']);
     // the partial of the new stream does not resolve to the old stream's speaker before its own final
@@ -196,23 +232,23 @@ describe('stream index: new streams give new speakers (Soniox restarts its numbe
 
   it('after detach and resume the new stream gets new speakers', async () => {
     const h = await diarized();
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
     h.session.detach(h.sink);
     await tick(5);
     const sink2 = new CapturingSink();
     h.session.attach(sink2);
     await tick(5);
     expect(h.stt.streams).toHaveLength(2);
-    h.stt.current.final('Iki.', 'tr', 600, 900, '1');
+    h.stt.current.final('Iki.', 'tr', 600, 2100, '1');
     expect(sink2.ofType('transcript.final')[0]!.segment.speakerId).toBe('spk-2');
     h.session.dispose();
   });
 
   it('after the planned rotation (small rotateAfterMs) the new stream gets new speakers', async () => {
     const h = await diarized({ supervisor: { rotateAfterMs: 30 } });
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
     await vi.waitFor(() => expect(h.stt.streams.length).toBeGreaterThanOrEqual(2), { timeout: 2000 });
-    h.stt.current.final('Iki.', 'tr', 600, 900, '1');
+    h.stt.current.final('Iki.', 'tr', 600, 2100, '1');
     const ids = finalsOf(h).map((s) => s.speakerId);
     expect(ids[0]).toBe('spk-1');
     expect(ids[1]).toBeDefined();
@@ -222,8 +258,8 @@ describe('stream index: new streams give new speakers (Soniox restarts its numbe
 
   it('a late final of the old stream (draining on detach) still maps through the old stream', async () => {
     const h = await diarized();
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
-    h.stt.current.onEndEmit = () => h.stt.streams[0]!.final('Rest.', 'tr', 500, 900, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
+    h.stt.current.onEndEmit = () => h.stt.streams[0]!.final('Rest.', 'tr', 500, 2000, '1');
     h.session.detach(h.sink);
     await tick(5);
     expect(h.session.segments.map((s) => s.speakerId)).toEqual(['spk-1', 'spk-1']);
@@ -234,8 +270,8 @@ describe('stream index: new streams give new speakers (Soniox restarts its numbe
 describe('snapshot', () => {
   it('carries every speaker (merged ones too) and the partial speakerId; ids in segments are all listed', async () => {
     const h = await diarized();
-    h.stt.current.final('A.', 'tr', 0, 500, '1');
-    h.stt.current.final('B.', 'tr', 500, 900, '2');
+    h.stt.current.final('A.', 'tr', 0, 1500, '1');
+    h.stt.current.final('B.', 'tr', 500, 2000, '2');
     await h.session.mergeSpeakers(['spk-2'], 'spk-1');
     h.stt.current.partial('c', 'tr', 900, '2');
     const sink2 = new CapturingSink();
@@ -276,7 +312,7 @@ describe('STT_BAD_REQUEST fallback', () => {
     expect(h.session.config.diarization).toBe(false);
     expect(warn).toHaveBeenCalled();
     // labels are ignored from now on
-    stt.current.final('Merhaba.', 'tr', 0, 500, '1');
+    stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     expect(h.session.segments[0]).not.toHaveProperty('speakerId');
     h.session.dispose();
   });
@@ -327,8 +363,8 @@ describe('STT_BAD_REQUEST fallback', () => {
 describe('renameSpeaker / mergeSpeakers side effects', () => {
   async function meeting() {
     const h = await diarized();
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
-    h.stt.current.final('Selam.', 'tr', 800, 1500, '2');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
+    h.stt.current.final('Selam.', 'tr', 800, 2300, '2');
     await tick();
     h.translator.calls.forEach((c) => c.succeed());
     await tick();
@@ -449,9 +485,9 @@ describe('renameSpeaker / mergeSpeakers side effects', () => {
 describe('notes requests carry root speakers', () => {
   it('final notes: segments have root ids, `speakers` lists the active roots; renames and merges apply to a regeneration', async () => {
     const h = await diarized({ translator: instantTranslator });
-    h.stt.current.final('A.', 'tr', 0, 500, '1');
-    h.stt.current.final('B.', 'tr', 500, 900, '2');
-    h.stt.current.final('C.', 'tr', 900, 1200, '3');
+    h.stt.current.final('A.', 'tr', 0, 1500, '1');
+    h.stt.current.final('B.', 'tr', 500, 2000, '2');
+    h.stt.current.final('C.', 'tr', 900, 2400, '3');
     await h.session.renameSpeaker('spk-1', 'Ayşe');
     await h.session.mergeSpeakers(['spk-2'], 'spk-1');
     await h.session.end('user');
@@ -499,8 +535,8 @@ describe('notes requests carry root speakers', () => {
         clearInterval: () => {},
       },
     });
-    h.stt.current.final('A.', 'tr', 0, 500, '1');
-    h.stt.current.final('B.', 'tr', 500, 900, '2');
+    h.stt.current.final('A.', 'tr', 0, 1500, '1');
+    h.stt.current.final('B.', 'tr', 500, 2000, '2');
     await h.session.mergeSpeakers(['spk-2'], 'spk-1');
     const previous: MeetingNotes = fakeNotes({
       sessionId: h.session.id,
@@ -529,8 +565,8 @@ describe('logging', () => {
     const lines: string[] = [];
     const log = createLogger({ level: 'debug', sink: (l) => lines.push(l) });
     const h = await diarized({ log, translator: instantTranslator });
-    h.stt.current.final('Merhaba.', 'tr', 0, 500, '1');
-    h.stt.current.final('Selam.', 'tr', 500, 900, '2');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
+    h.stt.current.final('Selam.', 'tr', 500, 2000, '2');
     await h.session.renameSpeaker('spk-1', 'Gizli Isim');
     await h.session.mergeSpeakers(['spk-2'], 'spk-1');
     h.session.autoNameSpeaker('spk-1', 'Baska Isim', 'platform');
@@ -547,7 +583,7 @@ describe('logging', () => {
 describe('write race: a rename during the end flow is never overwritten by a stale render', () => {
   it('transcript.md and transcript.txt on disk carry the name set while the end flow waited on the disk', async () => {
     const h = await diarized({ translator: instantTranslator });
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     await tick();
     let gateOpen!: () => void;
     const gate = new Promise<void>((resolve) => (gateOpen = resolve));
@@ -576,7 +612,7 @@ describe('write race: a rename during the end flow is never overwritten by a sta
 
   it('a rename that lands while final notes are being written is in notes.md and the transcripts that follow', async () => {
     const h = await diarized({ translator: instantTranslator });
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     await tick();
     h.notes.impl = async (req) =>
       fakeNotes({

@@ -542,7 +542,7 @@ export class Session {
     // segment that references it. All of this is synchronous, so no other message can slip in between.
     let speakerId: SpeakerId | undefined;
     if (this.config.diarization === true && event.speaker !== undefined) {
-      const bound = this.speakers.bindFinal(streamIndex, event.speaker);
+      const bound = this.speakers.bindFinal(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs));
       if (bound) {
         speakerId = bound.id;
         if (bound.created) {

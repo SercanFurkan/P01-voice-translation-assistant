@@ -71,7 +71,7 @@ describe('speakers.json', () => {
       seen.push(JSON.stringify(h.session.speakers.toFile().speakers.map((s) => s.id)));
       return orig(id, seg);
     });
-    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    h.stt.current.final('Merhaba.', 'tr', 0, 1500, '1');
     await h.store.flush(h.session.id);
     expect(seen).toEqual(['["spk-1"]']);
     const dir = h.store.sessionDir(h.session.id);
@@ -92,8 +92,8 @@ describe('SessionStore.load with speakers', () => {
 
   it('round trip: speakers, revision, bindings and speakerId of segments come back', async () => {
     const h = await openHarness({ config: { diarization: true }, translator: instantTranslator });
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
-    h.stt.current.final('Iki.', 'tr', 500, 900, '2');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
+    h.stt.current.final('Iki.', 'tr', 500, 2000, '2');
     await h.session.renameSpeaker('spk-1', 'Ayşe');
     await h.session.mergeSpeakers(['spk-2'], 'spk-1');
     await h.session.end('user');
@@ -148,7 +148,7 @@ describe('SessionStore.load with speakers', () => {
 
   it('a restored session resumes from the stored registry: rename works and survives another load', async () => {
     const h = await openHarness({ config: { diarization: true }, translator: instantTranslator });
-    h.stt.current.final('Bir.', 'tr', 0, 500, '1');
+    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
     await h.session.end('user');
     await h.session.settled();
     const id = h.session.id;

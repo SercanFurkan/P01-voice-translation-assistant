@@ -215,7 +215,7 @@ describe('main: it refuses to run without --yes', () => {
   });
 });
 
-/** A fake STT that "hears" one sentence per second of audio, speaker label alternating 1 and 2. */
+/** A fake STT that "hears" one 2 s sentence per 2 s of audio, speaker label alternating 1 and 2. */
 class TalkingStt extends FakeStt {
   override async openStream(options: SttStreamOptions, handlers: SttStreamHandlers): Promise<SttStream> {
     const stream = await super.openStream(options, handlers);
@@ -225,10 +225,10 @@ class TalkingStt extends FakeStt {
     stream.write = (pcm: Uint8Array): void => {
       write(pcm);
       bytes += pcm.length;
-      while (bytes >= (n + 1) * 32_000) {
+      while (bytes >= (n + 1) * 64_000) {
         n++;
         const speaker = options.diarization ? String(((n - 1) % 2) + 1) : undefined;
-        (stream as unknown as { final: FakeStt['current']['final'] }).final(`Sentence ${n}.`, 'tr', (n - 1) * 1000, n * 1000, speaker);
+        (stream as unknown as { final: FakeStt['current']['final'] }).final(`Sentence ${n}.`, 'tr', (n - 1) * 2000, n * 2000, speaker);
       }
     };
     return stream;
@@ -246,7 +246,7 @@ describe('runReplay against a running backend (mock services, offline)', () => {
     app = await startTestApp({}, createFakeServices({ stt: new TalkingStt() }));
     const lines: string[] = [];
     const outDir = join(makeTmpDir('p01-replay-out-'), 'out');
-    const result = await runReplay(baseArgs({ url: app.url, speed: 0, out: outDir, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 4 })), (l) => lines.push(l));
+    const result = await runReplay(baseArgs({ url: app.url, speed: 0, out: outDir, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 7 })), (l) => lines.push(l));
     const text = lines.join('\n');
 
     expect(result.finals.length).toBeGreaterThanOrEqual(3);
@@ -274,7 +274,7 @@ describe('runReplay against a running backend (mock services, offline)', () => {
   it('--no-diarization: finals have no speaker and the edit steps are skipped with a message', async () => {
     app = await startTestApp({}, createFakeServices({ stt: new TalkingStt() }));
     const lines: string[] = [];
-    const result = await runReplay(baseArgs({ url: app.url, speed: 0, diarization: false, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 3 })), (l) => lines.push(l));
+    const result = await runReplay(baseArgs({ url: app.url, speed: 0, diarization: false, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 7 })), (l) => lines.push(l));
     expect(result.finals.every((f) => f.speakerId === undefined)).toBe(true);
     expect(result.speakers).toEqual([]);
     expect(lines.join('\n')).toContain('no speakers were found');
@@ -282,7 +282,7 @@ describe('runReplay against a running backend (mock services, offline)', () => {
 
   it('--no-edit leaves the names alone', async () => {
     app = await startTestApp({}, createFakeServices({ stt: new TalkingStt() }));
-    const result = await runReplay(baseArgs({ url: app.url, speed: 0, edit: false, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 3 })), () => {});
+    const result = await runReplay(baseArgs({ url: app.url, speed: 0, edit: false, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 7 })), () => {});
     expect(result.transcriptMd).toContain('Speaker 1');
     expect(result.speakers.every((s) => s.displayName === null && s.mergedInto === null)).toBe(true);
   }, 20_000);

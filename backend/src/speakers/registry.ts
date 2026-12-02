@@ -4,6 +4,13 @@ import { normalizeSpeakerName } from './names';
 
 /** Speakers per session (ARCHITECTURE §15.5); further new labels get no speakerId. */
 export const MAX_SPEAKERS_PER_SESSION = 200;
+/**
+ * A new provider label must have accumulated this much FINAL audio in its stream (sum of the finals that carry it)
+ * before it becomes a speaker. Stops stray labels on one-word finals ("Evet.") from creating phantom speakers.
+ */
+export const MIN_SPEAKER_AUDIO_MS = 1500;
+/** Labels waiting for their audio are kept in memory only; this bounds them. */
+const MAX_PENDING_LABELS = 1000;
 /** Most ids one merge request may list in `from`. */
 export const MAX_MERGE_FROM = 50;
 /** A raw STT label longer than this is not a label (the speech package already ignores > 16). */
@@ -98,6 +105,8 @@ export class SpeakerRegistry {
   private _revision = 0;
   private nextOrdinal = 1;
   private capWarned = false;
+  /** Final audio (ms) of labels that are not speakers yet, by binding key. Not persisted. */
+  private readonly pendingAudio = new Map<string, number>();
   private readonly maxSpeakers: number;
   private readonly log: Logger | undefined;
 
@@ -132,16 +141,27 @@ export class SpeakerRegistry {
   /* ---- STT label binding ---- */
 
   /**
-   * The speaker for a raw STT label of a stream, allocating one on first sight. Null when the label is unusable
-   * or the cap is reached (one warn log; the segment then has no speakerId).
+   * The speaker for a raw STT label of a stream. A label that is already bound returns its speaker. A new label is
+   * allocated only once the finals that carried it add up to MIN_SPEAKER_AUDIO_MS (`audioMs` = this final's
+   * duration, counted including this call); until then the result is null and the segment has no speakerId (earlier
+   * segments are never rewritten). Without `audioMs` the label is allocated at once. Null is also returned for an
+   * unusable label or when the cap is reached (one warn log).
    */
-  bindFinal(streamIndex: number, raw: string): BindResult | null {
+  bindFinal(streamIndex: number, raw: string, audioMs?: number): BindResult | null {
     if (!usableRaw(raw)) return null;
     const key = bindingKey(streamIndex, raw);
     const existing = this.bindings.get(key);
     if (existing) return { id: existing, created: false };
+    if (audioMs !== undefined) {
+      const total = (this.pendingAudio.get(key) ?? 0) + Math.max(0, audioMs);
+      if (total < MIN_SPEAKER_AUDIO_MS) {
+        if (this.pendingAudio.has(key) || this.pendingAudio.size < MAX_PENDING_LABELS) this.pendingAudio.set(key, total);
+        return null;
+      }
+    }
     const created = this.allocate('diarization', (n) => `Speaker ${n}`);
     if (!created) return null;
+    this.pendingAudio.delete(key);
     this.bindings.set(key, created.id);
     return { id: created.id, created: true };
   }
