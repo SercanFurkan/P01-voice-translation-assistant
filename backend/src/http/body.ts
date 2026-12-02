@@ -1,0 +1,77 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { AppContext } from '../context';
+import { sendApiError } from './respond';
+
+/** Largest JSON request body the mutating routes accept (ARCHITECTURE §15.5). */
+export const MAX_JSON_BODY_BYTES = 4096;
+
+export type JsonBodyResult = { ok: true; value: unknown } | { ok: false; status: 400 | 413 | 415; message: string };
+
+/**
+ * Read a small JSON request body. Content type must be `application/json` (415), the body at most `maxBytes`
+ * (413, checked on Content-Length first and again while reading, so an oversized body is never buffered whole),
+ * and valid JSON (400). A JSON content type also makes a cross-site form post impossible: browsers then send a
+ * CORS preflight, which this server never answers.
+ */
+export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BODY_BYTES): Promise<JsonBodyResult> {
+  const type = (req.headers['content-type'] ?? '').split(';')[0]!.trim().toLowerCase();
+  if (type !== 'application/json') return { ok: false, status: 415, message: 'Content-Type must be application/json.' };
+  const declared = Number(req.headers['content-length']);
+  if (Number.isFinite(declared) && declared > maxBytes) return { ok: false, status: 413, message: `The body must be at most ${maxBytes} bytes.` };
+
+  // Manual listeners instead of `for await`: leaving an async iterator early destroys the request (and its socket),
+  // which would swallow the 413 answer. Data after the limit is discarded until the response was flushed.
+  return new Promise<JsonBodyResult>((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    let settled = false;
+    const settle = (result: JsonBodyResult): void => {
+      if (settled) return;
+      settled = true;
+      resolve(result);
+    };
+    req.on('data', (chunk: Buffer | string) => {
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      size += buf.length;
+      if (size > maxBytes) {
+        chunks.length = 0;
+        settle({ ok: false, status: 413, message: `The body must be at most ${maxBytes} bytes.` });
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on('end', () => {
+      if (size === 0) return settle({ ok: false, status: 400, message: 'The request body must be JSON.' });
+      try {
+        settle({ ok: true, value: JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown });
+      } catch {
+        settle({ ok: false, status: 400, message: 'The request body is not valid JSON.' });
+      }
+    });
+    req.on('error', () => settle({ ok: false, status: 400, message: 'The request body could not be read.' }));
+    req.on('close', () => settle({ ok: false, status: 400, message: 'The request body could not be read.' }));
+  });
+}
+
+/** Answer a failed {@link readJsonBody}. After a 413 the connection is closed so the rest of the body is not read. */
+export function sendBodyError(req: IncomingMessage, res: ServerResponse, failure: Extract<JsonBodyResult, { ok: false }>): void {
+  if (failure.status === 413) {
+    res.once('finish', () => req.destroy());
+    sendApiError(res, 413, 'INVALID_MESSAGE', failure.message, false, { Connection: 'close' });
+    return;
+  }
+  sendApiError(res, failure.status, 'INVALID_MESSAGE', failure.message);
+}
+
+/**
+ * A mutating request must not come from a foreign web page: an `Origin` header, if present, has to be one of
+ * ALLOWED_ORIGINS. Non-browser clients send none. Returns true when the request may continue (else it answered 403).
+ */
+export function requireAllowedOrigin(req: IncomingMessage, res: ServerResponse, app: AppContext): boolean {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  if (app.config.allowedOrigins.includes(origin.replace(/\/+$/, ''))) return true;
+  sendApiError(res, 403, 'INVALID_MESSAGE', 'Origin not allowed.');
+  return false;
+}
