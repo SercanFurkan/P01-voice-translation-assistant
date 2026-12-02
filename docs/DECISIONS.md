@@ -154,6 +154,14 @@ without a line here.
 - playwright (tests, dev): Playwright e2e click-through exploration of the UI in real Chrome, mock mode; not part of `npm test` — lead/qa, 2026-11-23
 - @fontsource-variable/geist, @fontsource-variable/literata (frontend, runtime): self-hosted UI/heading fonts from DESIGN-BRIEF; OFL; no runtime request to Google — frontend, 2026-11-23
 
+**PDF rendering: headless Chromium (option A), 2026-12-02 (issue #7).** PDFs are rendered from the same HTML the export
+doc model produces, through `playwright-core` driving a system Chromium. Rationale: Arabic shaping/RTL and print fidelity
+(page breaks, tables, fonts) are weak in pure-JS PDF libraries, and the same HTML is reused by #8 (Google Docs).
+Install weight for #11: Chromium or the headless shell takes ~100–300 MB on disk and ~100 MB RAM per render; the image must
+install Chromium and its system libs (e.g. `npx playwright install --with-deps chromium-headless-shell`, or the distro
+package with `PDF_CHROMIUM_PATH`). Without Chromium, PDF answers 503 and DOCX/ZIP still work. Render queue concurrency 2
+bounds memory. The sandbox stays on (`PDF_CHROMIUM_SANDBOX=true`); root-in-container setups may need `false`.
+
 ---
 
 ## 5. Smart meeting notes — status: **approved by the user 2026-11-23**

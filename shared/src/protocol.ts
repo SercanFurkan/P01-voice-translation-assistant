@@ -879,3 +879,34 @@ export interface MockFaults {
   /** Notes translator rejects with this code (e.g. "NOTES_TRANSLATION_FAILED"). */
   notesTranslateError?: ErrorCode;
 }
+
+/* ------------------------------------------------------------------ */
+/* 11. Server-side export (ARCHITECTURE §13)                           */
+/* ------------------------------------------------------------------ */
+
+/** `format` query value of `GET /api/sessions/:id/export` (ARCHITECTURE §13.1). */
+export type ExportFormat = 'pdf' | 'docx' | 'zip';
+
+/** Parts of a meeting that can be exported; `include` query value (ARCHITECTURE §13.1). */
+export type ExportInclude = 'notes' | 'transcript';
+
+/** `preset` query value; only valid with `format=zip` (ARCHITECTURE §13.5). */
+export type ExportPreset = 'notebooklm';
+
+/** Content of `metadata.json` inside the NotebookLM ZIP (ARCHITECTURE §13.5). */
+export interface ExportBundleMetadata {
+  schemaVersion: 1;
+  sessionId: string;
+  /** ISO 8601. */
+  startedAt: string;
+  /** ISO 8601, or null while the session has not ended. */
+  endedAt: string | null;
+  durationMs: number;
+  /** Session languages (source, target), unique. */
+  languages: LanguageCode[];
+  /** Languages whose notes are actually included in the bundle. */
+  notesLanguages: LanguageCode[];
+  /** Speaker display names; empty until issue #4. */
+  speakers: string[];
+  appVersion: string;
+}

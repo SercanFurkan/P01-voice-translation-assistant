@@ -278,6 +278,7 @@ All JSON errors use the `ApiErrorResponse` shape. There is no auth in the MVP: t
 | `GET /api/config` | 200 `ConfigResponse` | Languages, defaults, audio format, feature flags, limits |
 | `GET /api/sessions/:id` | 200 `SessionInfoResponse` / 404 `NOT_FOUND` | Works for in-memory sessions and for sessions rebuilt from `DATA_DIR` |
 | `GET /api/sessions/:id/transcript?format=md\|txt` | 200 `text/markdown; charset=utf-8` or `text/plain; charset=utf-8`, `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>.<ext>"` / 400 / 404 | Available **during** (current state) and after the session. Includes the summary section if ready |
+| `GET /api/sessions/:id/export?format=pdf\|docx\|zip&lang=<code\|all>&include=notes,transcript[&preset=notebooklm]` | 200 `application/pdf` / `application/vnd.openxmlformats-officedocument.wordprocessingml.document` / `application/zip` attachment / 400 `INVALID_MESSAGE` / 404 / 409 `INVALID_STATE` / 503 `INTERNAL_ERROR` | Server-side export, any session state. See §13 |
 | `GET /api/sessions/:id/summary` | 200 `SummaryResponse` (`ready` or `failed`), 202 (`not_started` or `pending`), 404 | JSON. → v2: removed, use `GET /notes` (§12.6) |
 | `GET /api/sessions/:id/summary?format=md` | 200 `text/markdown` attachment / 404 if not ready | → v2: removed, use `GET /notes?format=md` |
 | `POST /api/sessions/:id/summary` | 202 `SummaryRequestAccepted` / 409 `INVALID_STATE` if the session hasn't ended / 404 | (Re)generates. Result is pushed over WS if connected and is always available via GET. → v2: `POST /notes`, `POST /notes/:lang` |
@@ -1227,3 +1228,94 @@ notes language is fixed during the meeting.
   default). Markdown section names follow the brief's copy (Öne çıkanlar, Kararlar, Takip işleri, Açık sorular,
   "Belirtilmedi"). The brief's mock note maps to `notes.model === "mock"`. `describeSummaryError` becomes a notes error
   describer for `NOTES_*` codes (frontend copy).
+
+## 13. Server-side export (issue #7)
+
+One route builds PDF, DOCX and a NotebookLM ZIP from one intermediate document model. Shared types live in
+`shared/src/protocol.ts`: `ExportFormat`, `ExportInclude`, `ExportPreset`, `ExportBundleMetadata`.
+
+### 13.1 Route
+`GET /api/sessions/:id/export?format=pdf|docx|zip&lang=<code|all>&include=notes,transcript[&preset=notebooklm]`
+
+| Param | Rules |
+|---|---|
+| `format` | Required. `pdf`, `docx` or `zip`; otherwise 400 `INVALID_MESSAGE`. |
+| `lang` | Optional, default `all`. Otherwise a language code that is the session's source or target language (else 400). Syntax is validated before the session lookup, membership after it. |
+| `include` | Optional comma list of `notes`, `transcript`: non-empty, no unknown or duplicate values (else 400). Omitted = notes (only if selectable) + transcript. Explicit `notes` when `selectNotes(view, lang)` returns null → 409 `INVALID_STATE`. |
+| `preset` | Optional, only `notebooklm`, only with `format=zip` (zip defaults to it). With pdf/docx or an unknown value → 400. |
+
+Order of checks: param syntax (400) → session lookup (404) → access hook `assertSessionAccess` (currently always allows;
+`TODO(#5)` owner check) → language membership (400) → notes availability (409). Works in any session state, like `/transcript`.
+
+Success: 200 with `Cache-Control: no-store` and `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>[-<lang>].<ext>"`
+(no `-<lang>` suffix for `all`). Content types: `application/pdf`,
+`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/zip`.
+
+### 13.2 Errors
+| Case | Status / code | Retryable |
+|---|---|---|
+| Bad `format` / `lang` / `include` / `preset`, language not in session | 400 `INVALID_MESSAGE` | no |
+| Unknown or invalid session id | 404 `NOT_FOUND` | no |
+| `include` has `notes` but no notes variant or draft exists | 409 `INVALID_STATE` | no |
+| PDF render exceeded `PDF_RENDER_TIMEOUT_MS` (from queue entry); response has `Retry-After: 5` | 503 `INTERNAL_ERROR` | yes |
+| No Chromium found ("PDF export is not available on this server"); DOCX and ZIP still work | 503 `INTERNAL_ERROR` | no |
+
+### 13.3 Content rules
+- `lang=all`: every selected notes variant + bilingual transcript (each segment: original line + its translation line, as `transcript.md`).
+- `lang=L`: the L notes variant + a monolingual transcript where every segment appears exactly once: the original if
+  `segment.language === L`; else if `translation.language === L` the translation (done → text marked `(src→L)`,
+  failed → `[translation unavailable]`, pending → `[translation pending]`); otherwise the original with its own language
+  marker (nothing is dropped; null language = `unknown`).
+- Notes use `selectNotes` (final variant, else the draft with a `draft` flag). Action items with null owner/due show the "not stated" label.
+
+### 13.4 Document model (`backend/src/export/doc-model.ts`, pure)
+`buildExportDocument(view, { lang, include, speakers?: SpeakerDirectory | null, timeZone? })` returns:
+```
+ExportDocument {
+  title: string; lang: LanguageCode | 'all'; dir: 'ltr' | 'rtl'; metaParts: string[];
+  notes: ExportNotesBlock[];        // one per selected variant: { language, dir, draft, labels,
+                                    //   overview, keyPoints[], decisions[], actionItems[{task, owner|null, due|null, time}],
+                                    //   openQuestions[] }  (items carry a resolved clock time via sourceTimeMs)
+  transcript: ExportTranscriptEntry[] | null; // { time, language|null, dir, speaker|null, text, translation? }
+}
+SpeakerDirectory { version: number; nameFor(segmentId: string): string | null }
+```
+`dir` is `rtl` for `ar`, else `ltr`. HTML, DOCX and the Markdown transcript parts all consume this model; no layout logic is duplicated.
+Speakers are null until issue #4; key moments (issue #10) are not modelled yet.
+
+### 13.5 ZIP (NotebookLM preset) file list, in this order
+1. `README.txt`: short English + Turkish how-to (NotebookLM → notebook → Add source → upload the `.md` files; the 500,000-word per-source limit and why transcripts may be split).
+2. `metadata.json`: `ExportBundleMetadata` (`schemaVersion: 1`, `sessionId`, `startedAt`/`endedAt` ISO, `durationMs`, `languages`, `notesLanguages`, `speakers` display names (empty until #4), `appVersion`).
+3. `notes-<lang>.md` per selected variant (draft fallback included, named by its language). Byte-identical to `GET /notes?format=md&lang=<lang>` (the same `renderNotesDocument`).
+4. `transcript-<lang>.md` per session language (only `L` for `lang=L`); `transcript-<lang>-1.md`, `-2`, … only when over budget, each header gets `- Part n of N`.
+
+`include` controls which notes/transcript files appear. All `.md`/`.txt` are UTF-8 without BOM. The ZIP is deterministic
+(`fflate` `zipSync`, fixed order, every entry mtime = session `startedAt`).
+
+**NotebookLM limits** (verified 2026-12-02): each source up to **500,000 words**; an uploaded file up to **200 MB**.
+Sources: https://support.google.com/notebooklm/answer/16215270 ("Add or discover new sources for your notebook") and
+https://support.google.com/notebooklm/answer/16269187 (FAQ). Split budget per part: at most 450,000 words (10% margin)
+and 50 MB of UTF-8, split only between segment lines, never inside one.
+
+### 13.6 PDF rendering
+`PdfRenderer.render(html, signal): Promise<Buffer>`; implementation `ChromiumPdfRenderer` (`playwright-core` + a system Chromium, see DECISIONS §4).
+- Offline: `javaScriptEnabled: false`, `offline: true`, `context.route('**/*', r => r.abort())`, CSP meta
+  `default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:`, `acceptDownloads: false`.
+- Fonts (Noto Sans, Noto Naskh Arabic, OFL) are read from disk once and inlined as base64 `data:` URIs.
+- One browser launch per render, closed in `finally`; temp files this code creates are deleted in `finally`. `page.pdf()` without `path`.
+- Chromium sandbox is ON (`PDF_CHROMIUM_SANDBOX`, default true). Root-in-container setups may need `false` (issue #11).
+- Chromium path: `PDF_CHROMIUM_PATH` → `playwright-core` `chromium.executablePath()` if the file exists → common system paths.
+- Queue concurrency 2; `PDF_RENDER_TIMEOUT_MS` (default 20000, range 1000–120000) counts from queue entry. On timeout the job leaves
+  the queue or its browser is closed through the `AbortSignal`.
+
+### 13.7 Cache
+In-memory LRU: max 32 entries and 64 MB. Only for sessions in state `ended` or `failed`.
+Key = (sessionId, format, lang, canonical sorted include, preset, `notesVersion`, `speakersVersion`).
+`notesVersion` is derived (no such field exists): a short hash over each final variant's language + `generatedAt` + model,
+the live draft's `generatedAt`, the variant statuses and `segments.length`. `speakersVersion` is `0` until #4
+(`TODO(#4)`; a rename bumps it). Regenerating notes changes the key (= invalidation); a session's entries whose key
+no longer matches are also evicted.
+
+### 13.8 Logging
+One `info` line per export: `sessionId`, `format`, `lang`, `include`, `bytes`, `durationMs`, `cacheHit`. Transcript or notes text, titles
+and file contents are never logged, also not in error logs (only error code/name).
