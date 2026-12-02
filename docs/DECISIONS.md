@@ -195,7 +195,7 @@ Thinking tokens are billed as output. All three models support `output_config.fo
 - Live update (Haiku, thinking off), every 3 min: input ≈ 3,000 (overhead + previous notes + new segments + 3 context
   lines), output ≈ 1,000. That's 10 calls per 30 min and 20 per 60 min.
 - **Speaker-prefix token impact (v3, ARCHITECTURE §15.4):** estimate ≈ +45–60 tokens/min (+11–14% compact input), see
-  §6.4. Measured by speech on the fixture (task KS3): _pending: chars/min Δ …, tokens/min Δ …, fixture …, date …_
+  §6.4. Measured by speech on the fixture (task KS3): chars/min Δ ≈ +78 (+783 chars over the 10 min fixture, +13.3% of 5,885), tokens/min Δ ≈ +20–22 at 3.5–4 chars/token (≈ +2 tokens per line; ≈ +30 at the 15 segments/min assumed above, the fixture has 10), fixed per call ≈ +150 tokens system prompt and ≈ +170 schema (+589 / +669 chars), fixture `speech/scripts/notes-eval-fixture.ts` (100 segments, 3 speakers), offline character measurement, 2026-12-02
   (speech fills this line; with approval the real input-token delta from `notes-eval.ts --speakers` is added here).
 
 ### 5.2 Options compared (60-min meeting; cost = notes only)

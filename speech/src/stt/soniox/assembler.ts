@@ -140,6 +140,15 @@ export class TokenAssembler {
     const startMs = firstDefined(run, 'start_ms');
     const endMs = lastDefined(run, 'end_ms');
     if (startMs === undefined || endMs === undefined || endMs - startMs < MIN_SPEAKER_RUN_MS) return;
+    // Leading short run(s): labels are least stable at the start of a turn. If everything before this run lasts
+    // under MIN_SPEAKER_RUN_MS it is absorbed (takes this run's speaker) instead of becoming a tiny segment.
+    const lead = this.pending.slice(0, runStart);
+    const leadStart = firstDefined(lead, 'start_ms');
+    const leadEnd = lastDefined(lead, 'end_ms');
+    if (leadStart !== undefined && leadEnd !== undefined && leadEnd - leadStart < MIN_SPEAKER_RUN_MS) {
+      for (let i = 0; i < runStart; i++) this.pending[i] = { ...(this.pending[i] as SonioxToken), speaker: last };
+      return;
+    }
     this.closeSegment(events, runStart);
   }
 

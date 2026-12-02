@@ -49,10 +49,37 @@ describe('assembler: speakers', () => {
   });
 
   it('a run of 499 ms does not split, 500 ms does', () => {
-    const a = run([[fin('a', 0, 400, '1'), fin(' b', 400, 800, '2'), fin(' c', 800, 899, '2')]]);
+    const a = run([[fin('a', 0, 600, '1'), fin(' b', 600, 800, '2'), fin(' c', 800, 1099, '2')]]);
     expect(finals(a)).toHaveLength(0);
-    const b = run([[fin('a', 0, 400, '1'), fin(' b', 400, 800, '2'), fin(' c', 800, 900, '2')]]);
+    const b = run([[fin('a', 0, 600, '1'), fin(' b', 600, 800, '2'), fin(' c', 800, 1100, '2')]]);
     expect(finals(b)).toHaveLength(1);
+  });
+
+  it('a leading short run (< 500 ms) followed by a long run of another speaker is absorbed: one segment, the long run speaker', () => {
+    const ev = run([[fin('Uh', 0, 300, '1'), fin(' so', 300, 700, '2'), fin(' we', 700, 1000, '2'), fin(' ship', 1000, 1400, '2'), fin('.', 1400, 1410)]]);
+    expect(finals(ev)).toEqual([
+      { text: 'Uh so we ship.', language: 'en', startMs: 0, endMs: 1410, confidence: 0.9, speaker: '2' },
+    ]);
+  });
+
+  it('absorption also covers several short leading flips and shows the long speaker in the partial', () => {
+    const ev = run([[fin('A', 0, 200, '1'), fin(' b', 200, 400, '3'), fin(' c', 400, 1000, '2')]]);
+    expect(finals(ev)).toHaveLength(0);
+    expect(partials(ev).at(-1)).toMatchObject({ text: 'A b c', speaker: '2' });
+    const closed = run([[fin('A', 0, 200, '1'), fin(' b', 200, 400, '3'), fin(' c', 400, 1000, '2'), END]]);
+    expect(finals(closed)).toMatchObject([{ text: 'A b c', speaker: '2' }]);
+  });
+
+  it('a leading run of exactly 500 ms is a real run and does split', () => {
+    const ev = run([[fin('Hey', 0, 500, '1'), fin(' you', 500, 1000, '2'), fin(' there', 1000, 1100, '2')]]);
+    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['Hey', '1']]);
+  });
+
+  it('a genuine short interjection between two long runs of the same speaker does not split', () => {
+    const ev = run([[fin('We', 0, 700, '1'), fin(' mm', 700, 900, '2'), fin(' agree', 900, 1700, '1'), fin('.', 1700, 1710), END]]);
+    expect(finals(ev)).toEqual([
+      { text: 'We mm agree.', language: 'en', startMs: 0, endMs: 1710, confidence: 0.9, speaker: '1' },
+    ]);
   });
 
   it('a short flip inside a segment does not split and the majority speaker wins', () => {
@@ -119,7 +146,7 @@ describe('assembler: speakers', () => {
   });
 
   it('a split run that also ends a sentence closes both segments in order', () => {
-    const ev = run([[fin('Sure', 0, 400, '1'), fin(' go', 400, 700, '2'), fin(' ahead', 700, 1200, '2'), fin('.', 1200, 1210)]]);
+    const ev = run([[fin('Sure', 0, 600, '1'), fin(' go', 600, 900, '2'), fin(' ahead', 900, 1400, '2'), fin('.', 1400, 1410)]]);
     expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['Sure', '1'], ['go ahead.', '2']]);
   });
 
