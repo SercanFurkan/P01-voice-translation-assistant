@@ -94,3 +94,14 @@ export function notesFilename(
   const suffix = lang === 'all' ? '' : `-${lang}`;
   return `notes-${formatStamp(view.startedAt, options.timeZone)}-${view.sessionId.slice(0, 8)}${suffix}.md`;
 }
+
+/** `meeting-2026-11-20-1403-7f3c9a1b.pdf`, or `...-7f3c9a1b-en.pdf` for one language (no suffix for `all`). */
+export function exportFilename(
+  view: { startedAt: string; sessionId: string },
+  ext: 'pdf' | 'docx' | 'zip',
+  lang: LanguageCode | 'all' = 'all',
+  options: RenderOptions = {},
+): string {
+  const suffix = lang === 'all' ? '' : `-${lang}`;
+  return `meeting-${formatStamp(view.startedAt, options.timeZone)}-${view.sessionId.slice(0, 8)}${suffix}.${ext}`;
+}

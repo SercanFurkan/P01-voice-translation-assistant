@@ -1,7 +1,7 @@
 ---
 name: code-reviewer
 description: Kod inceleyici. Kalite, güvenlik, API anahtarı sızıntısı ve mimariye uygunluk kontrolü.
-tools: Read, Grep, Glob, Bash
+tools: Read, Grep, Glob, Bash, SendMessage, TaskList, TaskGet, TaskUpdate
 model: opus
 effort: high
 ---

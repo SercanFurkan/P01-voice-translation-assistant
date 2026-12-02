@@ -3,10 +3,18 @@ import { registerConfigRoute } from './config';
 import { registerHealthRoute } from './health';
 import { registerSessionRoutes } from './sessions';
 import { registerNotesRoutes } from './notes';
+import { registerExportRoute } from './export';
+import { registerAuthRoutes } from './auth';
+import { registerExtensionRoutes } from './extension';
+import { registerConsentRoute } from './consent';
 
 export function registerRoutes(router: Router): void {
   registerHealthRoute(router);
   registerConfigRoute(router);
   registerSessionRoutes(router);
   registerNotesRoutes(router);
+  registerExportRoute(router);
+  registerAuthRoutes(router);
+  registerExtensionRoutes(router);
+  registerConsentRoute(router);
 }

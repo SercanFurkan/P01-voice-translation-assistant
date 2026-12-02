@@ -4,6 +4,7 @@ import { renderNotesDocument, selectNotes } from '../../export/notes-md';
 import { isValidSessionId } from '../../storage/session-store';
 import { sendApiError, sendJson, sendText } from '../respond';
 import type { RouteContext, Router } from '../router';
+import { findSessionOr404 } from './sessions';
 
 const isLanguage = (v: string): v is LanguageCode => (LANGUAGE_CODES as readonly string[]).includes(v);
 
@@ -50,12 +51,8 @@ export function registerNotesRoutes(router: Router): void {
       sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be a language code or "all".');
       return;
     }
-    const id = ctx.params.id ?? '';
-    const view = isValidSessionId(id) ? await ctx.app.sessions.find(id) : null;
-    if (!view) {
-      sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
-      return;
-    }
+    const view = await findSessionOr404(ctx);
+    if (!view) return;
 
     if (format === 'md') {
       const lang = rawLang as NotesDownloadLanguage;
@@ -75,6 +72,7 @@ export function registerNotesRoutes(router: Router): void {
   });
 
   router.post('/api/sessions/:id/notes', async (ctx) => {
+    if (!(await findSessionOr404(ctx))) return;
     const id = ctx.params.id ?? '';
     const result = isValidSessionId(id) ? await ctx.app.sessions.regenerateNotes(id) : 'not_found';
     if (answerFailure(ctx, result)) return;
@@ -82,6 +80,7 @@ export function registerNotesRoutes(router: Router): void {
   });
 
   router.post('/api/sessions/:id/notes/:lang', async (ctx) => {
+    if (!(await findSessionOr404(ctx))) return;
     const id = ctx.params.id ?? '';
     const lang = ctx.params.lang ?? '';
     const result = isValidSessionId(id) ? await ctx.app.sessions.requestNotesLanguage(id, lang) : 'not_found';

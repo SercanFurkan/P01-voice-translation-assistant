@@ -270,7 +270,7 @@ different segments may complete out of order. `session.ended` comes after all `t
 end drains (timeout 5 s) are sent as `translation.failed` (`TRANSLATION_TIMEOUT`) before `session.ended`.
 
 ### 6.2 REST (`/api`)
-All JSON errors use the `ApiErrorResponse` shape. Accounts are planned in §13, and the current server still has no auth. It binds to `127.0.0.1`, and the session id is an unguessable UUID.
+All JSON errors use the `ApiErrorResponse` shape. Accounts and login are in §14. The server binds to `127.0.0.1`, and the session id is an unguessable UUID.
 
 | Method + path | Response | Notes |
 |---|---|---|
@@ -278,6 +278,7 @@ All JSON errors use the `ApiErrorResponse` shape. Accounts are planned in §13, 
 | `GET /api/config` | 200 `ConfigResponse` | Languages, defaults, audio format, feature flags, limits |
 | `GET /api/sessions/:id` | 200 `SessionInfoResponse` / 404 `NOT_FOUND` | Works for in-memory sessions and for sessions rebuilt from `DATA_DIR` |
 | `GET /api/sessions/:id/transcript?format=md\|txt` | 200 `text/markdown; charset=utf-8` or `text/plain; charset=utf-8`, `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>.<ext>"` / 400 / 404 | Available **during** (current state) and after the session. Includes the summary section if ready |
+| `GET /api/sessions/:id/export?format=pdf\|docx\|zip&lang=<code\|all>&include=notes,transcript[&preset=notebooklm]` | 200 `application/pdf` / `application/vnd.openxmlformats-officedocument.wordprocessingml.document` / `application/zip` attachment / 400 `INVALID_MESSAGE` / 404 / 409 `INVALID_STATE` / 503 `INTERNAL_ERROR` | Server-side export, any session state. See §13 |
 | `GET /api/sessions/:id/summary` | 200 `SummaryResponse` (`ready` or `failed`), 202 (`not_started` or `pending`), 404 | JSON. → v2: removed, use `GET /notes` (§12.6) |
 | `GET /api/sessions/:id/summary?format=md` | 200 `text/markdown` attachment / 404 if not ready | → v2: removed, use `GET /notes?format=md` |
 | `POST /api/sessions/:id/summary` | 202 `SummaryRequestAccepted` / 409 `INVALID_STATE` if the session hasn't ended / 404 | (Re)generates. Result is pushed over WS if connected and is always available via GET. → v2: `POST /notes`, `POST /notes/:lang` |
@@ -1229,59 +1230,336 @@ notes language is fixed during the meeting.
   "Belirtilmedi"). The brief's mock note maps to `notes.model === "mock"`. `describeSummaryError` becomes a notes error
   describer for `NOTES_*` codes (frontend copy).
 
-## 13. Accounts (planned)
+## 13. Server-side export (issue #7)
 
-Status: **planned, not implemented.** The backend team builds it from `docs/issues/auth-backend.md`. Until then the
-server has no auth (§6.2). No `backend/` change is part of the Minuvo frontend redesign.
+One route builds PDF, DOCX and a NotebookLM ZIP from one intermediate document model. Shared types live in
+`shared/src/protocol.ts`: `ExportFormat`, `ExportInclude`, `ExportPreset`, `ExportBundleMetadata`.
 
-The Minuvo web frontend (branch `yeni-tasarim`) has sign up, log in and log out screens. Until these endpoints exist, they
-use an in-browser mock (`MockAuthService`: accounts in `localStorage`, demo only). The frontend reaches the real endpoints
-only through `ApiAuthService`, which calls the contract below with `credentials: 'include'`. The production build refuses
-mock auth, so the mock cannot ship silently.
+### 13.1 Route
+`GET /api/sessions/:id/export?format=pdf|docx|zip&lang=<code|all>&include=notes,transcript[&preset=notebooklm]`
 
-### 13.1 Endpoints
+| Param | Rules |
+|---|---|
+| `format` | Required. `pdf`, `docx` or `zip`; otherwise 400 `INVALID_MESSAGE`. |
+| `lang` | Optional, default `all`. Otherwise a language code that is the session's source or target language (else 400). Syntax is validated before the session lookup, membership after it. |
+| `include` | Optional comma list of `notes`, `transcript`: non-empty, no unknown or duplicate values (else 400). Omitted = notes (only if selectable) + transcript. Explicit `notes` when `selectNotes(view, lang)` returns null → 409 `INVALID_STATE`. |
+| `preset` | Optional, only `notebooklm`, only with `format=zip` (zip defaults to it). With pdf/docx or an unknown value → 400. |
 
-| Method + path | Request body | Success | Errors | Notes |
-|---|---|---|---|---|
-| `POST /api/auth/signup` | `{name, email, password}` | 201 `{user:{id,name,email}}` + session cookie | 400 `INVALID_MESSAGE`, 409 `EMAIL_TAKEN` | Creates the account and logs the user in |
-| `POST /api/auth/login` | `{email, password}` | 200 `{user}` + session cookie | 401 `INVALID_CREDENTIALS` | Same response for an unknown email and a wrong password |
-| `POST /api/auth/logout` | none | 204, clears the cookie | none defined | |
-| `GET /api/auth/me` | none (cookie) | 200 `{user}` | 401 | §8 assigns no error code to this 401 (open point) |
+Order of checks: param syntax (400) → session lookup (404) → access hook `assertSessionAccess` (currently always allows;
+`TODO(#5)` owner check) → language membership (400) → notes availability (409). Works in any session state, like `/transcript`.
 
-- Error bodies use `ApiErrorResponse` (§6.2).
-- `User` is `{ id: string; name: string; email: string }`. The password and the password hash are never returned.
-- Signup validation: name required, valid email, password at least 8 characters. Email is trimmed and lower-cased before
-  storage and lookup, so `" Ana@Example.com "` and `"ana@example.com"` are the same account.
+Success: 200 with `Cache-Control: no-store` and `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>[-<lang>].<ext>"`
+(no `-<lang>` suffix for `all`). Content types: `application/pdf`,
+`application/vnd.openxmlformats-officedocument.wordprocessingml.document`, `application/zip`.
 
-### 13.2 Session cookie
+### 13.2 Errors
+| Case | Status / code | Retryable |
+|---|---|---|
+| Bad `format` / `lang` / `include` / `preset`, language not in session | 400 `INVALID_MESSAGE` | no |
+| Unknown or invalid session id | 404 `NOT_FOUND` | no |
+| `include` has `notes` but no notes variant or draft exists | 409 `INVALID_STATE` | no |
+| PDF render exceeded `PDF_RENDER_TIMEOUT_MS` (from queue entry); response has `Retry-After: 5` | 503 `INTERNAL_ERROR` | yes |
+| No Chromium found ("PDF export is not available on this server"); DOCX and ZIP still work | 503 `INTERNAL_ERROR` | no |
+| Chromium found but cannot start (sandbox/root, missing libs); same public message, details never logged | 503 `INTERNAL_ERROR` | no |
+| PDF queue full: all render slots busy and 8 jobs already waiting; answered at once, `Retry-After: 5` | 503 `INTERNAL_ERROR` | yes |
+| Any other failure while building | 500 `INTERNAL_ERROR` | no |
 
-- Attributes: `HttpOnly; SameSite=Lax; Path=/`.
-- Value: an opaque, random, server-side session id. It carries no user data and no password.
-- The cookie name is not fixed yet (the backend team chooses it).
-- `Secure` is not in the attribute list because the local demo runs over plain `http://localhost`. When the site goes online
-  over HTTPS, `Secure` must be added (open point).
+### 13.3 Content rules
+- `lang=all`: every selected notes variant + bilingual transcript (each segment: original line + its translation line, as `transcript.md`).
+- `lang=L`: the L notes variant + a monolingual transcript where every segment appears exactly once: the original if
+  `segment.language === L`; else if `translation.language === L` the translation (done → text marked `(src→L)`,
+  failed → `[translation unavailable]`, pending → `[translation pending]`); otherwise the original with its own language
+  marker (nothing is dropped; null language = `unknown`).
+- Notes use `selectNotes` (final variant, else the draft with a `draft` flag). Action items with null owner/due show the "not stated" label.
 
-### 13.3 Frontend contract
+### 13.4 Document model (`backend/src/export/doc-model.ts`, pure)
+`buildExportDocument(view, { lang, include, speakers?: SpeakerDirectory | null, timeZone? })` returns:
+```
+ExportDocument {
+  title: string; lang: LanguageCode | 'all'; dir: 'ltr' | 'rtl'; metaParts: string[];
+  notes: ExportNotesBlock[];        // one per selected variant: { language, dir, draft, labels,
+                                    //   overview, keyPoints[], decisions[], actionItems[{task, owner|null, due|null, time}],
+                                    //   openQuestions[] }  (items carry a resolved clock time via sourceTimeMs)
+  transcript: ExportTranscriptEntry[] | null; // { time, language|null, dir, speaker|null, text, translation? }
+}
+SpeakerDirectory { version: number; nameFor(segmentId: string): string | null }
+```
+`dir` is `rtl` for `ar`, else `ltr`. HTML, DOCX and the Markdown transcript parts all consume this model; no layout logic is duplicated.
+Speakers are null until issue #4; key moments (issue #10) are not modelled yet.
 
-- `AuthService` (frontend) has `me()`, `signup()`, `login()`, `logout()`.
-- `ApiAuthService` implements it on the four endpoints above. `MockAuthService` implements it in the browser.
-- `VITE_AUTH_MODE` selects the implementation: `mock` or `api`. The production build (`build:prod`) fails when mock is requested.
+### 13.5 ZIP (NotebookLM preset) file list, in this order
+1. `README.txt`: short English + Turkish how-to (NotebookLM → notebook → Add source → upload the `.md` files; the 500,000-word per-source limit and why transcripts may be split).
+2. `metadata.json`: `ExportBundleMetadata` (`schemaVersion: 1`, `sessionId`, `startedAt`/`endedAt` ISO, `durationMs`, `languages`, `notesLanguages`, `speakers` display names (empty until #4), `appVersion`).
+3. `notes-<lang>.md` per selected variant (draft fallback included, named by its language). Byte-identical to `GET /notes?format=md&lang=<lang>` (the same `renderNotesDocument`).
+4. `transcript-<lang>.md` per session language (only `L` for `lang=L`); `transcript-<lang>-1.md`, `-2`, … only when over budget, each header gets `- Part n of N`.
 
-### 13.4 Later item: session ownership (same backend issue, separate item)
+`include` controls which notes/transcript files appear. All `.md`/`.txt` are UTF-8 without BOM. The ZIP is deterministic
+(`fflate` `zipSync`, fixed order, every entry mtime = session `startedAt`).
 
-Not started. It follows the four endpoints above.
+**NotebookLM limits** (verified 2026-12-02): each source up to **500,000 words**; an uploaded file up to **200 MB**.
+Sources: https://support.google.com/notebooklm/answer/16215270 ("Add or discover new sources for your notebook") and
+https://support.google.com/notebooklm/answer/16269187 (FAQ). Split budget per part: at most 450,000 words (10% margin)
+and 50 MB of UTF-8, split only between segment lines, never inside one.
 
-- A session belongs to the user who started it.
-- `/api/sessions/*` and `/ws` reject requests from any other user. The user is read from the session cookie, at the WS
-  upgrade and on each REST call. The origin check (§6.1) still applies.
-- Sessions created before this item have no owner (open point).
-- Until this item ships, the protection is the `127.0.0.1` bind and the unguessable session id (§6.2).
+### 13.6 PDF rendering
+`PdfRenderer.render(html, signal): Promise<Buffer>`; implementation `ChromiumPdfRenderer` (`playwright-core` + a system Chromium, see DECISIONS §4).
+- Offline: `javaScriptEnabled: false`, `offline: true`, `context.route('**/*', r => r.abort())`, CSP meta
+  `default-src 'none'; style-src 'unsafe-inline'; font-src data:; img-src data:`, `acceptDownloads: false`.
+- Fonts (Noto Sans, Noto Naskh Arabic, OFL) are read from disk once and inlined as base64 `data:` URIs.
+- One browser launch per render, closed in `finally`; temp files this code creates are deleted in `finally`. `page.pdf()` without `path`.
+- Chromium sandbox is ON (`PDF_CHROMIUM_SANDBOX`, default true). Root-in-container setups may need `false` (issue #11).
+- Chromium path: `PDF_CHROMIUM_PATH` → `playwright-core` `chromium.executablePath()` if the file exists → common system paths.
+- The `ExportService` owns the render queue: concurrency 2, at most 8 jobs waiting (more are rejected at once, §13.2). The HTML
+  with its inlined fonts is built only once a job owns a slot. `PDF_RENDER_TIMEOUT_MS` (default 20000, range 1000–120000) counts
+  from queue entry; the remaining budget is also the browser launch timeout. On timeout the job leaves the queue or its browser is
+  closed through the `AbortSignal` (also when the signal fires during launch). `render(html, signal, { timeoutMs })`.
+- Identical concurrent requests for an `ended`/`failed` session share one build (in-flight map keyed like the cache; failures are not cached).
 
-### 13.5 Open points
+### 13.7 Cache
+In-memory LRU: max 32 entries and 64 MB. Only for sessions in state `ended` or `failed`.
+Key = (sessionId, format, lang, canonical sorted include, preset, `notesVersion`, `speakersVersion`).
+`notesVersion` is derived (no such field exists): a short hash over each final variant's language + `generatedAt` + model,
+the live draft's `generatedAt`, the variant statuses and `segments.length`. `speakersVersion` is `0` until #4
+(`TODO(#4)`; a rename bumps it). Regenerating notes changes the key (= invalidation); a session's entries whose key
+no longer matches are also evicted.
 
-1. Cookie name, and `Secure` for HTTPS (§13.2).
-2. Error code for `GET /api/auth/me` 401 (§13.1).
-3. Status and error code for other users' sessions (§13.4). Proposal: 404 `NOT_FOUND` on REST, so ids are not revealed.
-4. `EMAIL_TAKEN` and `INVALID_CREDENTIALS` are not in `ErrorCode` in `shared/src/protocol.ts` yet. The architect adds them with
-   the backend work.
-5. Where users are stored. §9.4 has no database, so a user store needs a decision and a line in `docs/DECISIONS.md`.
+### 13.8 Logging
+One `info` line per export: `sessionId`, `format`, `lang`, `include`, `bytes`, `durationMs`, `cacheHit`. Transcript or notes text, titles
+and file contents are never logged, also not in error logs (only error code/name).
+
+## 14. Accounts, session ownership and extension credentials (issue #5)
+
+Status: **implemented 2026-12-02** (branch `feat/5-accounts-auth`). Replaces the planned "§13 Accounts" section of
+branch `yeni-tasarim` (on `main`, §13 is the server-side export). The endpoint table below is that contract, unchanged,
+plus the answers to its open points. Code: `backend/src/auth/` (service, store, hashing, cookies, rate limits),
+`backend/src/db/` (SQLite and migrations), `backend/src/http/routes/{auth,extension}.ts`. Owner: backend.
+
+### 14.1 Endpoints
+
+| Method + path | Request | Success | Errors |
+|---|---|---|---|
+| `POST /api/auth/signup` | `{name, email, password}` | 201 `{user}` + session cookie | 400 `INVALID_MESSAGE`, 409 `EMAIL_TAKEN`, 415, 429 `RATE_LIMITED` |
+| `POST /api/auth/login` | `{email, password}` | 200 `{user}` + session cookie | 400 `INVALID_MESSAGE` (malformed body), 401 `INVALID_CREDENTIALS`, 429 `RATE_LIMITED` |
+| `POST /api/auth/logout` | none (cookie) | 204, clears the cookie | none |
+| `GET /api/auth/me` | none (cookie) | 200 `{user}` | 401 `UNAUTHENTICATED` |
+
+- `User` is `{id, name, email}` (`AuthUser` in `shared/src/protocol.ts`). The password and its hash are never returned or logged.
+- Signup validation: name required (trimmed, ≤ 100 characters), valid email (≤ 254), password 8–1024 characters.
+  Email is trimmed and lower-cased before storage and lookup.
+- An unknown email and a wrong password give the same 401 body. The unknown-email path verifies against a dummy hash,
+  so response time does not reveal which emails exist.
+- 429 bodies are retryable, carry `retryAfterMs`, and the response has `Retry-After` (seconds).
+
+### 14.2 Passwords, login sessions and the cookie
+
+- Passwords: `crypto.scrypt`, N = 2^15, r = 8, p = 1, 64-byte key, 16-byte random salt per user, constant-time compare.
+  Stored as `scrypt$N$r$p$salt$key`, so the cost can be raised later without breaking old hashes. No new dependency.
+- Login session: 32 random bytes (base64url). Only the SHA-256 of the value is stored (`auth_sessions`).
+  Expiry: absolute `SESSION_COOKIE_TTL_MS` (default 30 days) and idle `SESSION_IDLE_TTL_MS` (default 7 days).
+  Logout deletes the row (server-side invalidation).
+- Cookie: `minuvo_session=<value>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute TTL>`. `Secure` is added when
+  `PUBLIC_BASE_URL` starts with `https://` (issue #11).
+- Rate limits: fixed window `LOGIN_RATE_LIMIT_WINDOW_MS` (default 15 min) shared by login and signup,
+  `LOGIN_RATE_LIMIT_MAX` per email (default 10) and `LOGIN_RATE_LIMIT_IP_MAX` per client IP (default 50).
+  A successful login resets the email counter. Counters live in memory (one process; issue #11 revisits this).
+  The IP is the TCP peer address; no proxy header is trusted yet.
+
+### 14.3 Storage
+
+- SQLite through Node's built-in `node:sqlite` (DECISIONS §4). File `DATABASE_PATH`, default `<DATA_DIR>/minuvo.db`
+  (`./data/minuvo.db`, gitignored). `:memory:` is accepted (tests).
+- Migrations: numbered files `backend/src/db/migrations/NNN_name.sql`, applied at startup in order, each in a
+  transaction, recorded in `schema_migrations`. Idempotent on restart. `001_auth.sql`: `users`, `auth_sessions`,
+  `extension_tokens`. Issue #6 adds the meeting tables on the same runner.
+- Pairings (§14.5) are short-lived and kept in memory only.
+
+### 14.4 Session ownership
+
+- A session belongs to the user who started it: the cookie user at the `/ws` upgrade, or the token user after `auth`.
+  `ownerId` is written to `session.json` (absent for anonymous sessions) and survives restarts.
+- Access rule (`canAccessSession`, used by REST and `/ws`): a session with an owner is visible only to that user. A
+  session without an owner is visible only while `AUTH_REQUIRED=false`.
+- REST (`/api/sessions/:id`, `/transcript`, `/notes*`, `/export`): another user's session answers **404 `NOT_FOUND`**,
+  the same as an unknown id. With `AUTH_REQUIRED=true` an anonymous caller gets **401 `UNAUTHENTICATED`** before any lookup.
+- `/ws`: `session.resume` of another user's session fails with fatal `SESSION_NOT_FOUND`. The origin check (§6.1) is
+  unchanged.
+- `AUTH_REQUIRED=false` (default) keeps the anonymous local mode: anonymous sessions work as before. Sessions started by
+  a logged-in user are still owned by them.
+- `AUTH_REQUIRED=true`: browser upgrades from an `http(s)` origin without a valid cookie are refused with HTTP 401.
+  Other clients may connect, but `session.start` / `session.resume` without a user is fatal `UNAUTHENTICATED`.
+- Legacy sessions (no owner) are hidden when `AUTH_REQUIRED=true` until claimed:
+  `npm run sessions:claim -w backend -- <email>` assigns every ownerless session under `DATA_DIR` to that account.
+  Stop the server first.
+
+### 14.5 Extension credentials
+
+Cookies from an extension's offscreen document are fragile (SameSite and third-party cookie rules). The extension
+therefore uses an opaque bearer token, sent in the first WS message. Tokens never go in a URL.
+
+| Method + path | Auth | Success | Errors |
+|---|---|---|---|
+| `POST /api/extension/token` | cookie | 201 `{token, expiresAt}` | 401 `UNAUTHENTICATED` |
+| `DELETE /api/extension/token` | `Authorization: Bearer <token>` | 204 (idempotent) | 401 without a bearer |
+| `POST /api/extension/pair` | none | 201 `{pairingId, code, pollToken, expiresAt}` | |
+| `POST /api/extension/pair/claim` | cookie, body `{pairingId, code}` | 204 | 401, 400 `INVALID_CREDENTIALS` (wrong code), 404 `NOT_FOUND` (unknown, expired or locked), 409 `INVALID_STATE` (already used) |
+| `GET /api/extension/pair/:id` | `Authorization: Bearer <pollToken>` | 200 `{status:'pending', expiresAt}` or `{status:'approved', token, expiresAt}` | 404 `NOT_FOUND` |
+
+- Token: 32 random bytes, default TTL `EXTENSION_TOKEN_TTL_MS` = 12 h; only its SHA-256 is stored.
+  Web logout revokes every extension token of that user.
+- Pairing fallback, for when the extension cannot get a token from the logged-in web app: the extension calls
+  `/pair` and shows the 6-character code (alphabet without 0/O/1/I/L), with a link to `/app/pair?id=<pairingId>`
+  (frontend issue #13). The logged-in user enters the code there, and the extension polls until it gets its token.
+  Codes expire after 5 minutes and are single use. A token is handed out once, then the pairing is gone. The 5th wrong
+  code locks (deletes) the pairing.
+- WS: the client sends `{"type":"auth","token":"…"}` as its first text frame (version-independent, like `ping`). No reply
+  on success. An unknown or revoked token is fatal `UNAUTHENTICATED`; an expired one is fatal `TOKEN_EXPIRED`
+  (close code 1008). A `chrome-extension://` origin must send `auth` before `session.start` / `session.resume`, even with
+  `AUTH_REQUIRED=false`, so the extension never streams as nobody. The extension origin must be listed in `ALLOWED_ORIGINS`.
+
+### 14.6 Answers to the open points of the planned §13
+
+1. Cookie name `minuvo_session`; `Secure` added when `PUBLIC_BASE_URL` is https.
+2. `GET /api/auth/me` 401 uses `UNAUTHENTICATED`.
+3. Other users' sessions: 404 `NOT_FOUND` on REST, fatal `SESSION_NOT_FOUND` on `session.resume`.
+4. New `ErrorCode`s: `EMAIL_TAKEN`, `INVALID_CREDENTIALS`, `RATE_LIMITED`, `UNAUTHENTICATED`, `TOKEN_EXPIRED`.
+   `ClientMessage` gains `AuthMessage`. `PROTOCOL_VERSION` stays 2 (additive).
+5. Users are stored in SQLite (`node:sqlite`), see §14.3 and DECISIONS §4.
+
+### 14.7 Logging
+
+Passwords, hashes, salts, cookie values, tokens and pairing codes are never logged. Request bodies are not logged.
+`log.ts` redacts fields whose names contain password, token, cookie, secret, salt or pairingCode, and a test captures
+the logs of a full signup/login/token/pairing/logout run and checks that none of these values appear.
+
+### 14.8 Frontend contract (web app)
+
+The Minuvo web frontend (`frontend/src/auth/`) reaches the endpoints of §14.1 only through one interface.
+
+- `AuthService` has `me()`, `signup()`, `login()`, `logout()`. `ApiAuthService` implements it on the four endpoints
+  with `credentials: 'include'` (the `minuvo_session` cookie, §14.2). `MockAuthService` implements it in the browser
+  (accounts in `localStorage`, demo only).
+- `VITE_AUTH_MODE` selects the implementation: `mock` or `api`. The default is `mock` for `vite dev` and demo builds and
+  `api` for a production build.
+- The production build (`npm run build:prod`) fails when mock auth is requested, unless `VITE_ALLOW_MOCK_AUTH=true` is set
+  on purpose, so mock accounts cannot ship silently.
+- The Vite dev server proxies `/api` to the backend, so the cookie is same-origin in development.
+
+## 15. Live meeting integration: Chrome extension (skeleton, issue #1)
+
+Status: **skeleton, proposed 2026-12-02.** Decision in DECISIONS §6 (extension first). Detailed design comes with #2 (MVP)
+and #3 (meeting awareness). Numbering: §14 is accounts (#5), so the extension is §15.
+
+### 15.1 Workspaces and owners (no overlap with §5)
+
+```
+├── client-core/            frontend   @p01/client-core — browser code shared by the web app and the extension
+│   ├── src/audio/                  dsp.ts, mixer.ts, pcm-worklet.ts (moved from frontend/src/audio)
+│   ├── src/net/                    ws-client.ts protocol client (moved from frontend/src/net)
+│   └── src/state/                  session reducer (moved from frontend/src/state/session-store.ts)
+├── extension/              integration  @p01/extension — Chrome MV3 extension (new role "integration")
+│   ├── manifest.json               MV3: tabCapture, offscreen, sidePanel, storage; host permissions for Meet/Teams/Zoom web
+│   ├── src/background.ts           service worker: action click → tabCapture.getMediaStreamId → offscreen document
+│   ├── src/offscreen.ts            getUserMedia(chromeMediaSource: tab) + optional mic → client-core DSP → /ws
+│   ├── src/sidepanel/              live transcript UI (React), reuses client-core state
+│   ├── src/content/                (#3) meeting detection, participant names, active speaker
+│   └── test/
+└── bot/                    (not planned) only if DECISIONS §6.2 reopens option B; owner integration
+```
+
+- `extension/` must not import from `frontend/`. Shared browser code moves to `client-core/` (owned by frontend, like the
+  code it came from). `frontend` and `extension` both import `@p01/client-core` and `@p01/shared`.
+- Moving code into `client-core/` is a refactor of `frontend` and is done at the start of #2, in its own commit, with no
+  behaviour change (the frontend test suite must pass unchanged).
+- The new **integration** role owns `extension/` and any future `bot/`. Root tooling stays with backend (§5).
+
+### 15.2 Audio path
+
+1. The user clicks the extension icon in the meeting tab. The service worker calls `chrome.tabCapture.getMediaStreamId`
+   (this needs the user gesture) and opens an offscreen document. Since Chrome 116 a stream id made in the service worker
+   can be used in the offscreen document (DECISIONS §6.4 [S4]).
+2. The offscreen document calls `getUserMedia({audio: {mandatory: {chromeMediaSource: 'tab', chromeMediaSourceId}}})`.
+   Capturing mutes the tab for the user, so the offscreen document also plays the stream back through an `AudioContext`.
+3. Tab audio (and the microphone, if chosen) go through the same mixer, DSP and `pcm-worklet` as the web app:
+   16 kHz mono `pcm_s16le`, 100 ms frames (§4.2).
+
+### 15.3 Protocol and auth
+
+- The extension speaks **protocol version 2** (`PROTOCOL_VERSION`), the same `/ws` contract as the web app (§6.1).
+- First text frame: `auth {token}` with an extension token (§14.5). The extension origin (`chrome-extension://<id>`) is
+  added to `ALLOWED_ORIGINS`.
+- Token: from the logged-in web app (`POST /api/extension/token`) or the pairing fallback (§14.5). Stored in
+  `chrome.storage.session` (cleared when the browser closes), never in a URL.
+- Speaker names (#3) will need protocol v3 (diarization, issue #4); the extension does not change the protocol in #2.
+
+### 15.4 Not covered by the extension
+
+Desktop Zoom/Teams/Meet apps (§4.3). Zoom desktop is the reason for RTMS as the second option (DECISIONS §6.2).
+
+### 15.5 MVP as built (issue #2)
+
+- **Shared code:** `client-core/` is **not** created yet. Moving `frontend/src/audio` and the reducer now would conflict
+  with the large frontend rewrite on branch `yeni-tasarim`. The extension holds a marked **copy** of `dsp.ts` and the
+  worklet (`extension/src/audio/`), and its own small panel reducer with the same message semantics. Creating
+  `client-core/` is a follow-up once `yeni-tasarim` is merged.
+- **Files:** `src/background/` (service worker: `BackgroundController`, `TokenProvider`), `src/offscreen/`
+  (`startCapture`, `LiveConnection`, `MeetingRunner`, `PanelHub`), `src/panel/` (React side panel and reducer),
+  `src/permissions/` (one-time microphone prompt page), `src/chrome.d.ts` (typings for the chrome.* members used).
+- **Flow:** the toolbar icon opens the side panel (`openPanelOnActionClick`). Start in the panel → service worker:
+  `tabCapture.getMediaStreamId({targetTabId})` first, then the token, then one offscreen document (`USER_MEDIA`,
+  checked with `runtime.getContexts`), then `offscreen.start`. The offscreen document opens the tab stream (played back
+  so the meeting stays audible) and the mic (if granted), runs the worklet, and drives `/ws`: `auth` → `session.start` →
+  binary frames; ping 10 s; reconnect with backoff (0.5–10 s) and `session.resume`; ≤ 10 s of audio buffered offline;
+  gives up after 120 s.
+- **Panel ↔ offscreen:** one `chrome.runtime` port named `panel`. The offscreen `PanelHub` caches the last
+  `session.started`/`snapshot` plus later events (consecutive partials collapsed) and replays them to a reopened panel.
+- **Stop:** panel button, closing the tab, or navigating the tab off the meeting URL → `offscreen.stop` → `session.end`.
+  The socket stays open for the final notes.
+- **Side panel scope:** enabled per tab only on meeting URLs (`meet.google.com/xxx-xxxx-xxx`, `teams.microsoft.com`,
+  `teams.live.com`, `app.zoom.us/wc/…`).
+- **Dev extension id:** `ipamjgmklnicjihomadkbgkhpfbbmipj`, pinned by the manifest `key` (public key only; no private key
+  is in the repo). `chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj` is in the default `ALLOWED_ORIGINS`.
+- **Backend URL:** build-time `VITE_BACKEND_URL` (default `http://127.0.0.1:8787`); it must be in `host_permissions`.
+  Extension pages with host permissions are not subject to CORS, so the backend needs no CORS headers.
+- **Not yet:** `audio.levels` (needs protocol v3, issue #4), speaker labels (#4), platform detection beyond URLs,
+  participant names and the consent step (#3).
+
+## 16. Meeting awareness: consent, named speakers, timeline (issue #3, partial)
+
+Status: **phase C implemented, phase B module and phase A timeline ready, the rest waits for issue #4** (2026-12-02).
+Phase A (content scripts, `meeting.info` / `meeting.participants` / `meeting.speaking`) builds on protocol v3 and its
+negotiation from issue #4, which does not exist yet. Phase D (calendar) is split into its own issue, as suggested on #3.
+
+### 16.1 Recording notice and consent (phase C, done)
+
+- Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-02.1`), Turkish and English; other
+  languages fall back to English. `GET /api/consent/notice?lang=<code>` → `{version, language, text}`. A text change is
+  a new version; `ACCEPTED_NOTICE_VERSIONS` lists the versions still accepted. Legal review of the wording is pending.
+- Extension: before Start, the side panel shows the notice, a **"Bildirimi panoya kopyala"** button (clipboard only, no
+  typing into the meeting) and a required **"Katılımcıları bilgilendirdim"** checkbox. Without it the service worker
+  refuses to capture (`CONSENT_MISSING`, before any `tabCapture` call).
+- Protocol (additive, still v2): `session.start.config.consent?: {noticeVersion, method: 'user_confirmed' |
+  'bot_announced', confirmedAt}`. The guard keeps a valid consent (accepted version, known method, `confirmedAt` within
+  24 h of server time) and drops an invalid one.
+- `REQUIRE_CONSENT=true`: `session.start` without a valid consent → fatal **`CONSENT_REQUIRED`** (new `ErrorCode`), no
+  session. Default: **false when `HOST` is loopback** (local dev), **true otherwise**.
+- Stored record `ConsentRecord` = consent + `userId` (account or null) + `recordedAt`, in `session.json` (`consent`) and
+  returned as `consent` by `GET /api/sessions/:id` (`null` when none).
+
+### 16.2 Session timeline (phase A part, done)
+
+`extension/src/offscreen/timeline.ts` maps wall-clock times to the session audio timeline (frames × 100 ms + time since
+the last frame); within ±500 ms under worklet jitter. It will stamp `meeting.speaking` once v3 exists.
+
+### 16.3 Named speakers (phase B module, done; wiring waits for #4)
+
+`backend/src/speakers/name-mapper.ts` (`proposeSpeakerNames`, pure): per speaker, sum overlap with each name's speaking
+intervals (shifted back by `SPEAKER_NAME_OFFSET_MS`, default 500 ms); propose a name with ≥ `SPEAKER_NAME_MIN_SHARE`
+(default 0.6) of the overlapped time and ≥ `SPEAKER_NAME_MIN_OVERLAP_MS` (default 20 s); one name per speaker, highest
+share wins; manual names never change; the "You" tile and the mic-dominant speaker get the account user's name.
+Calling it every 10 finals and at the end, and emitting `speakers.update`, comes with #4's speaker model.
+
+### 16.4 Still open on #3
+
+Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
+`meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
+participant names with the session (#6).

@@ -1,7 +1,7 @@
 # Issue draft: Backend accounts (signup, login, logout, me)
 
 Status: **DRAFT. Not posted.** Posting to GitHub needs the user's approval of this text first.
-Source of truth for the contract: `docs/ARCHITECTURE.md` §13.
+Source of truth for the contract: `docs/ARCHITECTURE.md` §14.
 
 ## Title
 
@@ -25,12 +25,12 @@ Backend: add user accounts (signup, login, logout, me) with a session cookie
 | `GET /api/auth/me` | none (cookie) | 200 `{user}` | 401 |
 
 Error bodies use `ApiErrorResponse`. The session cookie has the attributes `HttpOnly; SameSite=Lax; Path=/`.
-The full contract is in `docs/ARCHITECTURE.md` §13.
+The full contract is in `docs/ARCHITECTURE.md` §14.
 
 ## Part 1: acceptance criteria
 
 Contract and validation
-- [ ] Paths, bodies, status codes and error codes match `docs/ARCHITECTURE.md` §13.1 exactly.
+- [ ] Paths, bodies, status codes and error codes match `docs/ARCHITECTURE.md` §14.1 exactly.
 - [ ] `EMAIL_TAKEN` and `INVALID_CREDENTIALS` are added to `ErrorCode` in `shared/` (architect coordinates this change).
 - [ ] Signup: name required, valid email, password at least 8 characters. Otherwise 400 `INVALID_MESSAGE`.
 - [ ] Email is trimmed and lower-cased on signup and on login. `" Ana@Example.com "` and `"ana@example.com"` are the same account.

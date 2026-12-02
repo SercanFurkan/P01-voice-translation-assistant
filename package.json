@@ -5,14 +5,15 @@
   "description": "Real-time voice translation meeting assistant (monorepo root).",
   "type": "module",
   "engines": {
-    "node": "^20.19.0 || ^22.12.0 || >=24.0.0"
+    "node": "^22.13.0 || >=24.0.0"
   },
   "workspaces": [
     "shared",
     "speech",
     "backend",
     "frontend",
-    "tests"
+    "tests",
+    "extension"
   ],
   "scripts": {
     "test": "vitest run",
@@ -21,6 +22,7 @@
     "dev": "concurrently -k -n backend,frontend -c blue,green \"npm run dev -w backend\" \"npm run dev -w frontend\"",
     "build": "npm run build -w frontend --if-present -- --mode demo",
     "build:prod": "npm run build -w frontend -- --mode production",
+    "build:extension": "npm run build -w extension",
     "start": "npm run build && npm run start -w backend"
   },
   "devDependencies": {

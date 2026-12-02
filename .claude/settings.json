@@ -1,5 +1,6 @@
 {
   "agent": "team-leader",
+  "teammateMode": "tmux",
   "env": {
     "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "1"
   },
@@ -25,7 +26,8 @@
       "Bash(mkdir *)",
       "Bash(cat *)",
       "WebSearch",
-      "WebFetch"
+      "WebFetch",
+      "mcp__playwright"
     ],
     "deny": [
       "Bash(git push *)",

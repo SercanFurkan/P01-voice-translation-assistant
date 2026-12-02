@@ -9,6 +9,7 @@ import {
   type LanguageCode,
 } from '@p01/shared';
 import { errorInfo } from '../errors';
+import { isValidConsent } from '../consent/notices';
 import { resolveNotesLanguages } from '../session/notes-languages';
 
 export type ParseResult =
@@ -16,6 +17,7 @@ export type ParseResult =
   | { ok: false; fatal: boolean; error: ErrorInfo };
 
 const MAX_ID_LENGTH = 200;
+const MAX_TOKEN_LENGTH = 512;
 
 function fail(code: ErrorInfo['code'], message: string, fatal = false): ParseResult {
   return { ok: false, fatal, error: errorInfo(code, message) };
@@ -43,6 +45,7 @@ function isShortString(v: unknown): v is string {
  *  - session.start with unknown/identical languages     -> fatal UNSUPPORTED_LANGUAGE
  *  - session.start with invalid notesLanguages          -> fatal UNSUPPORTED_LANGUAGE (§12.3)
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
+ *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
  */
 export function parseClientMessage(text: string): ParseResult {
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_MESSAGE_BYTES) {
@@ -65,6 +68,13 @@ export function parseClientMessage(text: string): ParseResult {
 
     case 'session.end':
       return { ok: true, message: { type: 'session.end' } };
+
+    case 'auth':
+      // A malformed credential is fatal: the client must not stream as nobody.
+      if (typeof raw.token !== 'string' || raw.token.length === 0 || raw.token.length > MAX_TOKEN_LENGTH) {
+        return fail('UNAUTHENTICATED', 'auth.token must be a non-empty string.', true);
+      }
+      return { ok: true, message: { type: 'auth', token: raw.token } };
 
     case 'translation.retry':
       if (!isShortString(raw.segmentId)) return fail('INVALID_MESSAGE', 'translation.retry.segmentId must be a string.');
@@ -99,7 +109,7 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   if (!isRecord(config)) return fail('INVALID_MESSAGE', 'session.start.config must be an object.');
   if (!isRecord(raw.audio)) return fail('INVALID_MESSAGE', 'session.start.audio must be an object.');
 
-  const { sourceLanguage, targetLanguage, bidirectional, notesLanguages, audioSources } = config;
+  const { sourceLanguage, targetLanguage, bidirectional, notesLanguages, audioSources, consent } = config;
   if (typeof sourceLanguage !== 'string' || typeof targetLanguage !== 'string') {
     return fail('INVALID_MESSAGE', 'config.sourceLanguage and config.targetLanguage must be strings.');
   }
@@ -139,6 +149,8 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
         ...(bidirectional !== undefined ? { bidirectional } : {}),
         ...(notesLanguages !== undefined && (notesLanguages as string[]).length > 0 ? { notesLanguages: notes.languages } : {}),
         audioSources: [...new Set(audioSources as AudioSourceKind[])],
+        // An invalid consent is dropped here; the gateway rejects a missing one when REQUIRE_CONSENT=true (§16).
+        ...(isValidConsent(consent) ? { consent: { noticeVersion: consent.noticeVersion, method: consent.method, confirmedAt: consent.confirmedAt } } : {}),
       },
       audio: { ...AUDIO_FORMAT },
     },

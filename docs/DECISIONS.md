@@ -126,7 +126,7 @@ Estimated total running cost: **≈ $0.35 per meeting hour** (STT $0.12 + transl
 | Styling | Plain CSS (CSS modules optional), no UI kit | Minimal deps |
 | Tests | **Vitest** (one root `vitest.config.ts` with `test.projects`), so `npm test` runs everything | Native TS/ESM, same config style for Node and browser-ish code |
 | Lint/format | Optional; not required for the MVP | Keep deps minimal |
-| Storage | Local files under `DATA_DIR` (`./data`), no DB | MVP scope. Past-meetings list is post-MVP |
+| Storage | Local files under `DATA_DIR` (`./data`) for sessions; SQLite (`node:sqlite`, `DATA_DIR/minuvo.db`) for accounts since issue #5 | Meeting tables move to the same database in issue #6 |
 
 ---
 
@@ -156,6 +156,29 @@ without a line here.
 - react-router@^7 (frontend, runtime): routes, protected /app/* guard and in-app leave blocker for the Minuvo website — frontend-core, 2026-11-29
 - gsap@^3 incl. ScrollTrigger (frontend, runtime): scroll-driven landing page story; reduced-motion falls back to a static page — frontend-core, 2026-11-29
 - @fontsource-variable/epilogue, @fontsource-variable/nunito (frontend, runtime): self-hosted Minuvo heading and body fonts from the style lock (OFL, no Google request); replace geist and literata, which are removed — frontend-core, 2026-11-29
+- three@0.187.0 + @types/three@0.187.0 (frontend, runtime + types): hand-built WebGL laptop scene and flowing-light shader for the landing; lazy-loaded chunk, no downloaded models — frontend-landing-v2, 2026-11-29
+- docx (backend, runtime): pure-JS DOCX writer for the server-side export (headings, bullets, tables, RTL paragraphs) — backend, 2026-12-02
+- fflate (backend, runtime): small deterministic ZIP writer (`zipSync`) for the NotebookLM bundle; tests also use it to unzip DOCX/ZIP — backend, 2026-12-02
+- playwright-core (backend, runtime): drives a system headless Chromium to render the export HTML to PDF (`page.pdf()`); no browser download, same minor as `playwright` in tests — backend, 2026-12-02
+- @fontsource/noto-sans, @fontsource/noto-naskh-arabic (backend, runtime): Noto fonts (OFL) read from disk and inlined as `data:` URIs so PDFs render Turkish, Cyrillic and Arabic offline — backend, 2026-12-02
+- pdfjs-dist (backend, dev): extracts text from the rendered PDF in the smoke test ("ığüşöç İ"); legacy build because the default build needs Node 22 `Iterator` — backend, 2026-12-02
+
+- node:sqlite (backend, built-in, no package): user store for accounts, login sessions and extension tokens (issue #5). Built into Node ≥ 22.13 without a flag, so `engines` drops Node 20 (now `^22.13.0 || >=24.0.0`). `better-sqlite3` was rejected because it needs a native build on every machine. `@types/node` stays at 20; `backend/src/db/node-sqlite.d.ts` declares the few members used until the typings are raised. Node still prints an ExperimentalWarning once at startup — backend, 2026-12-02
+
+- react, react-dom, @types/react, @types/react-dom, vite, @vitejs/plugin-react (extension): same versions as frontend, for the side panel UI and the MV3 build (multi-page Vite build: service worker, offscreen, side panel, permission page). No @types/chrome: `extension/src/chrome.d.ts` declares the few chrome.* members used — integration, 2026-12-02
+
+**Accounts: SQLite, scrypt, opaque cookie, 2026-12-02 (issue #5).** One SQLite file next to the session folders keeps
+local setup at zero services; migrations are numbered SQL files run at startup (ARCHITECTURE §14.3). Passwords use
+`crypto.scrypt` (N=2^15, r=8, p=1) instead of argon2, so there is no native dependency. The session cookie and extension
+tokens are opaque random values stored only as SHA-256 hashes, so a database leak does not yield usable credentials.
+
+**PDF rendering: headless Chromium (option A), 2026-12-02 (issue #7).** PDFs are rendered from the same HTML the export
+doc model produces, through `playwright-core` driving a system Chromium. Rationale: Arabic shaping/RTL and print fidelity
+(page breaks, tables, fonts) are weak in pure-JS PDF libraries, and the same HTML is reused by #8 (Google Docs).
+Install weight for #11: Chromium or the headless shell takes ~100–300 MB on disk and ~100 MB RAM per render; the image must
+install Chromium and its system libs (e.g. `npx playwright install --with-deps chromium-headless-shell`, or the distro
+package with `PDF_CHROMIUM_PATH`). Without Chromium, PDF answers 503 and DOCX/ZIP still work. Render queue concurrency 2
+plus a waiting list of 8 (further requests get a retryable 503 at once) bounds memory. The sandbox stays on (`PDF_CHROMIUM_SANDBOX=true`); root-in-container setups may need `false`.
 
 ---
 
@@ -281,4 +304,68 @@ Whole meeting, 60 min: STT $0.12 + translation ≈ $0.03 + notes $0.22 ≈ **$0.
 | Protocol change (v2) breaks a stale browser tab | `session.start` → `UNSUPPORTED_PROTOCOL_VERSION` → UI asks to reload. Frontend and backend ship together |
 | Old sessions on disk (`summary.json`, record v1) | Read-only conversion on load (ARCHITECTURE §12.7); old files are never rewritten |
 | More calls send transcript text to Anthropic during the meeting | Same data and provider as per-sentence translation already uses; no new data category; nothing new in logs |
-- three@0.187.0 + @types/three@0.187.0 (frontend, runtime + types): hand-built WebGL laptop scene and flowing-light shader for the landing; lazy-loaded chunk, no downloaded models — frontend-landing-v2, 2026-11-29
+
+---
+
+## 6. Live meeting integration — status: **proposed 2026-12-02 (issue #1), needs architect + lead review**
+
+Question: how does Minuvo get the audio of a live Google Meet, Zoom or Teams meeting, "like an extension"? Today the web
+app runs in a second tab and asks for `getDisplayMedia` with "Share tab audio" (ARCHITECTURE §4).
+
+Research date: **2026-12-02**. Every cell is **V** (verified, source in the list below, checked on that date) or **U**
+(unverified: estimate, community report or not documented). Spike reports: `docs/spikes/meet.md`, `zoom.md`, `teams.md`.
+
+### 6.1 Comparison
+
+| Criterion | A. Chrome MV3 extension (tabCapture + offscreen) | B. Self-hosted meeting bot (headless Chromium guest) | C. Vendor bot (Recall.ai) | D. Zoom RTMS / Meeting SDK raw data | E. Teams app-hosted media bot / Graph callTranscript | F. Google Meet Media API / REST API / Add-ons SDK | G. In-client panels (Meet add-on, Zoom Apps, Teams side panel) |
+|---|---|---|---|---|---|---|---|
+| Platforms covered | Meet, Teams web, Zoom web, any tab (V [S4]) | Meet first; Teams/Zoom web possible (U) | Meet, Zoom, Teams, Webex… (V [S12]) | Zoom only (V [S5]) | Teams only (V [S9]) | Meet only (V [S1]) | One platform each (V [S3]) |
+| Desktop apps | No; desktop needs "share system audio" (§4.3) (V [S4]) | Yes: bot is a participant, host app irrelevant (U) | Yes (V [S12]) | Yes: RTMS runs server-side (V [S6]) | Yes (V [S9]) | Media API: yes, but turned off 2027-01-15 (V [S1]) | Yes, but UI only (U) |
+| Setup friction | Install extension, click its icon in the meeting tab (V [S4]) | Paste meeting link; host admits guest from lobby (U) | Paste link / calendar; lobby admit (U) | Marketplace app + host enables RTMS per account (U) | Tenant admin consent, Azure deployment (V [S9]) | REST: OAuth + scope verification (U) | Marketplace install per platform (U) |
+| Infra cost per meeting hour (on top of STT+LLM ≈ $0.37) | ≈ $0 (user's browser) (V: README cost model) | One Chromium per meeting: ~1 vCPU, ~1 GB RAM (U, to measure) | $0.50/h recording, +$0.15/h own transcription (V [S12]) | RTMS 0.01 credit/min ≈ $0.60/h without transcription (U: Zoom staff forum reply [S8], not on a pricing page we could read) | Windows Server VM with public IP per instance (V [S9]); price U | Media API: n/a after 2027-01-15 (V [S1]) | n/a |
+| Platform review / approval | Chrome Web Store review (U) | None, but ToS risk (U) | Vendor handles it (U) | Zoom Marketplace review + Developer Pack (V [S8]) | Tenant admin consent for Graph permissions (V [S9], [S11]) | Restricted scopes need verification (V [S1] guides) | Marketplace review per platform (U) |
+| What participants see | Nothing; only the extension user knows → consent UI needed (#3) (U) | A participant "Minuvo Notetaker" (U) | A bot participant (V [S12]) | Zoom shows that an app is accessing meeting content (U) | Bot participant; transcript only if Teams transcription is on (V [S11]) | Media API showed a notice and anyone could stop it (V [S1]) | Panel visible to the user (U) |
+| Speaker identity | Not in the audio; DOM scraping of active speaker / names (U, #3) | Same DOM scraping as A (U) | Per-participant speaker events (U) | Multi-stream: up to 3 active speakers per 20 ms; names reported empty in some versions (V [S5], U [forum]) | App-hosted: active/dominant speaker ids (U); callTranscript has speaker names (V [S11]) | REST participants: displayName for signed-in and anonymous users (V [S2]) | n/a |
+| Latency | Same as today (≤ 3 s target) (V: DURUM live test) | Adds bot→server hop, small (U) | Real-time stream, vendor-dependent (U) | 20 ms frames, send interval ≥ 20 ms (V [S5]) | 20 ms frames (U) | Post-meeting only (REST) (V [S2]) | n/a |
+| Maintenance risk | Medium: Chrome API changes; Meet/Teams DOM for names (U) | High: Meet/Zoom UI changes break joining; ToS (U) | Low for us, vendor lock-in and per-hour cost (U) | Medium: young API, forum reports of metadata issues (U) | High: C#/.NET + Windows runtime, new owner role; Microsoft says not recommended for AI agents (V [S10]) | Media API: dead (V [S1]) | Low, but no audio (U) |
+
+### 6.2 Decision (proposed)
+
+1. **Build first: A, the Chrome MV3 extension** (issue #2). It covers Meet, Teams web and Zoom web with no per-hour cost
+   and no platform approval beyond the Web Store, reuses the existing `/ws` protocol, and keeps the ≤ 3 s latency.
+2. **Second: D, Zoom RTMS**, only after the user approves Developer Pack spend and a prototype confirms the audio format,
+   per-speaker streams and names (spike B). It is the only official way to reach Zoom **desktop** meetings.
+3. **Deferred, with exit criteria:**
+   - **B, self-hosted Meet bot:** reopen only if a prototype in a team-owned meeting joins ≥ 9 of 10 times, uses
+     ≤ 1 vCPU / 1 GB per meeting, and Google's terms for automated guests are confirmed acceptable.
+   - **C, vendor bot:** reopen if desktop-app coverage becomes a must for Meet/Teams before our own bot exists; budget
+     $0.50–0.65 per meeting hour.
+   - **E, Teams media bot:** reopen only if the team accepts a C#/.NET + Windows Server service and a new owner role.
+     **Graph callTranscript** (post-meeting import) can come earlier with issue #8-style OAuth, when a customer asks.
+   - **F, Meet Media API:** closed. It is turned off on 2027-01-15. **Meet REST** is kept for post-meeting names and
+     transcript/smart-notes import (#3).
+   - **G, in-client panels:** reopen as UI shells only after A ships; none gives live audio.
+4. The expected outcome in the issue is confirmed: extension first, Zoom RTMS second if spike B is positive, Meet bot only
+   if spike A is positive, Teams media bot deferred.
+
+### 6.3 Calendar (design only; implementation in issue #3 phase D)
+
+- Worth building in **reminder mode** first: read-only Google Calendar / Microsoft 365 events with a Meet, Zoom or Teams
+  link; the extension shows "Your meeting starts in 2 min — open Minuvo". Scopes: `calendar.events.readonly` (Google),
+  `Calendars.Read` (Microsoft). Tokens stored per user (accounts from #5).
+- **Bot auto-join mode** only if B or C ships. Not designed now.
+
+### 6.4 Sources (checked 2026-12-02)
+
+- [S1] Google Meet REST API release notes — https://developers.google.com/workspace/meet/release-notes
+- [S2] Meet REST `conferenceRecords.participants` — https://developers.google.com/workspace/meet/api/reference/rest/v2/conferenceRecords.participants
+- [S3] Meet add-ons quickstart — https://developers.google.com/workspace/meet/add-ons/guides/use-SDK
+- [S4] Chrome `tabCapture` reference — https://developer.chrome.com/docs/extensions/reference/api/tabCapture
+- [S5] Zoom RTMS media parameters — https://developers.zoom.us/docs/rtms/media-parameter-definition/
+- [S6] Zoom RTMS working with streams — https://developers.zoom.us/docs/rtms/meetings/work-with-streams/
+- [S7] Zoom webhooks (signature) — https://developers.zoom.us/docs/api/webhooks
+- [S8] Zoom Developer Forum, staff answer on RTMS credits — https://devforum.zoom.us/t/rtms-credit-consumption-per-minute-and-whether-the-initiating-participant-needs-a-paid-plan/145391
+- [S9] Teams application-hosted media bot requirements — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/calls-and-meetings/requirements-considerations-application-hosted-media-bots
+- [S10] Teams real-time media concepts ("not recommended for AI agent scenarios") — https://learn.microsoft.com/en-us/microsoftteams/platform/bots/calls-and-meetings/real-time-media-concepts
+- [S11] Microsoft Graph `callTranscript` get — https://learn.microsoft.com/en-us/graph/api/calltranscript-get
+- [S12] Recall.ai pricing — https://www.recall.ai/pricing

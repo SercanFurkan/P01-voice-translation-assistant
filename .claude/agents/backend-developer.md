@@ -1,7 +1,7 @@
 ---
 name: backend-developer
 description: Backend geliştirici. Sunucu, WebSocket/REST uçları, oturum yönetimi ve transkript kaydı.
-tools: Read, Write, Edit, Bash, Grep, Glob
+tools: Read, Write, Edit, Bash, Grep, Glob, SendMessage, TaskList, TaskGet, TaskUpdate
 model: sonnet
 effort: medium
 ---

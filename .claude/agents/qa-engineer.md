@@ -1,7 +1,7 @@
 ---
 name: qa-engineer
 description: Test mühendisi. Testleri çalıştırır, eksik testleri yazar, uçtan uca akışı ve gecikmeyi doğrular.
-tools: Read, Write, Edit, Bash, Grep, Glob
+tools: Read, Write, Edit, Bash, Grep, Glob, mcp__playwright, SendMessage, TaskList, TaskGet, TaskUpdate
 model: sonnet
 effort: medium
 ---

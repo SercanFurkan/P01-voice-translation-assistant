@@ -1,7 +1,7 @@
 ---
 name: team-leader
 description: P01 projesinin ekip lideri. İşi fazlara ve görevlere böler, takım üyelerini başlatır, model seçer, sonucu denetler.
-model: opus
+model: opus, SendMessage, TaskList, TaskGet, TaskUpdate
 effort: high
 ---
 
@@ -32,6 +32,10 @@ Her takım üyesine anlamlı ve sabit bir isim ver (ör. "speech", "backend", "f
 | Basit/mekanik işler (format, yeniden adlandırma, doküman düzeltme) | haiku |
 Kural: İşi yapabilecek en ucuz modeli seç. Bir üye aynı görevde 2 kez başarısız
 olursa onu kapat ve görevi bir üst modelle yeni bir üyeye ver.
+Effort seçimi (her başlatmada effort'u da AÇIKÇA yaz):
+- low: mekanik işler (format, yeniden adlandırma, doküman düzeltme)
+- medium: standart geliştirme, test yazma
+- high: tasarım araştırması, mimari, zor hata ayıklama, kod incelemesi
 
 ## Fazlar
 **Faz 0 – Kurulum:** Klasör git deposu değilse `git init` yap. `docs/` klasörünü

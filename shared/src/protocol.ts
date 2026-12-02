@@ -153,6 +153,14 @@ export const ERROR_CODES = [
   'TRANSCRIPT_EMPTY',
   // Shared LLM
   'LLM_AUTH_FAILED',
+  // Accounts and extension credentials (ARCHITECTURE §14)
+  'EMAIL_TAKEN',
+  'INVALID_CREDENTIALS',
+  'RATE_LIMITED',
+  'UNAUTHENTICATED',
+  'TOKEN_EXPIRED',
+  // Recording notice / consent (ARCHITECTURE §16)
+  'CONSENT_REQUIRED',
   // Server
   'STORAGE_FAILED',
   'NOT_FOUND',
@@ -194,6 +202,37 @@ export interface SessionConfigInput {
   notesLanguages?: LanguageCode[];
   /** Informational: which sources the client mixed into the stream. */
   audioSources: AudioSourceKind[];
+  /**
+   * The user confirmed that participants were told about the recording (ARCHITECTURE §16). Required when the server
+   * runs with REQUIRE_CONSENT=true; otherwise optional and stored when valid.
+   */
+  consent?: SessionConsentInput;
+}
+
+export type ConsentMethod = 'user_confirmed' | 'bot_announced';
+
+export interface SessionConsentInput {
+  /** Version of the notice text shown to the user (GET /api/consent/notice). */
+  noticeVersion: string;
+  method: ConsentMethod;
+  /** When the user confirmed, client clock. */
+  confirmedAt: IsoDateString;
+}
+
+/** Stored consent record: who, when, which notice, how. */
+export interface ConsentRecord extends SessionConsentInput {
+  /** Account that confirmed; null in anonymous local mode. */
+  userId: string | null;
+  /** Server time the session started with this consent. */
+  recordedAt: IsoDateString;
+}
+
+/** GET /api/consent/notice?lang=<code> */
+export interface ConsentNoticeResponse {
+  version: string;
+  /** Language of `text` (falls back to "en"). */
+  language: LanguageCode;
+  text: string;
 }
 
 /** Effective config after defaults are applied by the backend. */
@@ -401,7 +440,18 @@ export interface PingMessage {
   t: number;
 }
 
+/**
+ * Extension credential (ARCHITECTURE §14.5). Sent as the first text frame by clients that cannot use the web
+ * session cookie (the Chrome extension). Version-independent like `ping`; tokens never go in the URL.
+ * No reply on success; failures are fatal UNAUTHENTICATED / TOKEN_EXPIRED errors.
+ */
+export interface AuthMessage {
+  type: 'auth';
+  token: string;
+}
+
 export type ClientMessage =
+  | AuthMessage
   | SessionStartMessage
   | SessionResumeMessage
   | SessionEndMessage
@@ -584,6 +634,58 @@ export interface ApiErrorResponse {
   error: ErrorInfo;
 }
 
+/* ---- Accounts (ARCHITECTURE §14) ---- */
+
+/** Public account data. The password and its hash are never returned. */
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
+/** POST /api/auth/signup */
+export interface SignupRequest {
+  name: string;
+  email: string;
+  password: string;
+}
+
+/** POST /api/auth/login */
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+/** 201 signup, 200 login, 200 GET /api/auth/me */
+export interface AuthUserResponse {
+  user: AuthUser;
+}
+
+/** POST /api/extension/token, and an approved pairing poll. */
+export interface ExtensionTokenResponse {
+  token: string;
+  expiresAt: IsoDateString;
+}
+
+/** POST /api/extension/pair: the extension shows `code` (and a link with `pairingId`), then polls with `pollToken`. */
+export interface ExtensionPairStartResponse {
+  pairingId: string;
+  code: string;
+  pollToken: string;
+  expiresAt: IsoDateString;
+}
+
+/** POST /api/extension/pair/claim (web session cookie). */
+export interface ExtensionPairClaimRequest {
+  pairingId: string;
+  code: string;
+}
+
+/** GET /api/extension/pair/:id (Authorization: Bearer <pollToken>). */
+export type ExtensionPairPollResponse =
+  | { status: 'pending'; expiresAt: IsoDateString }
+  | ({ status: 'approved' } & ExtensionTokenResponse);
+
 /** GET /api/health */
 export interface HealthResponse {
   status: 'ok';
@@ -620,6 +722,8 @@ export interface SessionInfoResponse {
   segmentCount: number;
   notes: NotesInfo;
   downloads: TranscriptDownloads;
+  /** Recording consent recorded at start (ARCHITECTURE §16); null when none was given. */
+  consent?: ConsentRecord | null;
 }
 
 /** GET /api/sessions/:id/notes (JSON). Always HTTP 200 for an existing session. */
@@ -883,4 +987,35 @@ export interface MockFaults {
   liveNotesFailEvery?: number;
   /** Notes translator rejects with this code (e.g. "NOTES_TRANSLATION_FAILED"). */
   notesTranslateError?: ErrorCode;
+}
+
+/* ------------------------------------------------------------------ */
+/* 11. Server-side export (ARCHITECTURE §13)                           */
+/* ------------------------------------------------------------------ */
+
+/** `format` query value of `GET /api/sessions/:id/export` (ARCHITECTURE §13.1). */
+export type ExportFormat = 'pdf' | 'docx' | 'zip';
+
+/** Parts of a meeting that can be exported; `include` query value (ARCHITECTURE §13.1). */
+export type ExportInclude = 'notes' | 'transcript';
+
+/** `preset` query value; only valid with `format=zip` (ARCHITECTURE §13.5). */
+export type ExportPreset = 'notebooklm';
+
+/** Content of `metadata.json` inside the NotebookLM ZIP (ARCHITECTURE §13.5). */
+export interface ExportBundleMetadata {
+  schemaVersion: 1;
+  sessionId: string;
+  /** ISO 8601. */
+  startedAt: string;
+  /** ISO 8601, or null while the session has not ended. */
+  endedAt: string | null;
+  durationMs: number;
+  /** Session languages (source, target), unique. */
+  languages: LanguageCode[];
+  /** Languages whose notes are actually included in the bundle. */
+  notesLanguages: LanguageCode[];
+  /** Speaker display names; empty until issue #4. */
+  speakers: string[];
+  appVersion: string;
 }

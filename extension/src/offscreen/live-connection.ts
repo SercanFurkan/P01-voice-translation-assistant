@@ -1,0 +1,237 @@
+import {
+  AUDIO_FORMAT,
+  PROTOCOL_VERSION,
+  type ClientMessage,
+  type ServerMessage,
+  type SessionConfigInput,
+} from '@p01/shared';
+
+/** The parts of WebSocket we use (fakes in tests). */
+export interface SocketLike {
+  readonly readyState: number;
+  binaryType: string;
+  send(data: string | ArrayBuffer): void;
+  close(code?: number, reason?: string): void;
+  onopen: (() => void) | null;
+  onmessage: ((ev: { data: unknown }) => void) | null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null;
+  onerror: (() => void) | null;
+}
+
+export type SocketFactory = (url: string) => SocketLike;
+
+export type ConnectionPhase = 'connecting' | 'live' | 'reconnecting' | 'ending' | 'ended' | 'failed';
+
+export interface Timers {
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(handle: unknown): void;
+  setInterval(fn: () => void, ms: number): unknown;
+  clearInterval(handle: unknown): void;
+  now(): number;
+}
+
+const realTimers: Timers = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+  setInterval: (fn, ms) => setInterval(fn, ms),
+  clearInterval: (h) => clearInterval(h as ReturnType<typeof setInterval>),
+  now: () => Date.now(),
+};
+
+const OPEN = 1;
+/** ≤ 10 s of audio is buffered while offline (ARCHITECTURE §8); 100 ms frames. */
+export const MAX_BUFFERED_FRAMES = 100;
+export const PING_INTERVAL_MS = 10_000;
+export const RECONNECT_DELAYS_MS = [500, 1000, 2000, 4000, 8000, 10_000] as const;
+/** Stop trying after the server's default resume grace (SESSION_RESUME_GRACE_MS). */
+export const RECONNECT_GIVE_UP_MS = 120_000;
+
+export interface LiveConnectionOptions {
+  url: string;
+  token: string;
+  config: SessionConfigInput;
+  createSocket: SocketFactory;
+  onMessage: (msg: ServerMessage) => void;
+  onPhase: (phase: ConnectionPhase) => void;
+  /** Frames dropped because the offline buffer was full. */
+  onDropped?: (count: number) => void;
+  timers?: Timers;
+}
+
+/**
+ * One meeting over /ws (ARCHITECTURE §6.1, §8, §14.5): `auth {token}` first, then session.start (or session.resume
+ * after a reconnect), then binary PCM frames. Heartbeat, backoff reconnect, ≤ 10 s offline audio buffer.
+ */
+export class LiveConnection {
+  private socket: SocketLike | null = null;
+  private phase: ConnectionPhase = 'connecting';
+  private sessionId: string | null = null;
+  private resumeToken: string | null = null;
+  private active = false;
+  private endRequested = false;
+  private buffer: ArrayBuffer[] = [];
+  private attempt = 0;
+  private offlineSince: number | null = null;
+  private pingTimer: unknown = null;
+  private retryTimer: unknown = null;
+  private readonly timers: Timers;
+
+  constructor(private readonly opts: LiveConnectionOptions) {
+    this.timers = opts.timers ?? realTimers;
+  }
+
+  get currentPhase(): ConnectionPhase {
+    return this.phase;
+  }
+
+  get bufferedFrames(): number {
+    return this.buffer.length;
+  }
+
+  connect(): void {
+    this.open();
+  }
+
+  sendAudio(frame: ArrayBuffer): void {
+    if (this.phase === 'ended' || this.phase === 'failed' || this.endRequested) return;
+    if (this.active && this.socket?.readyState === OPEN) {
+      this.socket.send(frame);
+      return;
+    }
+    this.buffer.push(frame);
+    if (this.buffer.length > MAX_BUFFERED_FRAMES) {
+      const dropped = this.buffer.length - MAX_BUFFERED_FRAMES;
+      this.buffer.splice(0, dropped);
+      this.opts.onDropped?.(dropped);
+    }
+  }
+
+  /** User pressed Stop (or left the meeting). The socket stays open for the final notes. */
+  end(): void {
+    if (this.endRequested || this.phase === 'ended' || this.phase === 'failed') return;
+    this.endRequested = true;
+    this.setPhase('ending');
+    if (this.active && this.socket?.readyState === OPEN) this.send({ type: 'session.end' });
+    // Otherwise sent right after the session is (re)established.
+  }
+
+  /** Tear everything down (offscreen document closing). */
+  close(): void {
+    this.stopTimers();
+    this.socket?.close(1000, 'closed');
+    this.socket = null;
+  }
+
+  private open(): void {
+    const s = this.opts.createSocket(this.opts.url);
+    s.binaryType = 'arraybuffer';
+    this.socket = s;
+    s.onopen = () => {
+      // Tokens never go in the URL: first frame is auth (§14.5).
+      this.send({ type: 'auth', token: this.opts.token });
+      if (this.sessionId && this.resumeToken) {
+        this.send({ type: 'session.resume', protocolVersion: PROTOCOL_VERSION, sessionId: this.sessionId, resumeToken: this.resumeToken });
+      } else {
+        this.send({ type: 'session.start', protocolVersion: PROTOCOL_VERSION, config: this.opts.config, audio: { ...AUDIO_FORMAT } });
+      }
+      this.pingTimer = this.timers.setInterval(() => this.send({ type: 'ping', t: this.timers.now() }), PING_INTERVAL_MS);
+    };
+    s.onmessage = (ev) => {
+      if (typeof ev.data !== 'string') return;
+      let msg: ServerMessage;
+      try {
+        msg = JSON.parse(ev.data) as ServerMessage;
+      } catch {
+        return;
+      }
+      this.onServerMessage(msg);
+    };
+    s.onclose = () => this.onSocketClosed(s);
+    s.onerror = () => {
+      /* onclose follows */
+    };
+  }
+
+  private onServerMessage(msg: ServerMessage): void {
+    switch (msg.type) {
+      case 'session.started':
+        this.sessionId = msg.sessionId;
+        this.resumeToken = msg.resumeToken;
+        this.becomeActive();
+        break;
+      case 'session.snapshot':
+        this.sessionId = msg.sessionId;
+        this.becomeActive();
+        break;
+      case 'session.ended':
+        this.active = false;
+        this.buffer = [];
+        this.setPhase('ended');
+        break;
+      case 'error':
+        if (msg.fatal) {
+          this.active = false;
+          this.setPhase('failed');
+          this.stopTimers();
+        }
+        break;
+      default:
+        break;
+    }
+    this.opts.onMessage(msg);
+  }
+
+  private becomeActive(): void {
+    this.active = true;
+    this.attempt = 0;
+    this.offlineSince = null;
+    if (this.endRequested) {
+      this.send({ type: 'session.end' });
+      this.buffer = [];
+      return;
+    }
+    this.setPhase('live');
+    const pending = this.buffer;
+    this.buffer = [];
+    for (const f of pending) this.socket?.send(f);
+  }
+
+  private onSocketClosed(s: SocketLike): void {
+    if (s !== this.socket) return;
+    this.active = false;
+    if (this.pingTimer !== null) this.timers.clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    if (this.phase === 'ended' || this.phase === 'failed') return;
+    // Never started: nothing to resume, report failure.
+    if (!this.sessionId) {
+      this.setPhase('failed');
+      return;
+    }
+    this.offlineSince ??= this.timers.now();
+    if (this.timers.now() - this.offlineSince > RECONNECT_GIVE_UP_MS) {
+      this.setPhase('failed');
+      return;
+    }
+    if (!this.endRequested) this.setPhase('reconnecting');
+    const delay = RECONNECT_DELAYS_MS[Math.min(this.attempt, RECONNECT_DELAYS_MS.length - 1)]!;
+    this.attempt++;
+    this.retryTimer = this.timers.setTimeout(() => this.open(), delay);
+  }
+
+  private send(msg: ClientMessage): void {
+    if (this.socket?.readyState === OPEN) this.socket.send(JSON.stringify(msg));
+  }
+
+  private setPhase(p: ConnectionPhase): void {
+    if (this.phase === p) return;
+    this.phase = p;
+    this.opts.onPhase(p);
+  }
+
+  private stopTimers(): void {
+    if (this.pingTimer !== null) this.timers.clearInterval(this.pingTimer);
+    if (this.retryTimer !== null) this.timers.clearTimeout(this.retryTimer);
+    this.pingTimer = null;
+    this.retryTimer = null;
+  }
+}

@@ -1,0 +1,24 @@
+/* Functional styles only (visual polish is the frontend team's, issue #2 out of scope). */
+:root { color-scheme: light dark; font: 14px/1.45 system-ui, sans-serif; }
+body { margin: 0; }
+.panel { display: flex; flex-direction: column; gap: 10px; padding: 12px; height: 100vh; box-sizing: border-box; }
+header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.pill { font-size: 12px; padding: 2px 8px; border-radius: 999px; border: 1px solid currentColor; opacity: .8; }
+.pill-live { color: #16a34a; }
+.pill-failed { color: #dc2626; }
+.controls { display: flex; flex-direction: column; gap: 6px; }
+button { font: inherit; padding: 6px 12px; border-radius: 6px; border: 1px solid #8884; cursor: pointer; }
+button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
+button.stop { background: #dc2626; color: #fff; border-color: #dc2626; }
+.error { color: #dc2626; margin: 0; }
+.warning { color: #b45309; margin: 0; }
+.card { border: 1px solid #8884; border-radius: 8px; padding: 8px; }
+.code { font-size: 18px; letter-spacing: 3px; }
+.transcript { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+.row .orig { font-weight: 500; }
+.row .tr { opacity: .8; }
+.row.partial { opacity: .6; }
+.tr.failed { color: #b45309; }
+.notes h3 { margin: 4px 0; }
+.consent { border: 1px solid #8884; border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.consent .notice { margin: 0; font-size: 13px; }

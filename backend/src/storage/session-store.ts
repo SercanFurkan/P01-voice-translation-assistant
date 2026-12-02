@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { appendFile, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type {
+  ConsentRecord,
   MeetingNotes,
   NotesInfo,
   SegmentTranslation,
@@ -33,6 +34,10 @@ export interface SessionRecord {
   segmentCount: number;
   durationMs: number;
   notes: NotesInfo;
+  /** Owner user id (ARCHITECTURE §14.4). Absent in anonymous and pre-account sessions. */
+  ownerId?: string;
+  /** Recording consent record (§16). Absent when none was given. */
+  consent?: ConsentRecord;
 }
 
 /** Format of `notes.json` (ARCHITECTURE §12.7). */
@@ -218,6 +223,10 @@ export class SessionStore {
       notes,
       liveNotes,
       finalNotes,
+      ...(typeof (raw as { ownerId?: unknown }).ownerId === 'string' ? { ownerId: (raw as { ownerId: string }).ownerId } : {}),
+      ...(typeof (raw as { consent?: unknown }).consent === 'object' && (raw as { consent?: unknown }).consent !== null
+        ? { consent: (raw as { consent: ConsentRecord }).consent }
+        : {}),
     };
   }
 
@@ -320,6 +329,8 @@ function toRecord(view: SessionView): SessionRecord {
     segmentCount: view.segments.length,
     durationMs: view.durationMs,
     notes: view.notes,
+    ...(view.ownerId ? { ownerId: view.ownerId } : {}),
+    ...(view.consent ? { consent: view.consent } : {}),
   };
 }
 

@@ -28,6 +28,22 @@ export function sendText(
   res.end(body);
 }
 
+export function sendBuffer(
+  res: ServerResponse,
+  status: number,
+  contentType: string,
+  body: Buffer,
+  headers: Record<string, string> = {},
+): void {
+  res.writeHead(status, {
+    'Content-Type': contentType,
+    'Content-Length': body.length,
+    'Cache-Control': 'no-store',
+    ...headers,
+  });
+  res.end(body);
+}
+
 export function sendApiError(
   res: ServerResponse,
   status: number,

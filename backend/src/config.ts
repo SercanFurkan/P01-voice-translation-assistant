@@ -32,9 +32,43 @@ export interface AppConfig {
   liveNotesIntervalMs: number;
   liveNotesMinNewSegments: number;
   liveNotesTimeoutMs: number;
+  /** PDF_RENDER_TIMEOUT_MS: max time of one PDF export, counted from the moment it enters the render queue. */
+  pdfRenderTimeoutMs: number;
+  /** PDF_CHROMIUM_PATH: explicit Chromium binary, or null to auto-detect. */
+  pdfChromiumPath: string | null;
+  /** PDF_CHROMIUM_SANDBOX: keep Chromium's sandbox on (default). Root-in-container setups may need false. */
+  pdfChromiumSandbox: boolean;
   logLevel: LogLevel;
   mockMode: boolean;
+  /** DATABASE_PATH: SQLite file of the user store. Default `<DATA_DIR>/minuvo.db`; `:memory:` for tests. */
+  databasePath: string;
+  /** AUTH_REQUIRED: true rejects anonymous /api/sessions/* and /ws. False keeps the anonymous local mode. */
+  authRequired: boolean;
+  /** SESSION_COOKIE_TTL_MS: absolute lifetime of a login session (and the cookie's Max-Age). */
+  sessionCookieTtlMs: number;
+  /** SESSION_IDLE_TTL_MS: a login session unused this long is invalid. */
+  sessionIdleTtlMs: number;
+  /** EXTENSION_TOKEN_TTL_MS: lifetime of an extension bearer token. */
+  extensionTokenTtlMs: number;
+  /** LOGIN_RATE_LIMIT_MAX: login/signup attempts per email per window. */
+  loginRateLimitMax: number;
+  /** LOGIN_RATE_LIMIT_IP_MAX: login/signup attempts per client IP per window. */
+  loginRateLimitIpMax: number;
+  /** LOGIN_RATE_LIMIT_WINDOW_MS: fixed window of both limits. */
+  loginRateLimitWindowMs: number;
+  /** PUBLIC_BASE_URL: when it starts with https://, the session cookie gets `Secure`. */
+  publicBaseUrl: string | null;
+  /** REQUIRE_CONSENT: session.start needs a valid consent (§16). Default: false on a loopback HOST, true otherwise. */
+  requireConsent: boolean;
+  /** SPEAKER_NAME_MIN_SHARE: share (0..1) of a speaker's overlap one platform name needs (§16.3). */
+  speakerNameMinShare: number;
+  /** SPEAKER_NAME_MIN_OVERLAP_MS: minimum total overlap before a name is proposed. */
+  speakerNameMinOverlapMs: number;
+  /** SPEAKER_NAME_OFFSET_MS: the page's speaking indicator lags the audio by about this much. */
+  speakerNameOffsetMs: number;
 }
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 /** Thrown for invalid environment values. Messages name the variable, never its value. */
 export class ConfigError extends Error {
@@ -61,8 +95,12 @@ function blank(v: string | undefined): v is undefined {
   return v === undefined || v.trim() === '';
 }
 
+/** Dev build of the Chrome extension (id pinned by the manifest key, extension/public/manifest.json). */
+export const DEV_EXTENSION_ORIGIN = 'chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj';
+
 export function defaultAllowedOrigins(port: number): string[] {
   const origins = [
+    DEV_EXTENSION_ORIGIN,
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'http://localhost:8787',
@@ -86,6 +124,16 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     const n = Number(raw);
     if (!Number.isInteger(n) || n < min || n > max) {
       problems.push(`${name} must be an integer between ${min} and ${max}`);
+      return def;
+    }
+    return n;
+  };
+  const fraction = (name: string, def: number): number => {
+    const raw = env[name];
+    if (blank(raw)) return def;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0 || n > 1) {
+      problems.push(`${name} must be a number greater than 0 and at most 1`);
       return def;
     }
     return n;
@@ -135,8 +183,30 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     liveNotesIntervalMs: int('LIVE_NOTES_INTERVAL_MS', 180_000, 1000, 1_800_000),
     liveNotesMinNewSegments: int('LIVE_NOTES_MIN_NEW_SEGMENTS', 8, 1, 500),
     liveNotesTimeoutMs: int('LIVE_NOTES_TIMEOUT_MS', 30_000, 1000, 300_000),
+    pdfRenderTimeoutMs: int('PDF_RENDER_TIMEOUT_MS', 20_000, 1000, 120_000),
+    pdfChromiumPath: blank(env.PDF_CHROMIUM_PATH) ? null : env.PDF_CHROMIUM_PATH!.trim(),
+    pdfChromiumSandbox: bool('PDF_CHROMIUM_SANDBOX', true),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
+    databasePath: blank(env.DATABASE_PATH)
+      ? resolve(dataDir, 'minuvo.db')
+      : env.DATABASE_PATH!.trim() === ':memory:'
+        ? ':memory:'
+        : isAbsolute(env.DATABASE_PATH!.trim())
+          ? env.DATABASE_PATH!.trim()
+          : resolve(root, env.DATABASE_PATH!.trim()),
+    authRequired: bool('AUTH_REQUIRED', false),
+    sessionCookieTtlMs: int('SESSION_COOKIE_TTL_MS', 30 * 24 * 3_600_000, 60_000, 365 * 24 * 3_600_000),
+    sessionIdleTtlMs: int('SESSION_IDLE_TTL_MS', 7 * 24 * 3_600_000, 60_000, 365 * 24 * 3_600_000),
+    extensionTokenTtlMs: int('EXTENSION_TOKEN_TTL_MS', 12 * 3_600_000, 60_000, 30 * 24 * 3_600_000),
+    loginRateLimitMax: int('LOGIN_RATE_LIMIT_MAX', 10, 1, 10_000),
+    loginRateLimitIpMax: int('LOGIN_RATE_LIMIT_IP_MAX', 50, 1, 100_000),
+    loginRateLimitWindowMs: int('LOGIN_RATE_LIMIT_WINDOW_MS', 15 * 60_000, 1000, 24 * 3_600_000),
+    publicBaseUrl: blank(env.PUBLIC_BASE_URL) ? null : env.PUBLIC_BASE_URL!.trim().replace(/\/+$/, ''),
+    requireConsent: bool('REQUIRE_CONSENT', !LOOPBACK_HOSTS.has(host)),
+    speakerNameMinShare: fraction('SPEAKER_NAME_MIN_SHARE', 0.6),
+    speakerNameMinOverlapMs: int('SPEAKER_NAME_MIN_OVERLAP_MS', 20_000, 0, 3_600_000),
+    speakerNameOffsetMs: int('SPEAKER_NAME_OFFSET_MS', 500, -5000, 5000),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
