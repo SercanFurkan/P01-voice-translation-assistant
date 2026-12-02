@@ -12,6 +12,7 @@ import type {
 } from '@p01/shared';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
+import { SpeakerRegistry, type SpeakersFile } from '../speakers/registry';
 import {
   INTERRUPTED_NOTES_ERROR,
   convertLegacySession,
@@ -135,6 +136,19 @@ export class SessionStore {
     });
   }
 
+  /**
+   * `speakers.json` (atomic: temp + rename). Callers render `file` (registry.toFile()) immediately before calling,
+   * so a later change can never be overwritten by a stale render. Queue order guarantees it lands before any
+   * segment event that was enqueued after it.
+   */
+  writeSpeakers(id: SessionId, file: SpeakersFile): Promise<boolean> {
+    return this.enqueue(id, async () => {
+      const dir = this.sessionDir(id);
+      await mkdir(dir, { recursive: true });
+      await this.writeAtomic(join(dir, 'speakers.json'), JSON.stringify(file, null, 2));
+    });
+  }
+
   /** `notes.json` (atomic) plus `notes.md`. `markdown` null leaves an existing notes.md untouched. */
   writeNotes(id: SessionId, file: { live: MeetingNotes | null; final: MeetingNotes[] }, markdown: string | null = null): Promise<boolean> {
     return this.enqueue(id, async () => {
@@ -200,6 +214,11 @@ export class SessionStore {
         .map((v) => stored.find((n) => n.language === v.language)!);
     }
 
+    // Missing speakers.json (v2 folders, diarization off) -> no speakers. A segment that references a speaker the
+    // file lacks (crash between two writes) gets a synthesized speaker; corrupt merge chains are repaired.
+    const referenced = segments.flatMap((s) => (s.speakerId !== undefined ? [s.speakerId] : []));
+    const registry = SpeakerRegistry.fromFile(await readJson<unknown>(join(dir, 'speakers.json')), referenced, { log: this.log });
+
     // A session that was still running when the process died is reported as failed (interrupted).
     const interrupted = meta.state === 'active' || meta.state === 'detached' || meta.state === 'ending';
     const lastEnd = segments.length ? segments[segments.length - 1]!.endMs : 0;
@@ -218,8 +237,9 @@ export class SessionStore {
       notes,
       liveNotes,
       finalNotes,
-      speakers: [],
-      speakersRevision: 0,
+      speakers: registry.list(),
+      speakersRevision: registry.revision,
+      speakerState: registry.toFile(),
     };
   }
 

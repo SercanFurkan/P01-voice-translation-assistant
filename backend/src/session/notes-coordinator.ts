@@ -7,12 +7,14 @@ import type {
   ServerMessage,
   SessionConfig,
   SessionId,
+  Speaker,
   SpeechServices,
   TranscriptSegment,
 } from '@p01/shared';
 import type { AppConfig } from '../config';
 import { errorInfo } from '../errors';
 import type { Logger } from '../log';
+import { attributeSegments } from '../speakers/resolve';
 import { NotesUsageTotals, runNotesCall } from './notes-call';
 
 /** What the coordinator needs from its session. */
@@ -24,6 +26,8 @@ export interface NotesHost {
   endedAt(): Date | null;
   /** Live reference to the final segments (the coordinator clones before calling providers). */
   segments(): TranscriptSegment[];
+  /** All speakers of the session (merged ones included). Read at call time: names and merges apply to regenerations. */
+  speakers(): Speaker[];
   send(message: ServerMessage): void;
   /** Persist notes.json, notes.md, transcripts and session.json. Resolves after the disk write. */
   persist(): Promise<void>;
@@ -229,11 +233,13 @@ export class NotesCoordinator {
   private async runPrimary(epoch: number): Promise<void> {
     const { host, services, appConfig, log, totals } = this.deps;
     const language = this.primary.language;
-    const segments = structuredClone(host.segments());
-    if (segments.length === 0) {
+    const stored = structuredClone(host.segments());
+    if (stored.length === 0) {
       this.failPrimary(EMPTY_ERROR());
       return;
     }
+    // Segments carry root speaker ids; without any known speaker the request is the same as for a session without them.
+    const { segments, speakers } = attributeSegments(host.speakers(), stored);
     const outcome = await runNotesCall(
       (options) =>
         services.notes.generate(
@@ -244,6 +250,7 @@ export class NotesCoordinator {
             segments,
             startedAt: host.startedAt.toISOString(),
             endedAt: (host.endedAt() ?? new Date()).toISOString(),
+            ...(speakers.length > 0 ? { speakers } : {}),
           },
           options,
         ),

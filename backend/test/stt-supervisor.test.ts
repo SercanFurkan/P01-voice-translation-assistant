@@ -11,13 +11,21 @@ function setup(over: Partial<SupervisorOptions> = {}) {
   const partials: SttPartialEvent[] = [];
   const finals: SttFinalEvent[] = [];
   const statuses: string[] = [];
+  /** [text, streamIndex] of every event, in arrival order. */
+  const indexed: Array<[string, number]> = [];
   const warnings: ErrorInfo[] = [];
   const sup = new SttSupervisor({
     provider: stt,
     streamOptions: { languageHints: ['tr', 'en'], audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 }, maxEndpointDelayMs: 1000 },
     events: {
-      onPartial: (e) => partials.push(e),
-      onFinal: (e) => finals.push(e),
+      onPartial: (e, i) => {
+        partials.push(e);
+        indexed.push([`p:${e.text}`, i]);
+      },
+      onFinal: (e, i) => {
+        finals.push(e);
+        indexed.push([`f:${e.text}`, i]);
+      },
       onStatus: (s) => statuses.push(s),
       onWarning: (e) => warnings.push(e),
     },
@@ -31,7 +39,7 @@ function setup(over: Partial<SupervisorOptions> = {}) {
     await sup.start();
     statuses.length = 0; // ignore the initial "connected"
   };
-  return { sup, stt, partials, finals, statuses, warnings, started };
+  return { sup, stt, partials, finals, statuses, warnings, started, indexed };
 }
 
 const total = (chunks: Uint8Array[]) => chunks.reduce((n, c) => n + c.length, 0);
@@ -393,5 +401,87 @@ describe('end / abort / rotation', () => {
       ['Before rotation.', 0, 1000],
       ['After.', 1000, 1100],
     ]);
+  });
+});
+
+describe('stream index (speaker labels are stream-scoped)', () => {
+  it('the first stream is 0 and every event carries the index of its stream', async () => {
+    const t = setup();
+    await t.started();
+    t.stt.current.partial('a', 'tr', 0, '1');
+    t.stt.current.final('A.', 'tr', 0, 100, '1');
+    expect(t.indexed).toEqual([['p:a', 0], ['f:A.', 0]]);
+    expect(t.finals[0]!.speaker).toBe('1'); // the raw label passes through untouched
+    expect(t.partials[0]!.speaker).toBe('1');
+  });
+
+  it('a reconnect after a drop opens stream 1, then 2', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(500));
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.stt.streams).toHaveLength(2);
+    t.stt.current.final('B.', 'tr', 0, 100);
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(200);
+    t.stt.current.final('C.', 'tr', 0, 100);
+    expect(t.indexed.filter(([k]) => k.startsWith('f:'))).toEqual([['f:B.', 1], ['f:C.', 2]]);
+  });
+
+  it('failed open attempts do not use up an index', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(500));
+    t.stt.openError = err('STT_UNAVAILABLE', true);
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(100 + 200); // two failed attempts
+    t.stt.openError = null;
+    await vi.advanceTimersByTimeAsync(400);
+    t.stt.current.final('After.', 'tr', 0, 100);
+    expect(t.indexed.at(-1)).toEqual(['f:After.', 1]);
+  });
+
+  it('pause then resume (client detached and back) gives a new index', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(500));
+    await t.sup.pause();
+    t.sup.resume();
+    await vi.advanceTimersByTimeAsync(1);
+    t.stt.current.final('Back.', 'tr', 0, 100);
+    expect(t.indexed.at(-1)).toEqual(['f:Back.', 1]);
+  });
+
+  it('a late final of a draining stream keeps the old index while the new stream already has the next one', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(1000));
+    const prior = t.stt.current;
+    const finish = deferred<void>();
+    const end = prior.end.bind(prior);
+    vi.spyOn(prior, 'end').mockImplementation(async () => {
+      await finish.promise;
+      prior.final('Late.', 'tr', 0, 900, '1');
+      await end();
+    });
+    const pausing = t.sup.pause();
+    t.sup.resume();
+    finish.resolve();
+    await pausing;
+    await vi.advanceTimersByTimeAsync(1);
+    t.stt.current.final('Fresh.', 'tr', 0, 100, '1');
+    expect(t.indexed.filter(([k]) => k.startsWith('f:'))).toEqual([['f:Late.', 0], ['f:Fresh.', 1]]);
+  });
+
+  it('rotation opens the next stream with the next index', async () => {
+    const t = setup({ rotateAfterMs: 10_000 });
+    await t.started();
+    t.sup.write(pcm(1000));
+    t.stt.current.onEndEmit = () => t.stt.current.final('Before.', 'tr', 0, 1000, '1');
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(t.stt.streams).toHaveLength(2);
+    t.stt.current.final('After.', 'tr', 0, 100, '1');
+    expect(t.indexed.filter(([k]) => k.startsWith('f:'))).toEqual([['f:Before.', 0], ['f:After.', 1]]);
   });
 });

@@ -8,6 +8,7 @@ import type {
   Speaker,
   TranscriptSegment,
 } from '@p01/shared';
+import type { SpeakersFile } from '../speakers/registry';
 
 /** Read-only picture of a session, from memory or rebuilt from disk. Input of exporters and REST routes. */
 export interface SessionView {
@@ -32,4 +33,6 @@ export interface SessionView {
   speakers: Speaker[];
   /** Changes on every effective speaker change (rename, merge, new speaker): the cache key of rendered exports. */
   speakersRevision: number;
+  /** Only set by `SessionStore.load`: the full registry state (bindings, base origins) a restored session resumes from. */
+  speakerState?: SpeakersFile;
 }

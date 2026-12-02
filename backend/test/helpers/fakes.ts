@@ -1,7 +1,7 @@
 import { setMaxListeners } from 'node:events';
 import type {
   ErrorInfo,
-  ServerMessage,
+  ServerMessageV3 as ServerMessage,
   SpeechServices,
   SttCloseEvent,
   SttFinalEvent,
@@ -16,7 +16,7 @@ import type {
   Translator,
 } from '@p01/shared';
 import { parseConfig } from '../../src/config';
-import { silentLogger } from '../../src/log';
+import { silentLogger, type Logger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
 import { SessionStore } from '../../src/storage/session-store';
 import { makeTmpDir } from './tmp';
@@ -74,11 +74,12 @@ export class FakeSttStream implements SttStream {
     this.close({ reason: 'completed' });
   }
 
-  partial(text: string, language: SttPartialEvent['language'] = 'tr', startMs = 0): void {
-    this.handlers.onPartial({ text, language, startMs });
+  /** `speaker` = raw provider label (stream-scoped), only given by diarization tests. */
+  partial(text: string, language: SttPartialEvent['language'] = 'tr', startMs = 0, speaker?: string): void {
+    this.handlers.onPartial({ text, language, startMs, ...(speaker !== undefined ? { speaker } : {}) });
   }
-  final(text: string, language: SttFinalEvent['language'] = 'tr', startMs = 0, endMs = 1000): void {
-    this.handlers.onFinal({ text, language, startMs, endMs, confidence: 0.9 });
+  final(text: string, language: SttFinalEvent['language'] = 'tr', startMs = 0, endMs = 1000, speaker?: string): void {
+    this.handlers.onFinal({ text, language, startMs, endMs, confidence: 0.9, ...(speaker !== undefined ? { speaker } : {}) });
   }
   close(event: SttCloseEvent): void {
     if (this.closed) return;
@@ -183,8 +184,12 @@ export interface Harness {
 export async function openHarness(
   opts: {
     env?: Record<string, string | undefined>;
-    config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean }>;
+    config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean; diarization: boolean }>;
     translator?: Translator;
+    /** Replace the STT fake (e.g. one that fails the first open). */
+    stt?: FakeStt;
+    /** Logger of the session (tests that inspect log output). */
+    log?: Logger;
     /** Replace the notes fakes (they stay reachable through the harness fields). */
     notes?: FakeNotesGenerator;
     liveNotes?: FakeLiveNotes;
@@ -195,15 +200,15 @@ export async function openHarness(
     supervisor?: SessionDeps['supervisor'];
   } = {},
 ): Promise<Harness> {
-  const stt = new FakeStt();
+  const stt = opts.stt ?? new FakeStt();
   const translator = new ManualTranslator();
   const notes = opts.notes ?? new FakeNotesGenerator();
   const liveNotes = opts.liveNotes ?? new FakeLiveNotes();
   const notesTranslator = opts.notesTranslator ?? new FakeNotesTranslator();
   const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
-  const store = new SessionStore(config.dataDir, silentLogger);
-  const deps: SessionDeps = { config, services, log: silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
+  const store = new SessionStore(config.dataDir, opts.log ?? silentLogger);
+  const deps: SessionDeps = { config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },

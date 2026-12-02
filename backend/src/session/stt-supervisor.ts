@@ -25,9 +25,14 @@ export const STT_OPEN_SHUTDOWN_WAIT_MS = 12_000;
 const GAP_WARN_MS = 100;
 
 export interface SupervisorEvents {
-  /** Events carry SESSION-timeline timestamps (stream offset already applied). */
-  onPartial(event: SttPartialEvent): void;
-  onFinal(event: SttFinalEvent): void;
+  /**
+   * Events carry SESSION-timeline timestamps (stream offset already applied). `streamIndex` is the per-session
+   * index of the stream that produced the event (0, 1, 2, ... for every stream the supervisor opens: reconnect,
+   * resume after a detach, rotation). A late final of a draining stream keeps the old index. Provider speaker
+   * labels are only meaningful together with it (Soniox restarts its numbering on every stream).
+   */
+  onPartial(event: SttPartialEvent, streamIndex: number): void;
+  onFinal(event: SttFinalEvent, streamIndex: number): void;
   onStatus(status: SttConnectionStatus): void;
   /** Non-fatal problems to show the user (STT_UNAVAILABLE, AUDIO_BUFFER_OVERFLOW, auth/quota errors...). */
   onWarning(error: ErrorInfo): void;
@@ -49,6 +54,8 @@ type Mode = 'running' | 'paused' | 'stopped';
 
 interface Wrapper {
   stream: SttStream;
+  /** Per-session index of this stream (see SupervisorEvents). */
+  streamIndex: number;
   /** Session-timeline ms of stream time 0. */
   offsetMs: number;
   accepting: boolean;
@@ -76,6 +83,8 @@ export class SttSupervisor {
   private resumePointMs = 0;
   private lastFinalEndMs = 0;
   private attempt = 0;
+  /** Index the next accepted stream gets. */
+  private nextStreamIndex = 0;
   private retryTimer: NodeJS.Timeout | undefined;
   private downTimer: NodeJS.Timeout | undefined;
   private rotateTimer: NodeJS.Timeout | undefined;
@@ -220,17 +229,17 @@ export class SttSupervisor {
   private openStream(): Promise<void> {
     if (this.opening) return this.opening;
     this.opening = (async () => {
-      const wrapper: Wrapper = { stream: undefined as unknown as SttStream, offsetMs: 0, accepting: false };
+      const wrapper: Wrapper = { stream: undefined as unknown as SttStream, streamIndex: this.nextStreamIndex, offsetMs: 0, accepting: false };
       const ev = this.opts.events;
       const stream = await this.opts.provider.openStream(this.opts.streamOptions, {
         onPartial: (e) => {
-          if (wrapper.accepting) ev.onPartial({ ...e, startMs: e.startMs + wrapper.offsetMs });
+          if (wrapper.accepting) ev.onPartial({ ...e, startMs: e.startMs + wrapper.offsetMs }, wrapper.streamIndex);
         },
         onFinal: (e) => {
           if (!wrapper.accepting) return;
           const final = { ...e, startMs: e.startMs + wrapper.offsetMs, endMs: e.endMs + wrapper.offsetMs };
           this.lastFinalEndMs = Math.max(this.lastFinalEndMs, final.endMs);
-          ev.onFinal(final);
+          ev.onFinal(final, wrapper.streamIndex);
         },
         onClose: (e) => {
           wrapper.closed = e;
@@ -259,6 +268,7 @@ export class SttSupervisor {
       wrapper.offsetMs = replayFrom;
       wrapper.accepting = true;
       this.current = wrapper;
+      this.nextStreamIndex++; // only streams that were accepted use up an index
       for (const chunk of this.ring.sliceFrom(replayFrom)) stream.write(chunk);
       this.armRotation();
     })().finally(() => {
@@ -272,7 +282,7 @@ export class SttSupervisor {
     this.opts.log.warn('stt stream dropped', { code: error.code, retryable: error.retryable });
     clearTimeout(this.rotateTimer);
     // The open partial belongs to audio that will be replayed (or lost): clear it.
-    this.opts.events.onPartial({ text: '', language: null, startMs: 0 });
+    this.opts.events.onPartial({ text: '', language: null, startMs: 0 }, Math.max(0, this.nextStreamIndex - 1));
     this.resumePointMs = this.lastFinalEndMs;
     if (!error.retryable) {
       this.giveUp(error);
