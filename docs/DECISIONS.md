@@ -2,7 +2,8 @@
 
 Owner: **architect**. Exception: anyone may append one line to section 4,
 "Dependency log", when they add a dependency (CLAUDE.md rule). Only the architect
-edits sections 1–3 and 5. To change a decision, message the architect and the team lead.
+edits sections 1–3, 5 and 6 (second exception: speech fills the "Speaker-prefix token impact"
+placeholder line in §5.1, task KS3). To change a decision, message the architect and the team lead.
 New dependency lines go at the end of §4, directly above the §5 heading.
 
 Research date: **2026-11-20**. Prices and features change often, so check them again
@@ -193,6 +194,9 @@ Thinking tokens are billed as output. All three models support `output_config.fo
   Today's summary has no open questions: ≈ 1,200 / 1,600 visible tokens.
 - Live update (Haiku, thinking off), every 3 min: input ≈ 3,000 (overhead + previous notes + new segments + 3 context
   lines), output ≈ 1,000. That's 10 calls per 30 min and 20 per 60 min.
+- **Speaker-prefix token impact (v3, ARCHITECTURE §15.4):** estimate ≈ +45–60 tokens/min (+11–14% compact input), see
+  §6.4. Measured by speech on the fixture (task KS3): _pending: chars/min Δ …, tokens/min Δ …, fixture …, date …_
+  (speech fills this line; with approval the real input-token delta from `notes-eval.ts --speakers` is added here).
 
 ### 5.2 Options compared (60-min meeting; cost = notes only)
 

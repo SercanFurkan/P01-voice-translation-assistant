@@ -343,7 +343,8 @@ Defined in `protocol.ts` §9: `SttProvider`/`SttStream`/`SttStreamHandlers`, `Tr
   (endpoint) and `<fin>` (after `{"type":"finalize"}`) are boundaries and never part of the text. Send a keepalive control message when no audio
   has been sent for > 10 s (limit 40 s). Check the exact JSON on the "Connection keepalive" docs page. Graceful end: send an empty **text** frame,
   then wait for `finished: true`. Error JSON `{error_code, error_message}` is followed by a close. Max 300 min per stream, so the backend
-  rotates the stream proactively at 280 min (§9.2 path, no user-visible gap). Diarization is off (post-MVP; manual finalize hurts it anyway).
+  rotates the stream proactively at 280 min (§9.2 path, no user-visible gap). Diarization is off unless `SttStreamOptions.diarization`
+  is set (→ v3: `DIARIZATION` env, default `false`, per-session override; Soniox flag, assembler and mock rules in §15.4).
 - **Mocks (speech):** deterministic and offline. `MockSttProvider` turns received audio duration into scripted sentences, alternating TR and EN
   from a fixed script. It emits word-by-word partials every ~300 ms of audio and a final every ~3 s of audio, independent of audio content. It
   honours `MockFaults`. `MockTranslator` returns `"[<tgt>] <text>"` after `translateDelayMs` (default 50 ms), with streaming partials.
@@ -459,6 +460,7 @@ data/sessions/<sessionId>/
   summary.md          rendered summary
 ```
 → v2: `summary.json`/`summary.md` are no longer written; `notes.json`/`notes.md` replace them, and old files are read-only (§12.7).
+→ v3: `speakers.json` (atomic write) and an optional `speakerId` in segment events (§15.5); folders without it load unchanged.
 Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
 
 ---
@@ -1357,6 +1359,8 @@ export const AUDIO_LEVELS_FRAME_MS = 100;
 export const MAX_AUDIO_LEVELS_PER_MESSAGE = 50;
 /** dBFS floor; also means "no signal / source not captured". Levels are integers in [-100, 0]. */
 export const AUDIO_LEVEL_MIN_DBFS = -100;
+/** dBFS ceiling (full scale). */
+export const AUDIO_LEVEL_MAX_DBFS = 0;
 
 /* §5 */
 /** Session-scoped speaker id "spk-<n>" (n = Speaker.ordinal). Opaque to clients: never parse it. */
@@ -1674,9 +1678,12 @@ the server never answers, so cross-site forms can't call them).
 
 | Method + path | Success | Errors |
 |---|---|---|
-| `GET /api/sessions/:id/speakers` | 200 `SpeakersResponse` (all speakers incl. merged; `[]` for legacy/no-diarization sessions) | 404 |
-| `PATCH /api/sessions/:id/speakers/:speakerId` body `SpeakerRenameRequest` | 200 `SpeakersChangedResponse` | 400 (not an object, unknown keys, `displayName` missing / not string-or-null / invalid by the name rules), 403, 404 (session, or `speakerId` unknown or not `^spk-[1-9]\d{0,5}$`), 409 `INVALID_STATE` (speaker is merged: rename its target; server shutting down), 413, 415 |
-| `POST /api/sessions/:id/speakers/merge` body `SpeakerMergeRequest` | 200 `SpeakersChangedResponse` | 400 (`from` empty or > 50, malformed ids, `into ∈ from` (self-merge), cycle: `root(into) ∈ from`), 403, 404 (session or any speaker id unknown), 409 `INVALID_STATE` (a `from` speaker is already merged into a different root: merges are permanent; server shutting down), 413, 415 |
+| `GET /api/sessions/:id/speakers` | 200 `SpeakersResponse` (all speakers incl. merged; `[]` for legacy/no-diarization sessions) | 404 `NOT_FOUND` |
+| `PATCH /api/sessions/:id/speakers/:speakerId` body `SpeakerRenameRequest` | 200 `SpeakersChangedResponse` | 400 `INVALID_MESSAGE` (not an object, unknown keys, `displayName` missing / not string-or-null / invalid by the name rules), 403 `INVALID_MESSAGE`, 404 `NOT_FOUND` (session, or `speakerId` unknown or not `^spk-[1-9]\d{0,5}$`), 409 `INVALID_STATE` (speaker is merged: rename its target; server shutting down), 413 / 415 `INVALID_MESSAGE` |
+| `POST /api/sessions/:id/speakers/merge` body `SpeakerMergeRequest` | 200 `SpeakersChangedResponse` | 400 `INVALID_MESSAGE` (`from` empty or > 50, malformed ids, `into ∈ from` (self-merge), cycle: `root(into) ∈ from`), 403 `INVALID_MESSAGE`, 404 `NOT_FOUND` (session or any speaker id unknown), 409 `INVALID_STATE` (a `from` speaker is already merged into a different root: merges are permanent; server shutting down), 413 / 415 `INVALID_MESSAGE` |
+
+Every error body is `ApiErrorResponse`; the `message` says which rule failed (e.g. "self-merge", "cycle", "from is empty").
+No display name ever appears in an error message.
 
 - **Rename:** string → normalized `displayName`, `origin: "manual"`. `null` → `displayName: null`, `origin` back to
   the speaker's `baseOrigin`, so automatic naming may apply again (deviation D4; #14's "empty resets"). Same value
@@ -1794,7 +1801,7 @@ default decision → (optional) KB7 → KQ2.** File ownership is exclusive while
 |---|---|---|---|---|
 | KS1 | Soniox flag + assembler speakers + debug tap | `src/stt/soniox/messages.ts`, `assembler.ts`, `stream.ts`, `provider.ts`, `scripts/stt-smoke.ts` (`--diarization` prints the speaker per final), `test/assembler.test.ts` (expectations unchanged), `test/assembler-speakers.test.ts`, `test/fixtures/speakers-*.json` (synthetic token streams shaped like Soniox output), `test/soniox-provider.test.ts`, `test/helpers/fake-soniox.ts` | Fake WS: flag sent only when enabled, start JSON deep-equal to today when off; fixtures: mid-sentence change ≥ 500 ms splits, < 500 ms flip (inside and trailing) doesn't, majority by duration, missing label inherits, `<end>`/`<fin>`/punctuation/comma/hard cut unchanged, partial speaker = open majority, final before partial; label-free streams deep-equal to today | With approval: `stt-smoke.ts <2–3 speaker wav> --diarization` (≈ $0.01 / 5 min), result in the task report |
 | KS2 | Mock speakers + fault | `src/stt/mock/mock-stt-provider.ts`, `src/stt/mock/script.ts`, `src/env.ts`, `test/mock-stt-provider*.test.ts`, `test/env.test.ts` | §15.4 mock rules: alternation every 2 sentences, per-stream relabel after a drop (with `sttDropAfterMs`), flips in partials only, no labels when off (deep-equal), `sttSpeakerFlipEvery` validated | None (offline by design) |
-| KS3 | Notes attribution | `src/notes/compact.ts`, `schema.ts`, `validate.ts`, `prompt-final.ts`, `prompt-live.ts`, `claude-notes-generator.ts`, `claude-live-notes.ts`, `flatten.ts`, `claude-notes-translator.ts`, `mock-notes-generator.ts`, `mock-live-notes.ts`, `mock-notes-translator.ts`, `scripts/notes-eval.ts` (`--speakers`), `test/notes-*.test.ts`, `test/claude-*.test.ts`, golden files | Golden request bodies: no speakers → byte-identical to today (system, schema, user message); with speakers → §15.4 block, prefixes, schema; unique prompt names; validation (unknown `ownerRef` → none, refs de-duplicated, owner filled from ref); fake client receives the speaker list; live `<current_notes>` refs; translation copies fields; mocks per §15.4; character delta of the prefixes on the fixture reported | With approval: `notes-eval.ts --speakers` on a synthetic 10-min 3-speaker fixture with known owners, final call with and without speakers (≈ $0.05): owner accuracy + real input-token delta → architect updates DECISIONS §6.4 |
+| KS3 | Notes attribution | `src/notes/compact.ts`, `schema.ts`, `validate.ts`, `prompt-final.ts`, `prompt-live.ts`, `claude-notes-generator.ts`, `claude-live-notes.ts`, `flatten.ts`, `claude-notes-translator.ts`, `mock-notes-generator.ts`, `mock-live-notes.ts`, `mock-notes-translator.ts`, `scripts/notes-eval.ts` (`--speakers`), `test/notes-*.test.ts`, `test/claude-*.test.ts`, golden files | Golden request bodies: no speakers → byte-identical to today (system, schema, user message); with speakers → §15.4 block, prefixes, schema; unique prompt names; validation (unknown `ownerRef` → none, refs de-duplicated, owner filled from ref); fake client receives the speaker list; live `<current_notes>` refs; translation copies fields; mocks per §15.4; character delta of the prefixes on the fixture reported; **speech fills the placeholder line "Speaker-prefix token impact" in DECISIONS §5.1** with the offline number (characters and estimated tokens per minute on the fixture; the only edit speech makes in DECISIONS) | With approval: `notes-eval.ts --speakers` on a synthetic 10-min 3-speaker fixture with known owners, final call with and without speakers (≈ $0.05): owner accuracy + real input-token delta → speech adds the measured token delta to the same §5.1 line, architect updates DECISIONS §6.4 |
 | KS4 | Diarization eval | `scripts/diarization-eval.ts`, `scripts/diarization-lib.ts`, `test/diarization-lib.test.ts` | Lib tests offline: Audacity + JSON reference parsing, assignment, accuracy/mixed/flip metrics on synthetic data, cost estimate; no `--yes` → plan only, zero network; keys never printed. Needs KS1 | The eval itself (§15.6), only after user approval |
 
 **backend** (owns `backend/**`)
@@ -1831,3 +1838,21 @@ The result decides `DIARIZATION` (rule in DECISIONS §6.2). Flipping the default
 | D8 | `speakerRefs` on keyPoints/decisions | Also on openQuestions | One `NoteItem` shape; harmless |
 | D9 | 3 labelled recordings at 1000 and 2000 | 1–N recordings (minimum one 2–5 min, 2–3 speakers), plus an `off@1000` baseline, `--yes` required | User instruction (short eval, approval); the baseline shows what diarization costs in latency |
 | D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment | One deterministic rule; the eval's "mixed" metric shows if it hurts |
+
+### 15.11 Speech ↔ backend interface (summary of §15.2, §15.4, §15.5)
+Speech and backend build in parallel against exactly these points. Nothing else crosses the package boundary.
+
+| Direction | Carrier (`protocol.ts` §9) | Contract |
+|---|---|---|
+| backend → speech | `SttStreamOptions.diarization` | Set to `session.config.diarization` on **every** `openStream` of the session (first open, reconnect, resume, rotation). Absent/false → speech sends no diarization flag and emits no `speaker` |
+| speech → backend | `SttFinalEvent.speaker`, `SttPartialEvent.speaker` | Raw provider label (`"1"`, `"2"`, …), opaque, **scoped to the stream** that emitted it (a new stream restarts the numbering). Final: majority speaker of the segment. Partial: majority of the open tokens. Absent when unknown or diarization is off. Speech never allocates ids or keeps a cross-stream registry |
+| backend (internal) | registry key `s<streamIndex>:<label>` | The backend maps labels to `SpeakerId` (§15.5). Only finals allocate; partials only look up |
+| backend → speech | `NotesRequest.speakers`, `LiveNotesRequest.speakers` | **Root** speakers only (`mergedInto === null`), referenced by ≥ 1 segment, ordinal order (`activeSpeakers()`). Absent or `[]` when there are none |
+| backend → speech | `NotesRequest.segments[i].speakerId` (and `LiveNotesRequest.segments`, `.previous`) | **Copies** of the segments with `speakerId` already resolved to its root (`speakerIndex().root`). Speech never resolves merges. A segment without `speakerId` gets no prefix. Stored segments are never changed |
+| speech (internal) | compact transcript builder (`speech/src/notes/compact.ts`) | Reads only `request.speakers` and each segment's `speakerId`; name = `displayName ?? label`; the `<speakers>` list index is the ref. Attribution mode rule and byte-identical fallback: §15.4 |
+| speech → backend | `MeetingNotes` items | `ActionItem.ownerSpeakerId` and `NoteItem.speakerIds` contain only ids from `request.speakers`. `owner` stays the name at generation time. The backend renders current names (§15.5 exports) |
+| backend → speech | `NotesTranslationRequest.notes` | May contain `ownerSpeakerId` / `speakerIds`; speech copies them unchanged into the translation, never sends them or owner names that come from a ref to the model |
+| either | `MockFaults.sttSpeakerFlipEvery` | Parsed by `speech/src/env.ts`; honoured by `MockSttProvider` only when `options.diarization` is true (§15.4) |
+
+`DIARIZATION` is read by the **backend** config only (speech never reads it). Display names cross the boundary only
+inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.

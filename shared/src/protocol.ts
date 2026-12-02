@@ -131,16 +131,10 @@ export type SegmentSource = AudioSourceKind | 'mixed';
 export const AUDIO_LEVELS_FRAME_MS = 100;
 /** v3: max values per source in one audio.levels message (50 frames = 5 s). Min is 1. */
 export const MAX_AUDIO_LEVELS_PER_MESSAGE = 50;
-/** v3: lowest level, in integer dBFS. Also means "no signal / source not captured". */
+/** v3: lowest level, in integer dBFS. Also means "no signal / source not captured". Levels are integers in [-100, 0]. */
 export const AUDIO_LEVEL_MIN_DBFS = -100;
 /** v3: highest level, in integer dBFS (full scale). */
 export const AUDIO_LEVEL_MAX_DBFS = 0;
-
-/** audio.levels (v3, optional hint, ARCHITECTURE §15.7). */
-export const AUDIO_LEVELS_FRAME_MS = 100;
-export const MAX_AUDIO_LEVELS_PER_MESSAGE = 50;
-/** dBFS floor; also means "no signal / source not captured". Levels are integers in [-100, 0]. */
-export const AUDIO_LEVEL_MIN_DBFS = -100;
 
 /* ------------------------------------------------------------------ */
 /* 4. Error codes                                                      */
