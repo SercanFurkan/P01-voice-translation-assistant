@@ -5,6 +5,7 @@ import type {
   SessionConfig,
   SessionId,
   SessionState,
+  Speaker,
   TranscriptSegment,
 } from '@p01/shared';
 
@@ -24,4 +25,11 @@ export interface SessionView {
   liveNotes: MeetingNotes | null;
   /** Ready final variants, `notes.variants` order. */
   finalNotes: MeetingNotes[];
+  /**
+   * Every speaker of the session, merged ones included, ordinal order (ARCHITECTURE §15.8). Empty for sessions
+   * without speakers (v2 folders, diarization off). Use `speakerIndex()` / `activeSpeakers()` to read it.
+   */
+  speakers: Speaker[];
+  /** Changes on every effective speaker change (rename, merge, new speaker): the cache key of rendered exports. */
+  speakersRevision: number;
 }

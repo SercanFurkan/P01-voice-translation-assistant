@@ -650,6 +650,8 @@ export class Session {
       notes: this.notes.info(forDisk),
       liveNotes: this.notes.liveNotes(),
       finalNotes: this.notes.finalNotes(forDisk),
+      speakers: [],
+      speakersRevision: 0,
     };
   }
 

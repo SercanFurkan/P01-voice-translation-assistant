@@ -128,6 +128,8 @@ export function sampleView(over: Partial<SessionView> = {}): SessionView {
     notes: structuredClone(NOT_STARTED_INFO),
     liveNotes: null,
     finalNotes: [],
+    speakers: [],
+    speakersRevision: 0,
     ...over,
   };
 }

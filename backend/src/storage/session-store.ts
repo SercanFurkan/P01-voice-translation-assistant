@@ -218,6 +218,8 @@ export class SessionStore {
       notes,
       liveNotes,
       finalNotes,
+      speakers: [],
+      speakersRevision: 0,
     };
   }
 
