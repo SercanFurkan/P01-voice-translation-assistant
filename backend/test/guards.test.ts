@@ -44,6 +44,48 @@ describe('parseClientMessage: valid messages', () => {
   });
 });
 
+describe('parseClientMessage: protocol versions 2 and 3', () => {
+  it.each([2, 3])('session.start and session.resume accept version %i and keep it', (v) => {
+    const s = parseClientMessage(start({ protocolVersion: v }));
+    expect(s.ok && s.message.type === 'session.start' && s.message.protocolVersion).toBe(v);
+    const r = parseClientMessage(`{"type":"session.resume","protocolVersion":${v},"sessionId":"a","resumeToken":"b"}`);
+    expect(r).toEqual({ ok: true, message: { type: 'session.resume', protocolVersion: v, sessionId: 'a', resumeToken: 'b' } });
+  });
+  it.each([1, 4, 0, '3', null, 2.5])('version %j is a fatal UNSUPPORTED_PROTOCOL_VERSION (start and resume)', (v) => {
+    const e = err(start({ protocolVersion: v }));
+    expect(e).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_PROTOCOL_VERSION', message: expect.stringContaining('2 and 3') } });
+    expect(err(JSON.stringify({ type: 'session.resume', protocolVersion: v, sessionId: 'a', resumeToken: 'b' }))).toMatchObject({
+      fatal: true,
+      error: { code: 'UNSUPPORTED_PROTOCOL_VERSION' },
+    });
+  });
+  it('a missing protocolVersion is rejected the same way', () => {
+    const { protocolVersion: _v, ...rest } = JSON.parse(start()) as Record<string, unknown>;
+    void _v;
+    expect(err(JSON.stringify(rest))).toMatchObject({ fatal: true, error: { code: 'UNSUPPORTED_PROTOCOL_VERSION' } });
+  });
+  it('v3: config.diarization is parsed (true and false), absent stays absent', () => {
+    for (const d of [true, false]) {
+      const r = parseClientMessage(start({ protocolVersion: 3 }, { diarization: d }));
+      expect(r.ok && r.message.type === 'session.start' && r.message.config.diarization).toBe(d);
+    }
+    const plain = parseClientMessage(start({ protocolVersion: 3 }));
+    expect(plain.ok && plain.message.type === 'session.start' && 'diarization' in plain.message.config).toBe(false);
+  });
+  it.each([['yes'], [1], [null], [[]], [{}]])('v3: non-boolean config.diarization %j is a non-fatal INVALID_MESSAGE', (d) => {
+    expect(err(start({ protocolVersion: 3 }, { diarization: d }))).toMatchObject({ fatal: false, error: { code: 'INVALID_MESSAGE' } });
+  });
+  it('v2: config.diarization is ignored whatever it holds', () => {
+    for (const d of [true, false, 'yes', null]) {
+      const r = parseClientMessage(start({ protocolVersion: 2 }, { diarization: d }));
+      expect(r.ok && r.message.type === 'session.start' && 'diarization' in r.message.config).toBe(false);
+    }
+  });
+  it('audio.levels is still an unknown message type (KB7 is not built)', () => {
+    expect(err('{"type":"audio.levels"}')).toMatchObject({ fatal: false, error: { code: 'INVALID_MESSAGE' } });
+  });
+});
+
 describe('parseClientMessage: failures', () => {
   it('invalid JSON is fatal', () => {
     expect(err('{nope')).toMatchObject({ fatal: true, error: { code: 'INVALID_MESSAGE' } });

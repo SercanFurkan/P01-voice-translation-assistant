@@ -19,7 +19,7 @@ export interface MockNotesTranslatorOptions {
 
 /**
  * Deterministic offline notes translator (ARCHITECTURE §12.11): copies the structure and prefixes every
- * translatable string with "[<lang>] ". Owners and ISO dues are kept; `generatedAt` is copied.
+ * translatable string with "[<lang>] ". Owners, ISO dues and speaker ids are kept; `generatedAt` is copied.
  * Fault: `notesTranslateError` rejects every call with that code.
  */
 export class MockNotesTranslator implements NotesTranslator {
@@ -40,12 +40,17 @@ export class MockNotesTranslator implements NotesTranslator {
     }
     const { notes, targetLanguage } = request;
     const tag = (text: string): string => `[${targetLanguage}] ${text}`;
-    const item = (i: NoteItem): NoteItem => ({ text: tag(i.text), sourceSegmentIds: [...i.sourceSegmentIds] });
+    const item = (i: NoteItem): NoteItem => ({
+      text: tag(i.text),
+      sourceSegmentIds: [...i.sourceSegmentIds],
+      ...(i.speakerIds ? { speakerIds: [...i.speakerIds] } : {}),
+    });
     const action = (a: ActionItem): ActionItem => ({
       owner: a.owner,
       task: tag(a.task),
       due: a.due === null || ISO_DATE.test(a.due) ? a.due : tag(a.due),
       sourceSegmentIds: [...a.sourceSegmentIds],
+      ...(a.ownerSpeakerId !== undefined ? { ownerSpeakerId: a.ownerSpeakerId } : {}),
     });
     options.onUsage?.({ inputTokens: 0, outputTokens: 0 });
     return {

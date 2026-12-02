@@ -1,10 +1,9 @@
 import { LANGUAGE_CODES, type LanguageCode, type NotesDownloadLanguage, type NotesRequestAccepted, type NotesResponse } from '@p01/shared';
 import { notesFilename } from '../../export/format';
 import { renderNotesDocument, selectNotes } from '../../export/notes-md';
-import { isValidSessionId } from '../../storage/session-store';
 import { sendApiError, sendJson, sendText } from '../respond';
 import type { RouteContext, Router } from '../router';
-import { findSessionOr404 } from './sessions';
+import { accessibleSession, accessibleSessionId } from '../session-access';
 
 const isLanguage = (v: string): v is LanguageCode => (LANGUAGE_CODES as readonly string[]).includes(v);
 
@@ -51,7 +50,7 @@ export function registerNotesRoutes(router: Router): void {
       sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be a language code or "all".');
       return;
     }
-    const view = await findSessionOr404(ctx);
+    const view = await accessibleSession(ctx);
     if (!view) return;
 
     if (format === 'md') {
@@ -72,18 +71,18 @@ export function registerNotesRoutes(router: Router): void {
   });
 
   router.post('/api/sessions/:id/notes', async (ctx) => {
-    if (!(await findSessionOr404(ctx))) return;
-    const id = ctx.params.id ?? '';
-    const result = isValidSessionId(id) ? await ctx.app.sessions.regenerateNotes(id) : 'not_found';
+    const id = await accessibleSessionId(ctx);
+    if (id === null) return;
+    const result = await ctx.app.sessions.regenerateNotes(id);
     if (answerFailure(ctx, result)) return;
     await sendAccepted(ctx, id, 202);
   });
 
   router.post('/api/sessions/:id/notes/:lang', async (ctx) => {
-    if (!(await findSessionOr404(ctx))) return;
-    const id = ctx.params.id ?? '';
+    const id = await accessibleSessionId(ctx);
+    if (id === null) return;
     const lang = ctx.params.lang ?? '';
-    const result = isValidSessionId(id) ? await ctx.app.sessions.requestNotesLanguage(id, lang) : 'not_found';
+    const result = await ctx.app.sessions.requestNotesLanguage(id, lang);
     if (answerFailure(ctx, result)) return;
     await sendAccepted(ctx, id, result === 'ready' ? 200 : 202);
   });

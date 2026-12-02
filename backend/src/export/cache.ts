@@ -13,9 +13,8 @@ export function notesVersion(view: SessionView): string {
   return createHash('sha1').update(JSON.stringify(parts)).digest('hex').slice(0, 12);
 }
 
-/** 0 until issue #4 provides a speaker directory; a rename bumps its version. */
+/** The session's `speakersRevision` (via `exportSpeakerDirectory`), or 0 without speakers; a rename or merge bumps it. */
 export function speakersVersion(speakers: SpeakerDirectory | null): number {
-  // TODO(#4): version comes from the session's speaker directory
   return speakers?.version ?? 0;
 }
 

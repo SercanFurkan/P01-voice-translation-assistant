@@ -13,7 +13,7 @@ Notes are much more useful when they say who said what: "Ayşe will send the bud
 Protocol v3 (backward compatible; `shared/` changes are written or approved by the architect first)
 - [ ] `PROTOCOL_VERSION = 3`, `SUPPORTED_PROTOCOL_VERSIONS = [2, 3]`. `session.start`/`session.resume` accept both; the connection remembers its version. v2 connections never get v3 messages, and v3 fields are stripped from their payloads.
 - [ ] Types (additive, optional): `SpeakerId` (`"spk-1"`), `SpeakerOrigin = 'diarization' | 'channel' | 'platform' | 'manual'`, `Speaker {id, label, displayName, origin, mergedInto}`, `TranscriptSegment.speakerId?`, `TranscriptPartial.speakerId?`, `SessionConfigInput.diarization?`, `SessionConfig.diarization`, `SessionSnapshotMessage.speakers?`, server message `speakers.update {sessionId, speakers}` (full replace), `SttPartialEvent.speaker?` / `SttFinalEvent.speaker?` (raw provider label).
-- [ ] Ordering rule: `speakers.update` comes before the first `transcript.final` that references a new speaker. Documented in a new ARCHITECTURE §15 "Speakers (v3)".
+- [ ] Ordering rule: `speakers.update` comes before the first `transcript.final` that references a new speaker. Documented in a new ARCHITECTURE §17 "Speakers (v3)".
 
 STT diarization (speech)
 - [ ] Send `enable_speaker_diarization: true` to Soniox when `SttStreamOptions.diarization` is set; read `token.speaker`.

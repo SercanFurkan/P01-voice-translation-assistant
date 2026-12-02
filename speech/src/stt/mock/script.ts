@@ -25,3 +25,8 @@ export function scriptSentence(index: number): ScriptSentence {
   // MOCK_SCRIPT is a non-empty constant, so this cannot be undefined.
   return sentence as ScriptSentence;
 }
+
+/** True speaker of a script sentence: 'A' for two sentences, then 'B' for two, and so on (ARCHITECTURE §17.4). */
+export function scriptSpeaker(index: number): 'A' | 'B' {
+  return Math.floor(index / 2) % 2 === 0 ? 'A' : 'B';
+}

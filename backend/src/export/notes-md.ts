@@ -1,6 +1,7 @@
 import { LANGUAGES, type ActionItem, type LanguageCode, type MeetingNotes, type NoteItem, type NotesDownloadLanguage, type TranscriptSegment } from '@p01/shared';
 import type { SessionView } from '../session/view';
-import { formatClock, formatDateTime, languagePair, singleLine, type RenderOptions } from './format';
+import { speakerIndex, type SpeakerIndex } from '../speakers/resolve';
+import { escapeMarkdown, formatClock, formatDateTime, languagePair, singleLine, type RenderOptions } from './format';
 import { notesLabels, type NotesLabels } from './notes-labels';
 
 /** What an export contains: ready final variants, or (fallback) the labelled live draft. */
@@ -40,17 +41,42 @@ export function sourceTimeMs(ids: readonly string[], segments: readonly Transcri
   return best;
 }
 
-function bulletMd(item: NoteItem, segments: readonly TranscriptSegment[]): string {
+const NO_SPEAKERS: SpeakerIndex = speakerIndex([]);
+
+/** Current names of the (root) speakers behind a note item, de-duplicated, unknown ids dropped. Empty = show none. */
+function itemSpeakerNames(item: NoteItem, speakers: SpeakerIndex): string[] {
+  const names = (item.speakerIds ?? []).flatMap((id) => {
+    const name = speakers.name(id);
+    return name === undefined ? [] : [name];
+  });
+  return [...new Set(names)];
+}
+
+/** Owner to show for an action item: the speaker's CURRENT name, else the owner text from generation time. */
+function ownerName(a: ActionItem, speakers: SpeakerIndex): { name: string; fromSpeaker: boolean } | null {
+  const fromSpeaker = a.ownerSpeakerId === undefined ? undefined : speakers.name(a.ownerSpeakerId);
+  if (fromSpeaker !== undefined) return { name: fromSpeaker, fromSpeaker: true };
+  return a.owner !== null && a.owner.trim() !== '' ? { name: a.owner, fromSpeaker: false } : null;
+}
+
+function bulletMd(item: NoteItem, segments: readonly TranscriptSegment[], speakers: SpeakerIndex): string {
   const t = sourceTimeMs(item.sourceSegmentIds, segments);
-  return `- ${singleLine(item.text)}${t === null ? '' : ` \`${formatClock(t)}\``}`;
+  const who = itemSpeakerNames(item, speakers);
+  const whoPart = who.length > 0 ? ` _(${who.map(escapeMarkdown).join(', ')})_` : '';
+  return `- ${singleLine(item.text)}${whoPart}${t === null ? '' : ` \`${formatClock(t)}\``}`;
 }
 
 /** Sections of one variant as Markdown lines; `h` is the heading prefix ("##" in notes.md, "###" in the transcript). */
-export function renderNotesSections(notes: MeetingNotes, segments: readonly TranscriptSegment[], h: string): string[] {
+export function renderNotesSections(
+  notes: MeetingNotes,
+  segments: readonly TranscriptSegment[],
+  h: string,
+  speakers: SpeakerIndex = NO_SPEAKERS,
+): string[] {
   const l = notesLabels(notes.language);
   const out: string[] = [`${h} ${l.overview}`, notes.overview.trim() === '' ? l.noneMd : notes.overview.trim(), ''];
   const list = (title: string, items: NoteItem[]): void => {
-    out.push(`${h} ${title}`, ...(items.length > 0 ? items.map((i) => bulletMd(i, segments)) : [l.noneMd]), '');
+    out.push(`${h} ${title}`, ...(items.length > 0 ? items.map((i) => bulletMd(i, segments, speakers)) : [l.noneMd]), '');
   };
   list(l.keyPoints, notes.keyPoints);
   list(l.decisions, notes.decisions);
@@ -59,7 +85,9 @@ export function renderNotesSections(notes: MeetingNotes, segments: readonly Tran
     out.push(`| ${l.owner} | ${l.task} | ${l.due} | ${l.saidAt} |`, '|---|---|---|---|');
     for (const a of notes.actionItems) {
       const t = sourceTimeMs(a.sourceSegmentIds, segments);
-      out.push(`| ${cell(a.owner, l)} | ${cell(a.task, l)} | ${cell(a.due, l)} | ${t === null ? '' : formatClock(t)} |`);
+      const owner = ownerName(a, speakers);
+      const ownerCell = owner?.fromSpeaker ? escapeMarkdown(owner.name) : cell(a.owner, l);
+      out.push(`| ${ownerCell} | ${cell(a.task, l)} | ${cell(a.due, l)} | ${t === null ? '' : formatClock(t)} |`);
     }
   } else out.push(l.noneMd);
   out.push('');
@@ -85,7 +113,7 @@ function metaLine(view: SessionView, notes: MeetingNotes, draft: boolean, option
 /** Standalone `notes.md`: one block per variant, separated by `---`. */
 export function renderNotesDocument(view: SessionView, selection: NotesSelection, options: RenderOptions = {}): string {
   const blocks = selection.notes.map((notes) =>
-    [`# ${singleLine(notes.title)}`, metaLine(view, notes, selection.draft, options), '', ...renderNotesSections(notes, view.segments, '##')]
+    [`# ${singleLine(notes.title)}`, metaLine(view, notes, selection.draft, options), '', ...renderNotesSections(notes, view.segments, '##', speakerIndex(view.speakers))]
       .join('\n')
       .trimEnd(),
   );
@@ -99,34 +127,40 @@ export function renderNotesForTranscript(view: SessionView): string[] {
     const l = notesLabels(notes.language);
     out.push(`## ${l.notesWord} — ${singleLine(notes.title)} (${nativeName(notes.language)})`);
     if (notes.origin === 'translated' && notes.translatedFrom) out.push(`_${capitalize(l.translatedFrom(nativeName(notes.translatedFrom)))}_`);
-    out.push(...renderNotesSections(notes, view.segments, '###'));
+    out.push(...renderNotesSections(notes, view.segments, '###', speakerIndex(view.speakers)));
   }
   return out;
 }
 
 const capitalize = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
-function actionLineTxt(a: ActionItem, l: NotesLabels): string {
-  return `  - ${singleLine(a.task)} (${l.ownerInline}: ${a.owner?.trim() ? singleLine(a.owner) : l.notStated}; ${l.dueInline}: ${a.due?.trim() ? singleLine(a.due) : l.notStated})`;
+function actionLineTxt(a: ActionItem, l: NotesLabels, speakers: SpeakerIndex): string {
+  const owner = ownerName(a, speakers);
+  return `  - ${singleLine(a.task)} (${l.ownerInline}: ${owner ? singleLine(owner.name) : l.notStated}; ${l.dueInline}: ${a.due?.trim() ? singleLine(a.due) : l.notStated})`;
 }
 
 /** Plain-text blocks placed above the transcript in transcript.txt (ready final variants only). */
 export function renderNotesText(view: SessionView): string[] {
   const out: string[] = [];
+  const speakers = speakerIndex(view.speakers);
   for (const notes of view.finalNotes) {
     const l = notesLabels(notes.language);
     const time = (ids: string[]): string => {
       const t = sourceTimeMs(ids, view.segments);
       return t === null ? '' : ` [${formatClock(t)}]`;
     };
+    const txtWho = (i: NoteItem): string => {
+      const who = itemSpeakerNames(i, speakers);
+      return who.length > 0 ? ` (${who.map(singleLine).join(', ')})` : '';
+    };
     const items = (title: string, list: NoteItem[]): void => {
-      out.push(`${title}:`, ...(list.length > 0 ? list.map((i) => `  - ${singleLine(i.text)}${time(i.sourceSegmentIds)}`) : [`  ${l.noneTxt}`]), '');
+      out.push(`${title}:`, ...(list.length > 0 ? list.map((i) => `  - ${singleLine(i.text)}${txtWho(i)}${time(i.sourceSegmentIds)}`) : [`  ${l.noneTxt}`]), '');
     };
     out.push(`NOTES (${nativeName(notes.language)}): ${singleLine(notes.title)}`, '');
     out.push(`${l.overview}:`, notes.overview.trim() === '' ? `  ${l.noneTxt}` : notes.overview.trim().split(/\r?\n/).map((x) => `  ${x.trim()}`).join('\n'), '');
     items(l.keyPoints, notes.keyPoints);
     items(l.decisions, notes.decisions);
-    out.push(`${l.actionItems}:`, ...(notes.actionItems.length > 0 ? notes.actionItems.map((a) => actionLineTxt(a, l) + time(a.sourceSegmentIds)) : [`  ${l.noneTxt}`]), '');
+    out.push(`${l.actionItems}:`, ...(notes.actionItems.length > 0 ? notes.actionItems.map((a) => actionLineTxt(a, l, speakers) + time(a.sourceSegmentIds)) : [`  ${l.noneTxt}`]), '');
     items(l.openQuestions, notes.openQuestions);
   }
   return out;

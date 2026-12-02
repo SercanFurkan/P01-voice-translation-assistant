@@ -2,6 +2,7 @@ import { LANGUAGE_CODES, type ExportFormat, type ExportInclude, type ExportPrese
 import { PdfQueueFullError, PdfTimeoutError, PdfUnavailableError } from '../../export/pdf-renderer';
 import { exportFilename } from '../../export/format';
 import { selectNotes } from '../../export/notes-md';
+import { exportSpeakerDirectory } from '../../speakers/resolve';
 import type { ExportRequest } from '../../export/service';
 import { sendApiError, sendBuffer } from '../respond';
 import type { Router } from '../router';
@@ -62,7 +63,7 @@ export function registerExportRoute(router: Router): void {
     const request: ExportRequest = { format, lang, include, preset };
     const started = Date.now();
     try {
-      const result = await ctx.app.exports.export(view, request, null);
+      const result = await ctx.app.exports.export(view, request, exportSpeakerDirectory(view));
       ctx.app.log.info('export', {
         sessionId: view.sessionId,
         format,

@@ -1,5 +1,16 @@
-import type { LiveNotesHealth, LiveNotesUpdater, MeetingNotes, SessionConfig, SessionId, SessionState, TranscriptSegment } from '@p01/shared';
+import type {
+  LiveNotesHealth,
+  LiveNotesRequest,
+  LiveNotesUpdater,
+  MeetingNotes,
+  SessionConfig,
+  SessionId,
+  SessionState,
+  Speaker,
+  TranscriptSegment,
+} from '@p01/shared';
 import type { Logger } from '../log';
+import { attributeSegments, resolveNotesSpeakers } from '../speakers/resolve';
 import { NOTES_SAFETY_MARGIN_MS } from './notes-coordinator';
 import { runNotesCall, type NotesUsageTotals } from './notes-call';
 
@@ -33,6 +44,8 @@ export interface LiveNotesHost {
   readonly startedAt: Date;
   state(): SessionState;
   segments(): TranscriptSegment[];
+  /** All speakers of the session (merged ones included), read at call time. */
+  speakers(): Speaker[];
   /** Latest accepted draft. */
   previous(): MeetingNotes | null;
   /** Hand over a fresh draft; false if it was rejected (final notes already ready). The scheduler then calls `persist()`; the host announces the draft after the write. */
@@ -133,20 +146,25 @@ export class LiveNotesScheduler {
     this.inFlight = true;
     this.lastRunAtMs = now;
     this.calls++;
+    // Rendered per call: segments carry root speaker ids, and so do the ids inside the previous draft.
+    const request = (): LiveNotesRequest => {
+      const all = host.speakers();
+      const { segments, speakers } = attributeSegments(all, structuredClone(host.segments()));
+      const previous = host.previous();
+      return {
+        sessionId: host.id,
+        language: host.config.notesLanguages[0]!,
+        config: structuredClone(host.config),
+        segments,
+        previous: previous ? resolveNotesSpeakers(structuredClone(previous), all) : null,
+        startedAt: host.startedAt.toISOString(),
+        ...(speakers.length > 0 ? { speakers } : {}),
+      };
+    };
     try {
       const outcome = await runNotesCall(
         (callOptions) =>
-          updater.update(
-            {
-              sessionId: host.id,
-              language: host.config.notesLanguages[0]!,
-              config: structuredClone(host.config),
-              segments: structuredClone(host.segments()),
-              previous: structuredClone(host.previous()),
-              startedAt: host.startedAt.toISOString(),
-            },
-            callOptions,
-          ),
+          updater.update(request(), callOptions),
         {
           kind: 'live',
           model: updater.model,

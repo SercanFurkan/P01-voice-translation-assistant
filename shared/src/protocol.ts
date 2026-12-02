@@ -1,10 +1,15 @@
 /**
- * P01 — Voice Translation Meeting Assistant: shared contract (protocol v2, "Smart meeting notes").
+ * P01 — Voice Translation Meeting Assistant: shared contract
+ * (protocol v3 "Speakers", backward compatible with v2 "Smart meeting notes").
  *
  * OWNER: architect. Types only (plus a few small constant arrays/objects).
  * No runtime logic. Every role imports from "@p01/shared".
  * Changing anything here requires a message to architect + team-lead first
- * (see docs/ARCHITECTURE.md, sections 6 and 12).
+ * (see docs/ARCHITECTURE.md, sections 6, 12 and 15).
+ *
+ * v3 additions are additive: optional fields on existing types, new types, and the
+ * ServerMessageV3 / ClientMessageV3 unions. The v2 unions (ServerMessage, ClientMessage)
+ * are deliberately unchanged (ARCHITECTURE §17.2, deviation D2).
  *
  * Sections:
  *   1. Protocol constants
@@ -23,9 +28,16 @@
 /* 1. Protocol constants                                               */
 /* ------------------------------------------------------------------ */
 
-/** v2: summary -> smart meeting notes (ARCHITECTURE §12). */
+/**
+ * Version a client of this build sends by default (v2: summary -> smart meeting notes, ARCHITECTURE §12).
+ * Stays 2 until every first-party client handles v3 (ARCHITECTURE §17.1, deviation D1).
+ */
 export const PROTOCOL_VERSION = 2 as const;
-export type ProtocolVersion = typeof PROTOCOL_VERSION;
+/** Newest version the server speaks. v3 = speakers (ARCHITECTURE §17). */
+export const LATEST_PROTOCOL_VERSION = 3 as const;
+/** Versions accepted in session.start / session.resume. */
+export const SUPPORTED_PROTOCOL_VERSIONS = [2, 3] as const;
+export type ProtocolVersion = (typeof SUPPORTED_PROTOCOL_VERSIONS)[number];
 
 /** WebSocket path on the backend (same origin as the REST API). */
 export const WS_PATH = '/ws' as const;
@@ -106,8 +118,23 @@ export const AUDIO_FRAME_BYTES = 3200;
 
 /** Which capture devices contribute to the (mixed) stream. */
 export type AudioSourceKind = 'mic' | 'tab';
-/** MVP always sends a single mixed stream; per-source streams are post-MVP. */
+/**
+ * MVP always sends a single mixed stream; per-source streams are post-MVP.
+ * v3: with the optional audio.levels hint the backend may set "mic" or "tab" per segment (ARCHITECTURE §17.7);
+ * without it every segment stays "mixed". The values are valid in v2, so `source` is not stripped for v2.
+ */
 export type SegmentSource = AudioSourceKind | 'mixed';
+
+/* ---- v3: audio.levels hint (ARCHITECTURE §17.7). v2 connections never send it. ---- */
+
+/** v3: duration of one level frame (ms). AudioLevelsMessage.frameMs must equal it. */
+export const AUDIO_LEVELS_FRAME_MS = 100;
+/** v3: max values per source in one audio.levels message (50 frames = 5 s). Min is 1. */
+export const MAX_AUDIO_LEVELS_PER_MESSAGE = 50;
+/** v3: lowest level, in integer dBFS. Also means "no signal / source not captured". Levels are integers in [-100, 0]. */
+export const AUDIO_LEVEL_MIN_DBFS = -100;
+/** v3: highest level, in integer dBFS (full scale). */
+export const AUDIO_LEVEL_MAX_DBFS = 0;
 
 /* ------------------------------------------------------------------ */
 /* 4. Error codes                                                      */
@@ -188,6 +215,36 @@ export type SessionId = string;
 /** Segment id, unique within a session, e.g. "seg-000001". Assigned by backend. */
 export type SegmentId = string;
 
+/* ---- Speakers (v3, ARCHITECTURE §17) ---- */
+
+/** Session-scoped speaker id "spk-<n>" (n = Speaker.ordinal). Opaque to clients: never parse it. */
+export type SpeakerId = string;
+
+/**
+ * Where the speaker's identity / current name comes from.
+ * diarization = STT voice separation; channel = synthetic "Me"/"Others" from mic/tab levels;
+ * platform = named from the meeting page (issue #3); manual = set by the user.
+ */
+export type SpeakerOrigin = 'diarization' | 'channel' | 'platform' | 'manual';
+
+/** Max length of Speaker.displayName (code points, after trimming). */
+export const MAX_SPEAKER_NAME_LENGTH = 60;
+
+export interface Speaker {
+  id: SpeakerId;
+  /** 1-based, session-wide, allocation order; never reused. UIs may localize labels with it ("Konuşmacı 2"). */
+  ordinal: number;
+  /** Server default name: "Speaker <ordinal>", or "Me" / "Others" for channel speakers. Never changes. */
+  label: string;
+  /** User/platform name; null = show the label. 1–60 chars, trimmed. */
+  displayName: string | null;
+  origin: SpeakerOrigin;
+  /** Set when merged; always points to a speaker whose mergedInto is null (server keeps chains flat). Permanent. */
+  mergedInto: SpeakerId | null;
+  /** True for the speaker judged to be the person at this device (mic-dominant, ARCHITECTURE §17.7). Absent = false. */
+  isLocalUser?: boolean;
+}
+
 /** What the client asks for in session.start (optional fields get server defaults). */
 export interface SessionConfigInput {
   sourceLanguage: LanguageCode;
@@ -202,6 +259,8 @@ export interface SessionConfigInput {
   notesLanguages?: LanguageCode[];
   /** Informational: which sources the client mixed into the stream. */
   audioSources: AudioSourceKind[];
+  /** v3 only: per-session override of the server default (DIARIZATION). Ignored on v2 connections. */
+  diarization?: boolean;
   /**
    * The user confirmed that participants were told about the recording (ARCHITECTURE §16). Required when the server
    * runs with REQUIRE_CONSENT=true; otherwise optional and stored when valid.
@@ -247,6 +306,8 @@ export interface SessionConfig {
   translatePartials: boolean;
   /** Server feature flag (LIVE_NOTES): live notes drafts are produced during the meeting. */
   liveNotes: boolean;
+  /** Effective diarization flag. Always set by the server; optional only for type compatibility. Absent = false. */
+  diarization?: boolean;
 }
 
 /**
@@ -292,6 +353,8 @@ export interface TranscriptSegment {
   translation: SegmentTranslation | null;
   /** When the backend received the final transcript. */
   finalizedAt: IsoDateString;
+  /** v3: speaker as assigned when the segment became final (immutable). Resolve merges via Speaker.mergedInto. */
+  speakerId?: SpeakerId;
 }
 
 /** The currently open (not yet final) segment. */
@@ -303,6 +366,8 @@ export interface TranscriptPartial {
   text: string;
   language: LanguageCode | null;
   startMs: number;
+  /** v3: current (unstable) speaker of the open segment; only ids already announced in speakers.update. */
+  speakerId?: SpeakerId;
 }
 
 /* ---- Smart meeting notes (ARCHITECTURE §12) ---- */
@@ -318,15 +383,19 @@ export interface NoteItem {
   text: string;
   /** Supporting segments in transcript order (may be empty). */
   sourceSegmentIds: SegmentId[];
+  /** v3: who said / proposed / asked this (non-empty when present). */
+  speakerIds?: SpeakerId[];
 }
 
 export interface ActionItem {
-  /** Person/team responsible as named in the meeting; null if not stated. */
+  /** Person/team responsible as named in the meeting; null if not stated. (The name at generation time.) */
   owner: string | null;
   task: string;
   /** Deadline as stated (ISO date if explicit, otherwise free text like "next Friday"); null if none. */
   due: string | null;
   sourceSegmentIds: SegmentId[];
+  /** v3: the speaker who committed or was assigned. Renders use this speaker's CURRENT name. */
+  ownerSpeakerId?: SpeakerId;
 }
 
 /** Smart meeting notes in ONE language. */
@@ -460,6 +529,24 @@ export type ClientMessage =
 
 export type ClientMessageType = ClientMessage['type'];
 
+/**
+ * v3 only (optional hint, ARCHITECTURE §17.7): mic and tab levels measured separately before mixing.
+ * v2 connections get a non-fatal INVALID_MESSAGE. Never stored or logged by the server.
+ */
+export interface AudioLevelsMessage {
+  type: 'audio.levels';
+  /** Session audio timeline ms of the first frame (= audio actually sent before it / 32 bytes per ms). */
+  fromMs: number;
+  frameMs: 100;
+  /** One dBFS integer per 100 ms frame, [-100, 0]; equal lengths; 1..MAX_AUDIO_LEVELS_PER_MESSAGE values. */
+  mic: number[];
+  tab: number[];
+}
+
+/** Every client message a v3 connection may send. ClientMessage stays the v2 set. */
+export type ClientMessageV3 = ClientMessage | AudioLevelsMessage;
+export type ClientMessageV3Type = ClientMessageV3['type'];
+
 /* ------------------------------------------------------------------ */
 /* 7. WebSocket messages: server -> client (JSON text frames)          */
 /* ------------------------------------------------------------------ */
@@ -490,6 +577,8 @@ export interface SessionSnapshotMessage {
   finalNotes: MeetingNotes[];
   services: ServiceModes;
   downloads: TranscriptDownloads;
+  /** v3: every speaker of the session (incl. merged ones), ordinal order. */
+  speakers?: Speaker[];
 }
 
 /** Live update of the open segment. Replaces the previous partial with the same segmentId. */
@@ -625,6 +714,39 @@ export type ServerMessage =
 
 export type ServerMessageType = ServerMessage['type'];
 
+/**
+ * v3: the session's speaker list changed. Full replace (incl. merged speakers), ordinal order.
+ * Sent before the first transcript.final that references a new speaker (ARCHITECTURE §17.3).
+ */
+export interface SpeakersUpdateMessage {
+  type: 'speakers.update';
+  sessionId: SessionId;
+  speakers: Speaker[];
+}
+
+/** Every server message a v3 connection may receive. ServerMessage stays the v2 set. */
+export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage;
+export type ServerMessageV3Type = ServerMessageV3['type'];
+
+/** The message types a v2 connection may receive (all others are dropped by the server). */
+export const V2_SERVER_MESSAGE_TYPES: readonly ServerMessageType[] = [
+  'session.started',
+  'session.snapshot',
+  'transcript.partial',
+  'transcript.final',
+  'translation.draft',
+  'translation.partial',
+  'translation.final',
+  'translation.failed',
+  'status',
+  'error',
+  'session.ended',
+  'notes.live',
+  'notes.ready',
+  'notes.status',
+  'pong',
+];
+
 /* ------------------------------------------------------------------ */
 /* 8. REST request/response types                                      */
 /* ------------------------------------------------------------------ */
@@ -696,7 +818,10 @@ export interface HealthResponse {
 
 /** GET /api/config — everything the UI needs to render the setup screen. */
 export interface ConfigResponse {
+  /** Newest version the server speaks (a v3 server reports LATEST_PROTOCOL_VERSION). */
   protocolVersion: ProtocolVersion;
+  /** Versions this server accepts. Absent on v2-only servers. */
+  supportedProtocolVersions?: ProtocolVersion[];
   languages: readonly LanguageInfo[];
   defaults: {
     sourceLanguage: LanguageCode;
@@ -706,7 +831,12 @@ export interface ConfigResponse {
     notesLanguage: LanguageCode;
   };
   audio: AudioFormat & { frameDurationMs: number };
-  features: { translatePartials: boolean; liveNotes: boolean };
+  features: {
+    translatePartials: boolean;
+    liveNotes: boolean;
+    /** Server default (DIARIZATION); v3 clients may override it per session. */
+    diarization?: boolean;
+  };
   limits: { maxSessionMinutes: number; resumeGraceMs: number; liveNotesIntervalMs: number };
   services: ServiceModes;
 }
@@ -745,6 +875,30 @@ export type NotesDownloadLanguage = LanguageCode | 'all';
 
 export type TranscriptFormat = 'md' | 'txt';
 
+/* ---- Speakers REST (v3, ARCHITECTURE §17.5) ---- */
+
+/** GET /api/sessions/:id/speakers — all speakers incl. merged ones, ordinal order. */
+export interface SpeakersResponse {
+  speakers: Speaker[];
+}
+
+/** PATCH /api/sessions/:id/speakers/:speakerId. null = reset to the automatic name. */
+export interface SpeakerRenameRequest {
+  displayName: string | null;
+}
+
+/** POST /api/sessions/:id/speakers/merge. Permanent (no un-merge). */
+export interface SpeakerMergeRequest {
+  from: SpeakerId[];
+  into: SpeakerId;
+}
+
+/** 200 body of PATCH and merge. notesStale: final notes exist and were generated with the old names. */
+export interface SpeakersChangedResponse {
+  speakers: Speaker[];
+  notesStale: boolean;
+}
+
 /* ------------------------------------------------------------------ */
 /* 9. Internal provider interfaces (backend <-> speech)                */
 /* ------------------------------------------------------------------ */
@@ -767,6 +921,8 @@ export interface SttStreamOptions {
   maxEndpointDelayMs: number;
   /** Opaque id for upstream usage logs (use the sessionId; never user content). */
   clientReferenceId?: string;
+  /** v3: ask the provider for speaker labels (Soniox enable_speaker_diarization). Absent = off. */
+  diarization?: boolean;
 }
 
 /**
@@ -778,6 +934,8 @@ export interface SttPartialEvent {
   text: string;
   language: LanguageCode | null;
   startMs: number;
+  /** v3: raw provider label of the open segment's majority speaker (e.g. "1"). Stream-scoped. */
+  speaker?: string;
 }
 
 /**
@@ -792,6 +950,8 @@ export interface SttFinalEvent {
   endMs: number;
   /** 0..1 average token confidence, null if unavailable. */
   confidence: number | null;
+  /** v3: raw provider label of the segment's majority speaker (e.g. "1"). Stream-scoped: a new stream restarts it. */
+  speaker?: string;
 }
 
 export interface SttCloseEvent {
@@ -882,6 +1042,11 @@ export interface NotesRequest {
   segments: TranscriptSegment[];
   startedAt: IsoDateString;
   endedAt: IsoDateString;
+  /**
+   * v3: root speakers referenced by `segments` (ordinal order). The backend has already resolved every
+   * segment.speakerId to its root. Absent/empty = no speaker attribution (request byte-identical to v2).
+   */
+  speakers?: Speaker[];
 }
 
 export interface LiveNotesRequest {
@@ -893,6 +1058,8 @@ export interface LiveNotesRequest {
   /** Previous draft (null for the first update). Segments with index < previous.coveredSegmentCount are covered. */
   previous: MeetingNotes | null;
   startedAt: IsoDateString;
+  /** v3: same rule as NotesRequest.speakers; speaker ids in `previous` are resolved to roots too. */
+  speakers?: Speaker[];
 }
 
 export interface NotesTranslationRequest {
@@ -987,6 +1154,11 @@ export interface MockFaults {
   liveNotesFailEvery?: number;
   /** Notes translator rejects with this code (e.g. "NOTES_TRANSLATION_FAILED"). */
   notesTranslateError?: ErrorCode;
+  /**
+   * With diarization: every Nth sentence of a mock stream shows the OTHER speaker's label in the first half of its
+   * partials; its final carries the true label (models Soniox labels that switch before they settle).
+   */
+  sttSpeakerFlipEvery?: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1015,7 +1187,7 @@ export interface ExportBundleMetadata {
   languages: LanguageCode[];
   /** Languages whose notes are actually included in the bundle. */
   notesLanguages: LanguageCode[];
-  /** Speaker display names; empty until issue #4. */
+  /** Current speaker display names (§17); empty without speakers. */
   speakers: string[];
   appVersion: string;
 }

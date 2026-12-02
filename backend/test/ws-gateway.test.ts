@@ -337,3 +337,126 @@ describe('heartbeat and lifecycle', () => {
     expect((await c.waitClosed()).code).toBe(1001);
   });
 });
+
+describe('protocol negotiation (v2 and v3 per connection)', () => {
+  const startV = (v: number) => startMessage({ protocolVersion: v });
+
+  it('accepts version 2 and 3 for session.start', async () => {
+    await boot();
+    for (const v of [2, 3]) {
+      const c = await connect();
+      c.send(startV(v));
+      expect(await c.waitFor('session.started')).toMatchObject({ sessionId: expect.any(String) });
+    }
+  });
+
+  it.each([1, 4])('version %i is a fatal UNSUPPORTED_PROTOCOL_VERSION that closes the socket', async (v) => {
+    await boot();
+    const c = await connect();
+    c.send(startV(v));
+    expect(await c.waitFor('error')).toMatchObject({
+      fatal: true,
+      error: { code: 'UNSUPPORTED_PROTOCOL_VERSION', message: expect.stringContaining('2 and 3') },
+    });
+    expect((await c.waitClosed()).code).toBe(1008);
+    expect(c.ofType('session.started')).toHaveLength(0);
+  });
+
+  it('speakers.update reaches a v3 socket and is dropped for a v2 socket; every other message is unchanged', async () => {
+    await boot();
+    const v2 = await connect();
+    const v3 = await connect();
+    v2.send(startV(2));
+    v3.send(startV(3));
+    const s2 = await v2.waitFor('session.started');
+    const s3 = await v3.waitFor('session.started');
+    const update = {
+      type: 'speakers.update' as const,
+      sessionId: s2.sessionId,
+      speakers: [{ id: 'spk-1', ordinal: 1, label: 'Speaker 1', displayName: null, origin: 'diarization' as const, mergedInto: null }],
+    };
+    app!.context.sessions.get(s2.sessionId)!.send(update);
+    app!.context.sessions.get(s3.sessionId)!.send({ ...update, sessionId: s3.sessionId });
+    for (const c of [v2, v3]) {
+      c.send({ type: 'ping', t: 7 });
+      await c.waitFor('pong');
+    }
+    expect(v2.messages.some((m) => m.type === 'speakers.update')).toBe(false);
+    expect(v2.rawFrames.join('')).not.toContain('speakers');
+    expect(v3.ofType('speakers.update')).toEqual([{ ...update, sessionId: s3.sessionId }]);
+  });
+
+  it('a v2 socket never sees v3 keys in raw frames even when the session carries them', async () => {
+    await boot({ DIARIZATION: 'true' });
+    const v2 = await connect();
+    v2.send(startV(2));
+    const started = await v2.waitFor('session.started');
+    v2.sendAudioMs(3000);
+    await v2.waitFor('translation.final');
+    const raw = v2.rawFrames.join('\n');
+    expect(raw).not.toMatch(/speakerId|speakerIds|ownerSpeakerId|"diarization"|"speakers"/);
+    expect(started.config).not.toHaveProperty('diarization');
+  });
+
+  it('the version belongs to the socket: a session started over v3 resumes over v2 and is projected as v2', async () => {
+    await boot();
+    const first = await connect();
+    first.send(startV(3));
+    const started = await first.waitFor('session.started');
+    first.close();
+    await first.waitClosed();
+    await vi.waitFor(() => expect(app!.context.sessions.get(started.sessionId)!.state).toBe('detached'));
+
+    const second = await connect();
+    second.send({ type: 'session.resume', protocolVersion: 2, sessionId: started.sessionId, resumeToken: started.resumeToken });
+    await second.waitFor('session.snapshot');
+    app!.context.sessions.get(started.sessionId)!.send({ type: 'speakers.update', sessionId: started.sessionId, speakers: [] });
+    second.send({ type: 'ping', t: 1 });
+    await second.waitFor('pong');
+    expect(second.ofType('speakers.update')).toHaveLength(0);
+  });
+
+  it('and the other way round: started over v2, resumed over v3', async () => {
+    await boot();
+    const first = await connect();
+    first.send(startV(2));
+    const started = await first.waitFor('session.started');
+    first.close();
+    await first.waitClosed();
+    await vi.waitFor(() => expect(app!.context.sessions.get(started.sessionId)!.state).toBe('detached'));
+
+    const second = await connect();
+    second.send({ type: 'session.resume', protocolVersion: 3, sessionId: started.sessionId, resumeToken: started.resumeToken });
+    await second.waitFor('session.snapshot');
+    app!.context.sessions.get(started.sessionId)!.send({ type: 'speakers.update', sessionId: started.sessionId, speakers: [] });
+    await second.waitFor('speakers.update');
+  });
+
+  it('a failed resume leaves the connection treated as v2 and unusable (fatal)', async () => {
+    await boot();
+    const c = await connect();
+    c.send({ type: 'session.resume', protocolVersion: 3, sessionId: 'does-not-exist', resumeToken: 'x' });
+    expect(await c.waitFor('error')).toMatchObject({ fatal: true, error: { code: 'SESSION_NOT_FOUND' } });
+    await c.waitClosed();
+  });
+
+  it('config.diarization is accepted on v3 and a non-boolean is a non-fatal INVALID_MESSAGE', async () => {
+    await boot();
+    const bad = await connect();
+    bad.send(startMessage({ protocolVersion: 3, config: { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], diarization: 'yes' } }));
+    expect(await bad.waitFor('error')).toMatchObject({ fatal: false, error: { code: 'INVALID_MESSAGE' } });
+    expect(bad.ws.readyState).toBe(bad.ws.OPEN);
+    const ok = await connect();
+    ok.send(startMessage({ protocolVersion: 3, config: { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], diarization: true } }));
+    await ok.waitFor('session.started');
+  });
+
+  it('a second session.start over another version on a running connection stays INVALID_STATE', async () => {
+    await boot();
+    const c = await connect();
+    c.send(startV(2));
+    await c.waitFor('session.started');
+    c.send(startV(3));
+    expect(await c.waitFor('error')).toMatchObject({ fatal: false, error: { code: 'INVALID_STATE' } });
+  });
+});

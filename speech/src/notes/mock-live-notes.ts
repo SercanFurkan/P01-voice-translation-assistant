@@ -1,6 +1,7 @@
 import type { LiveNotesRequest, LiveNotesUpdater, MeetingNotes, MockFaults, NotesCallOptions } from '@p01/shared';
 import { SpeechError } from '../errors';
 import { notesAbortedError } from './abortable';
+import { buildAttribution, speakerNameOf } from './speakers';
 import { MOCK_NOTES_MODEL } from './mock-notes-generator';
 
 export interface MockLiveNotesUpdaterOptions {
@@ -10,6 +11,8 @@ export interface MockLiveNotesUpdaterOptions {
 /**
  * Deterministic offline live-notes updater (ARCHITECTURE §12.11). No wall clock:
  * `generatedAt = startedAt + last segment endMs`.
+ * In speaker attribution mode (ARCHITECTURE §17.4) it adds one decision and one action item attributed to the first and
+ * last segment's speaker, like MockNotesGenerator; otherwise the output is unchanged.
  * Faults (counted per update() call): `liveNotesError` rejects every call with that code;
  * `liveNotesFailEvery` N makes every Nth call reject with a retryable NOTES_FAILED.
  */
@@ -37,6 +40,10 @@ export class MockLiveNotesUpdater implements LiveNotesUpdater {
     const startedAtMs = Date.parse(request.startedAt);
     const generatedAt = new Date((Number.isNaN(startedAtMs) ? 0 : startedAtMs) + (last?.endMs ?? 0)).toISOString();
     const tail = segments.slice(-5);
+    const first = segments[0];
+    const attribution = buildAttribution(request.speakers, segments);
+    const firstName = attribution && first ? speakerNameOf(attribution, first.speakerId) : undefined;
+    const lastName = attribution && last ? speakerNameOf(attribution, last.speakerId) : undefined;
     options.onUsage?.({ inputTokens: 0, outputTokens: 0 });
     return {
       sessionId: request.sessionId,
@@ -48,8 +55,22 @@ export class MockLiveNotesUpdater implements LiveNotesUpdater {
       overview: `Mock live overview of ${segments.length} segment(s).`,
       keywords: ['mock', 'live notes'],
       keyPoints: tail.map((s) => ({ text: `[live] ${s.text}`, sourceSegmentIds: [s.id] })),
-      decisions: [],
-      actionItems: [],
+      decisions:
+        first && firstName !== undefined && first.speakerId !== undefined
+          ? [{ text: `[live] decision: ${first.text}`, sourceSegmentIds: [first.id], speakerIds: [first.speakerId] }]
+          : [],
+      actionItems:
+        last && lastName !== undefined && last.speakerId !== undefined
+          ? [
+              {
+                owner: lastName,
+                task: `[live] follow up: ${last.text}`,
+                due: null,
+                sourceSegmentIds: [last.id],
+                ownerSpeakerId: last.speakerId,
+              },
+            ]
+          : [],
       openQuestions: [],
       coveredSegmentCount: segments.length,
       generatedAt,

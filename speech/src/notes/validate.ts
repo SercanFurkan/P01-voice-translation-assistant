@@ -1,4 +1,6 @@
 import type { ActionItem, LanguageCode, NoteItem, NotesKind, TranscriptSegment } from '@p01/shared';
+import { idsOfRefs } from './speakers';
+import type { Attribution } from './speakers';
 
 export interface NotesBody {
   title: string;
@@ -67,31 +69,51 @@ export function cleanKeywords(value: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function noteItems(value: unknown, idByIndex: ReadonlyMap<number, string>, cap: number): NoteItem[] {
+function noteItems(
+  value: unknown,
+  idByIndex: ReadonlyMap<number, string>,
+  cap: number,
+  attribution: Attribution | null,
+): NoteItem[] {
   if (!Array.isArray(value)) return [];
   const out: NoteItem[] = [];
   for (const raw of value) {
     if (!isRecord(raw)) continue;
     const text = nonEmpty(raw.text);
     if (text === null) continue;
-    out.push({ text, sourceSegmentIds: mapSources(raw.src, idByIndex) });
+    const speakerIds = attribution ? idsOfRefs(attribution, raw.speakerRefs) : [];
+    out.push({
+      text,
+      sourceSegmentIds: mapSources(raw.src, idByIndex),
+      ...(speakerIds.length > 0 ? { speakerIds } : {}),
+    });
     if (out.length >= cap) break;
   }
   return out;
 }
 
-function actionItems(value: unknown, idByIndex: ReadonlyMap<number, string>, cap: number): ActionItem[] {
+function actionItems(
+  value: unknown,
+  idByIndex: ReadonlyMap<number, string>,
+  cap: number,
+  attribution: Attribution | null,
+): ActionItem[] {
   if (!Array.isArray(value)) return [];
   const out: ActionItem[] = [];
   for (const raw of value) {
     if (!isRecord(raw)) continue;
     const task = nonEmpty(raw.task);
     if (task === null) continue;
+    // Attribution mode: a valid ownerRef names the owner speaker; an empty owner is filled with the prompt name.
+    const ownerRef = attribution ? idsOfRefs(attribution, [raw.ownerRef])[0] : undefined;
+    const ownerIndex = ownerRef !== undefined ? attribution?.refById.get(ownerRef) : undefined;
+    const owner = nonEmpty(raw.owner) ?? (ownerIndex !== undefined ? (attribution?.names[ownerIndex] ?? null) : null);
     out.push({
-      owner: nonEmpty(raw.owner),
+      owner,
       task,
       due: nonEmpty(raw.due),
       sourceSegmentIds: mapSources(raw.src, idByIndex),
+      ...(ownerRef !== undefined ? { ownerSpeakerId: ownerRef } : {}),
     });
     if (out.length >= cap) break;
   }
@@ -102,6 +124,8 @@ function actionItems(value: unknown, idByIndex: ReadonlyMap<number, string>, cap
  * Validate the model output and repair what can be repaired instead of failing: invalid items are dropped,
  * `src` line numbers are mapped to segment ids (via `segment.index`), lists are truncated to the caps of `kind`,
  * a missing title falls back to a localized default.
+ * With `attribution` (speaker mode) `speakerRefs` / `ownerRef` are mapped to speaker ids; without it those model
+ * fields are ignored and never appear in the result.
  * Returns null only if the value is not an object or has neither title nor overview (caller -> NOTES_FAILED).
  */
 export function validateNotesBody(
@@ -109,6 +133,7 @@ export function validateNotesBody(
   segments: readonly TranscriptSegment[],
   kind: NotesKind,
   language: LanguageCode,
+  attribution: Attribution | null = null,
 ): NotesBody | null {
   if (!isRecord(value)) return null;
   const title = nonEmpty(value.title);
@@ -124,10 +149,10 @@ export function validateNotesBody(
   return {
     title: title ?? fallbackTitle(language),
     overview: overview ?? '',
-    keyPoints: noteItems(value.keyPoints, idByIndex, caps.keyPoints),
-    decisions: noteItems(value.decisions, idByIndex, caps.decisions),
-    actionItems: actionItems(value.actionItems, idByIndex, caps.actionItems),
-    openQuestions: noteItems(value.openQuestions, idByIndex, caps.openQuestions),
+    keyPoints: noteItems(value.keyPoints, idByIndex, caps.keyPoints, attribution),
+    decisions: noteItems(value.decisions, idByIndex, caps.decisions, attribution),
+    actionItems: actionItems(value.actionItems, idByIndex, caps.actionItems, attribution),
+    openQuestions: noteItems(value.openQuestions, idByIndex, caps.openQuestions, attribution),
     ...(keywords ? { keywords } : {}),
   };
 }

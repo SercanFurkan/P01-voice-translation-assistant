@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   AUDIO_FORMAT,
   LANGUAGES,
+  LATEST_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
   type ApiErrorResponse,
   type ConfigResponse,
@@ -46,11 +47,14 @@ describe('GET /api/config', () => {
     const res = await fetch(`${app.url}/api/config`);
     expect(res.status).toBe(200);
     const body = (await res.json()) as ConfigResponse;
-    expect(body.protocolVersion).toBe(PROTOCOL_VERSION);
+    expect(body.protocolVersion).toBe(LATEST_PROTOCOL_VERSION);
+    expect(body.protocolVersion).toBe(3);
+    expect(body.supportedProtocolVersions).toEqual([2, 3]);
+    expect(PROTOCOL_VERSION).toBe(2);
     expect(body.languages).toEqual(LANGUAGES);
     expect(body.defaults).toEqual({ sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, notesLanguage: 'tr' });
     expect(body.audio).toEqual({ ...AUDIO_FORMAT, frameDurationMs: 100 });
-    expect(body.features).toEqual({ translatePartials: true, liveNotes: true });
+    expect(body.features).toEqual({ translatePartials: true, liveNotes: true, diarization: false });
     expect(body.limits).toEqual({ maxSessionMinutes: 60, resumeGraceMs: 5000, liveNotesIntervalMs: 180_000 });
     expect(body.services).toEqual(FAKE_MODES);
   });
@@ -60,9 +64,17 @@ describe('GET /api/config (live notes)', () => {
   it('reflects LIVE_NOTES=false and the interval', async () => {
     app = await startTestApp({ LIVE_NOTES: 'false', LIVE_NOTES_INTERVAL_MS: '1000' });
     const body = (await (await fetch(`${app.url}/api/config`)).json()) as ConfigResponse;
-    expect(body.protocolVersion).toBe(2);
+    expect(body.protocolVersion).toBe(3);
     expect(body.features.liveNotes).toBe(false);
     expect(body.limits.liveNotesIntervalMs).toBe(1000);
+  });
+});
+
+describe('GET /api/config (diarization)', () => {
+  it('reports the DIARIZATION server default', async () => {
+    app = await startTestApp({ DIARIZATION: 'true' });
+    const body = (await (await fetch(`${app.url}/api/config`)).json()) as ConfigResponse;
+    expect(body.features.diarization).toBe(true);
   });
 });
 

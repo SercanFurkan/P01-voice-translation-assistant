@@ -6,8 +6,10 @@ import type {
   SessionConfig,
   SessionId,
   SessionState,
+  Speaker,
   TranscriptSegment,
 } from '@p01/shared';
+import type { SpeakersFile } from '../speakers/registry';
 
 /** Read-only picture of a session, from memory or rebuilt from disk. Input of exporters and REST routes. */
 export interface SessionView {
@@ -29,4 +31,15 @@ export interface SessionView {
   ownerId?: string | null;
   /** Recording consent (§16). */
   consent?: ConsentRecord | null;
+  /**
+   * Every speaker of the session, merged ones included, ordinal order (ARCHITECTURE §17.8). Empty for sessions
+   * without speakers (v2 folders, diarization off). Use `speakerIndex()` / `activeSpeakers()` to read it.
+   */
+  speakers: Speaker[];
+  /** Changes on every effective speaker change (rename, merge, new speaker): the cache key of rendered exports. */
+  speakersRevision: number;
+  /** The speakers revision the final notes were generated from (persisted in notes.json); absent when unknown. */
+  notesSpeakersRevision?: number;
+  /** Only set by `SessionStore.load`: the full registry state (bindings, base origins) a restored session resumes from. */
+  speakerState?: SpeakersFile;
 }

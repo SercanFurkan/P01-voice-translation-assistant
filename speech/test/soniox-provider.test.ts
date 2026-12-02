@@ -423,3 +423,66 @@ describe('SonioxSttProvider: openStream failures', () => {
     }
   });
 });
+
+describe('SonioxSttProvider: diarization', () => {
+  const BASE_CONFIG = {
+    model: 'stt-rt-v6',
+    audio_format: 'pcm_s16le',
+    sample_rate: 16000,
+    num_channels: 1,
+    language_hints: ['tr', 'en'],
+    enable_language_identification: true,
+    enable_endpoint_detection: true,
+    max_endpoint_delay_ms: 1000,
+    client_reference_id: 'sess-abc',
+  };
+
+  it('sends enable_speaker_diarization only when diarization is true', async () => {
+    const on = await makeProvider().openStream({ ...OPTIONS, diarization: true }, collector().handlers);
+    expect(JSON.parse(fake.texts[0] as string)).toEqual({ ...BASE_CONFIG, enable_speaker_diarization: true });
+    on.abort();
+  });
+
+  it('start JSON is byte-identical to today when diarization is off or absent', async () => {
+    const absent = await makeProvider().openStream(OPTIONS, collector().handlers);
+    const first = fake.texts[0] as string;
+    absent.abort();
+    expect(first).toBe(JSON.stringify(BASE_CONFIG));
+    const off = await makeProvider().openStream({ ...OPTIONS, diarization: false }, collector().handlers);
+    expect(fake.texts[1]).toBe(first);
+    expect(first).not.toContain('diarization');
+    off.abort();
+  });
+
+  it('delivers speaker labels on partial and final events, and none when the server sends none', async () => {
+    const c = collector();
+    const stream = await makeProvider().openStream({ ...OPTIONS, diarization: true }, c.handlers);
+    fake.sendJson({ tokens: [tok('Hello', 0, 400, { is_final: false, speaker: '2', language: 'en' })] });
+    await waitUntil(() => c.partials.length === 1);
+    expect(c.partials[0]).toEqual({ text: 'Hello', language: 'en', startMs: 0, speaker: '2' });
+    fake.sendJson({ tokens: [tok('Hello', 0, 400, { speaker: '1', language: 'en' }), tok('.', 400, 410, { language: 'en' })] });
+    await waitUntil(() => c.finals.length === 1);
+    expect(c.finals[0]).toEqual({ text: 'Hello.', language: 'en', startMs: 0, endMs: 410, confidence: 0.9, speaker: '1' });
+    fake.sendJson({ tokens: [tok('Plain', 500, 900), tok('.', 900, 910), { text: '<end>', is_final: true }] });
+    await waitUntil(() => c.finals.length === 2);
+    expect(c.finals[1]).not.toHaveProperty('speaker');
+    stream.abort();
+  });
+
+  it('onRawResponse sees every parsed server message, and a throwing tap does not break the stream', async () => {
+    const raw: unknown[] = [];
+    const provider = makeProvider({
+      onRawResponse: (r) => {
+        raw.push(r);
+        throw new Error('tap failure');
+      },
+    });
+    const c = collector();
+    const stream = await provider.openStream({ ...OPTIONS, diarization: true }, c.handlers);
+    fake.sendJson({ tokens: [tok('Hi', 0, 300, { speaker: '1' }), tok('.', 300, 310)], total_audio_proc_ms: 310 });
+    await waitUntil(() => c.finals.length === 1);
+    expect(raw).toHaveLength(1);
+    expect(raw[0]).toMatchObject({ total_audio_proc_ms: 310 });
+    stream.abort();
+  });
+});

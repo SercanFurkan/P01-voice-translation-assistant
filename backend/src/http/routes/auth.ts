@@ -3,7 +3,7 @@ import { clearSessionCookie, serializeSessionCookie } from '../../auth/cookies';
 import { AuthError, type LoginResult } from '../../auth/service';
 import { parseLogin, parseSignup } from '../../auth/validate';
 import { clientIp, requireUser, SESSION_COOKIE_NAME, sessionCookieValue } from '../auth';
-import { readJsonBody } from '../body';
+import { readJsonBody, sendBodyError } from '../body';
 import { sendApiError, sendJson } from '../respond';
 import type { RouteContext, Router } from '../router';
 
@@ -32,7 +32,7 @@ function sendLoggedIn(ctx: RouteContext, status: 200 | 201, result: LoginResult)
 async function body(ctx: RouteContext): Promise<unknown | undefined> {
   const parsed = await readJsonBody(ctx.req);
   if (parsed.ok) return parsed.value;
-  sendApiError(ctx.res, parsed.status, 'INVALID_MESSAGE', parsed.message);
+  sendBodyError(ctx.req, ctx.res, parsed);
   return undefined;
 }
 

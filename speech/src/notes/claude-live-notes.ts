@@ -7,7 +7,9 @@ import { messageText, reportUsage, runTimedAttempt } from './call';
 import type { UsageLike } from './call';
 import { parseJsonLoose } from './json';
 import { buildLiveSystemPrompt, buildLiveUserMessage, selectLiveSegments } from './prompt-live';
-import { NOTES_JSON_SCHEMA } from './schema';
+import { notesSchemaFor } from './schema';
+import { buildAttribution } from './speakers';
+import type { Attribution } from './speakers';
 import { fallbackTitle, validateNotesBody } from './validate';
 
 export const LIVE_NOTES_MAX_TOKENS = 2500;
@@ -102,16 +104,17 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
           };
     }
 
+    const attribution = buildAttribution(request.speakers, request.segments);
     const body: LiveNotesRequestBody = {
       model: this.model,
       max_tokens: LIVE_NOTES_MAX_TOKENS,
       thinking: { type: 'disabled' },
       output_config: {
         effort: 'medium',
-        format: { type: 'json_schema', schema: NOTES_JSON_SCHEMA as unknown as Record<string, unknown> },
+        format: { type: 'json_schema', schema: notesSchemaFor(attribution !== null) },
       },
-      system: buildLiveSystemPrompt(request.language),
-      messages: [{ role: 'user', content: buildLiveUserMessage(request, selection) }],
+      system: buildLiveSystemPrompt(request.language, attribution !== null),
+      messages: [{ role: 'user', content: buildLiveUserMessage(request, selection, attribution) }],
     };
 
     return runTimedAttempt({
@@ -128,7 +131,7 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
       run: async ({ signal, aborted }) => {
         const message = await Promise.race([this.client.messages.create(body, { signal }), aborted]);
         reportUsage(message.usage, options);
-        return this.toNotes(request, base, message);
+        return this.toNotes(request, base, message, attribution);
       },
     });
   }
@@ -137,6 +140,7 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
     request: LiveNotesRequest,
     base: Pick<MeetingNotes, 'sessionId' | 'kind' | 'language' | 'origin' | 'translatedFrom' | 'coveredSegmentCount'>,
     message: LiveMessageLike,
+    attribution: Attribution | null,
   ): MeetingNotes {
     if (message.stop_reason === 'refusal') {
       throw new SpeechError('NOTES_REFUSED', 'The notes model declined to update the live notes', { retryable: false });
@@ -150,7 +154,7 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
       });
     }
     const parsed = parseJsonLoose(messageText(message.content));
-    const body = validateNotesBody(parsed, request.segments, 'live', request.language);
+    const body = validateNotesBody(parsed, request.segments, 'live', request.language, attribution);
     if (body === null) {
       throw new SpeechError('NOTES_FAILED', 'The notes model returned an unusable result', { retryable: true });
     }

@@ -14,6 +14,7 @@ import {
   type MockFaults,
   type LanguageCode,
   type ServerMessage,
+  type ServerMessageV3,
   type SessionStartedMessage,
   type SpeechServices,
 } from '@p01/shared';
@@ -24,7 +25,7 @@ const ORIGIN = 'http://127.0.0.1:5173';
 const SILENCE_FRAME = Buffer.alloc(AUDIO_FRAME_BYTES);
 const WAIT_MS = 3000;
 
-type Message<T extends ServerMessage['type']> = Extract<ServerMessage, { type: T }>;
+type Message<T extends ServerMessageV3['type']> = Extract<ServerMessageV3, { type: T }>;
 
 const clients = new Set<WebSocket>();
 const apps = new Set<AppHandle>();
@@ -105,10 +106,16 @@ export async function getDownload(app: AppHandle, path: string, contentType: str
 }
 
 export class MeetingClient {
-  readonly messages: ServerMessage[] = [];
+  readonly messages: ServerMessageV3[] = [];
+  /** Every text frame exactly as received (for wire-level checks). */
+  readonly rawFrames: string[] = [];
 
   private constructor(readonly socket: WebSocket) {
-    socket.on('message', (data) => this.messages.push(JSON.parse(data.toString()) as ServerMessage));
+    socket.on('message', (data) => {
+      const raw = data.toString();
+      this.rawFrames.push(raw);
+      this.messages.push(JSON.parse(raw) as ServerMessageV3);
+    });
   }
 
   static async connect(app: AppHandle) {
@@ -140,14 +147,14 @@ export class MeetingClient {
     }
   }
 
-  ofType<T extends ServerMessage['type']>(type: T): Message<T>[] {
+  ofType<T extends ServerMessageV3['type']>(type: T): Message<T>[] {
     return this.messages.filter((message): message is Message<T> => message.type === type);
   }
 
-  async waitFor<T extends ServerMessage['type']>(
+  async waitFor<T extends ServerMessageV3['type']>(
     type: T,
     predicate: (message: Message<T>) => boolean = () => true,
-    after?: ServerMessage,
+    after?: ServerMessageV3,
     timeoutMs = WAIT_MS,
   ): Promise<Message<T>> {
     const start = after ? this.messages.indexOf(after) + 1 : 0;
@@ -164,17 +171,22 @@ export class MeetingClient {
     await closed;
   }
 
-  resume({ sessionId, resumeToken }: SessionStartedMessage) {
-    this.send({ type: 'session.resume', protocolVersion: PROTOCOL_VERSION, sessionId, resumeToken });
+  resume({ sessionId, resumeToken }: SessionStartedMessage, protocolVersion: number = PROTOCOL_VERSION) {
+    this.send({ type: 'session.resume', protocolVersion, sessionId, resumeToken } as ClientMessage);
   }
 }
 
-export async function startMeeting(app: AppHandle, notesLanguages?: LanguageCode[]) {
+export async function startMeeting(
+  app: AppHandle,
+  notesLanguages?: LanguageCode[],
+  { protocolVersion = PROTOCOL_VERSION, diarization }: { protocolVersion?: number; diarization?: boolean } = {},
+) {
   const client = await MeetingClient.connect(app);
   client.send({
     type: 'session.start',
-    protocolVersion: PROTOCOL_VERSION,
+    protocolVersion,
     config: {
+      ...(diarization === undefined ? {} : { diarization }),
       sourceLanguage: 'tr',
       targetLanguage: 'en',
       bidirectional: true,
@@ -182,7 +194,7 @@ export async function startMeeting(app: AppHandle, notesLanguages?: LanguageCode
       ...(notesLanguages ? { notesLanguages } : {}),
     },
     audio: AUDIO_FORMAT,
-  });
+  } as ClientMessage);
   const started = await client.waitFor('session.started');
   return { client, started };
 }

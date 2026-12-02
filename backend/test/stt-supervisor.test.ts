@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ErrorInfo, SttFinalEvent, SttPartialEvent } from '@p01/shared';
+import type { ErrorInfo, SttFinalEvent, SttPartialEvent, SttStreamOptions } from '@p01/shared';
 import { silentLogger } from '../src/log';
 import { STT_OPEN_SHUTDOWN_WAIT_MS, SttSupervisor, type SupervisorOptions } from '../src/session/stt-supervisor';
 import { FakeStt, deferred, err } from './helpers/fakes';
@@ -11,13 +11,21 @@ function setup(over: Partial<SupervisorOptions> = {}) {
   const partials: SttPartialEvent[] = [];
   const finals: SttFinalEvent[] = [];
   const statuses: string[] = [];
+  /** [text, streamIndex] of every event, in arrival order. */
+  const indexed: Array<[string, number]> = [];
   const warnings: ErrorInfo[] = [];
   const sup = new SttSupervisor({
     provider: stt,
     streamOptions: { languageHints: ['tr', 'en'], audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 }, maxEndpointDelayMs: 1000 },
     events: {
-      onPartial: (e) => partials.push(e),
-      onFinal: (e) => finals.push(e),
+      onPartial: (e, i) => {
+        partials.push(e);
+        indexed.push([`p:${e.text}`, i]);
+      },
+      onFinal: (e, i) => {
+        finals.push(e);
+        indexed.push([`f:${e.text}`, i]);
+      },
       onStatus: (s) => statuses.push(s),
       onWarning: (e) => warnings.push(e),
     },
@@ -31,7 +39,7 @@ function setup(over: Partial<SupervisorOptions> = {}) {
     await sup.start();
     statuses.length = 0; // ignore the initial "connected"
   };
-  return { sup, stt, partials, finals, statuses, warnings, started };
+  return { sup, stt, partials, finals, statuses, warnings, started, indexed };
 }
 
 const total = (chunks: Uint8Array[]) => chunks.reduce((n, c) => n + c.length, 0);
@@ -393,5 +401,162 @@ describe('end / abort / rotation', () => {
       ['Before rotation.', 0, 1000],
       ['After.', 1000, 1100],
     ]);
+  });
+});
+
+describe('stream index (speaker labels are stream-scoped)', () => {
+  it('the first stream is 0 and every event carries the index of its stream', async () => {
+    const t = setup();
+    await t.started();
+    t.stt.current.partial('a', 'tr', 0, '1');
+    t.stt.current.final('A.', 'tr', 0, 100, '1');
+    expect(t.indexed).toEqual([['p:a', 0], ['f:A.', 0]]);
+    expect(t.finals[0]!.speaker).toBe('1'); // the raw label passes through untouched
+    expect(t.partials[0]!.speaker).toBe('1');
+  });
+
+  it('a reconnect after a drop opens stream 1, then 2', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(500));
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.stt.streams).toHaveLength(2);
+    t.stt.current.final('B.', 'tr', 0, 100);
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(200);
+    t.stt.current.final('C.', 'tr', 0, 100);
+    expect(t.indexed.filter(([k]) => k.startsWith('f:'))).toEqual([['f:B.', 1], ['f:C.', 2]]);
+  });
+
+  it('failed open attempts do not use up an index', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(500));
+    t.stt.openError = err('STT_UNAVAILABLE', true);
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(100 + 200); // two failed attempts
+    t.stt.openError = null;
+    await vi.advanceTimersByTimeAsync(400);
+    t.stt.current.final('After.', 'tr', 0, 100);
+    expect(t.indexed.at(-1)).toEqual(['f:After.', 1]);
+  });
+
+  it('pause then resume (client detached and back) gives a new index', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(500));
+    await t.sup.pause();
+    t.sup.resume();
+    await vi.advanceTimersByTimeAsync(1);
+    t.stt.current.final('Back.', 'tr', 0, 100);
+    expect(t.indexed.at(-1)).toEqual(['f:Back.', 1]);
+  });
+
+  it('a late final of a draining stream keeps the old index while the new stream already has the next one', async () => {
+    const t = setup();
+    await t.started();
+    t.sup.write(pcm(1000));
+    const prior = t.stt.current;
+    const finish = deferred<void>();
+    const end = prior.end.bind(prior);
+    vi.spyOn(prior, 'end').mockImplementation(async () => {
+      await finish.promise;
+      prior.final('Late.', 'tr', 0, 900, '1');
+      await end();
+    });
+    const pausing = t.sup.pause();
+    t.sup.resume();
+    finish.resolve();
+    await pausing;
+    await vi.advanceTimersByTimeAsync(1);
+    t.stt.current.final('Fresh.', 'tr', 0, 100, '1');
+    expect(t.indexed.filter(([k]) => k.startsWith('f:'))).toEqual([['f:Late.', 0], ['f:Fresh.', 1]]);
+  });
+
+  it('rotation opens the next stream with the next index', async () => {
+    const t = setup({ rotateAfterMs: 10_000 });
+    await t.started();
+    t.sup.write(pcm(1000));
+    t.stt.current.onEndEmit = () => t.stt.current.final('Before.', 'tr', 0, 1000, '1');
+    await vi.advanceTimersByTimeAsync(10_001);
+    expect(t.stt.streams).toHaveLength(2);
+    t.stt.current.final('After.', 'tr', 0, 100, '1');
+    expect(t.indexed.filter(([k]) => k.startsWith('f:'))).toEqual([['f:Before.', 0], ['f:After.', 1]]);
+  });
+});
+
+describe('fallback options after STT_BAD_REQUEST on the first stream', () => {
+  const badRequest = { reason: 'error', error: { code: 'STT_BAD_REQUEST', message: 'bad', retryable: false } } as const;
+  const plain: SttStreamOptions = { languageHints: ['tr'], audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 }, maxEndpointDelayMs: 1000 };
+  function withFallback() {
+    const calls: ErrorInfo[] = [];
+    const t = setup({
+      streamOptions: { ...plain, diarization: true },
+      fallback: { streamOptions: { ...plain }, onFallback: (e) => calls.push(e) },
+    });
+    return { ...t, calls };
+  }
+
+  it('reopens once with the fallback options, replays the buffered audio into the new stream and gives it index 0', async () => {
+    const t = withFallback();
+    await t.started();
+    t.sup.write(pcm(300, 7));
+    t.stt.current.close(badRequest);
+    expect(t.sup.status).toBe('reconnecting');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(t.stt.streams).toHaveLength(2);
+    expect(t.stt.openOptions[0]).toMatchObject({ diarization: true });
+    expect('diarization' in t.stt.openOptions[1]!).toBe(false);
+    expect(total(t.stt.current.written)).toBe(300 * 32);
+    expect(t.stt.current.written[0]![0]).toBe(7);
+    expect(t.calls).toHaveLength(1);
+    expect(t.warnings).toEqual([]);
+    t.stt.current.final('Merhaba.', 'tr', 0, 100);
+    expect(t.indexed.at(-1)).toEqual(['f:Merhaba.', 0]);
+    expect(t.sup.status).toBe('connected');
+  });
+
+  it('a second STT_BAD_REQUEST ends in give-up (down + warning), without another reopen', async () => {
+    const t = withFallback();
+    await t.started();
+    t.stt.current.close(badRequest);
+    await vi.advanceTimersByTimeAsync(1);
+    t.stt.current.close(badRequest);
+    expect(t.sup.status).toBe('down');
+    expect(t.warnings).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(t.stt.streams).toHaveLength(2);
+    expect(t.calls).toHaveLength(1);
+  });
+
+  it('no fallback once a later stream (index > 0) is the one that fails', async () => {
+    const t = withFallback();
+    await t.started();
+    t.sup.write(pcm(200));
+    t.stt.current.drop();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.stt.streams).toHaveLength(2);
+    t.stt.current.close(badRequest);
+    expect(t.sup.status).toBe('down');
+    expect(t.calls).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(t.stt.streams).toHaveLength(2);
+  });
+
+  it('no fallback after a final was received', async () => {
+    const t = withFallback();
+    await t.started();
+    t.stt.current.final('A.', 'tr', 0, 100);
+    t.stt.current.close(badRequest);
+    expect(t.sup.status).toBe('down');
+    expect(t.calls).toHaveLength(0);
+  });
+
+  it('without fallback options the rejection gives up as before', async () => {
+    const t = setup();
+    await t.started();
+    t.stt.current.close(badRequest);
+    expect(t.sup.status).toBe('down');
   });
 });
