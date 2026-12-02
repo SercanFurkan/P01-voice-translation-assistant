@@ -8,7 +8,8 @@ import { ChromiumPdfRenderer } from '../src/export/pdf/chromium-renderer';
 import { resolveChromiumPath } from '../src/export/pdf/chromium-path';
 import { loadFontCss } from '../src/export/pdf/fonts';
 import { RenderQueue } from '../src/export/pdf/queue';
-import { PdfLaunchError, PdfQueueFullError, PdfUnavailableError } from '../src/export/pdf-renderer';
+import { errors } from 'playwright-core';
+import { PdfLaunchError, PdfQueueFullError, PdfTimeoutError, PdfUnavailableError } from '../src/export/pdf-renderer';
 import { SAMPLE_NOTES_TR, sampleView } from './helpers/sample';
 
 const probe = new ChromiumPdfRenderer({ executablePath: process.env.PDF_CHROMIUM_PATH ?? null });
@@ -64,7 +65,7 @@ describe.skipIf(chromiumPath === null)('ChromiumPdfRenderer smoke test (needs an
     }
   }, 60_000);
 
-  it('aborting closes the browser and rejects', async () => {
+  it('aborting rejects', async () => {
     const controller = new AbortController();
     const p = renderer.render(htmlFor('x'), controller.signal);
     p.catch(() => {});
@@ -211,6 +212,20 @@ describe('ChromiumPdfRenderer with an injected launcher', () => {
     const err = await r.render('<p/>', sig()).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(PdfLaunchError);
     expect((err as Error).message).toBe('PDF export is not available on this server');
+  });
+
+  it('a launch that runs into its timeout is always a retryable PdfTimeoutError (race with the service timer)', async () => {
+    for (let i = 0; i < 50; i++) {
+      const c = new AbortController();
+      // Hangs until its `timeout`, then rejects like Playwright; the service timer may fire just before or after.
+      const launcher = (o: { timeout: number }) =>
+        new Promise<never>((_, reject) => setTimeout(() => reject(new errors.TimeoutError(`launch timeout ${o.timeout}ms exceeded`)), o.timeout));
+      const r = new ChromiumPdfRenderer({ executablePath: exe, launcher: launcher as never });
+      if (i % 2) setTimeout(() => c.abort(), 5);
+      const err = await r.render('<p/>', c.signal, { timeoutMs: 5 }).catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(PdfTimeoutError);
+      expect(err).not.toBeInstanceOf(PdfLaunchError);
+    }
   });
 
   it('abort during launch: the browser is closed as soon as the launch resolves', async () => {

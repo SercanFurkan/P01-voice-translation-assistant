@@ -1,5 +1,5 @@
-import { chromium, type Browser } from 'playwright-core';
-import { PdfLaunchError, PdfUnavailableError, type PdfRenderer, type RenderOptions } from '../pdf-renderer';
+import { chromium, errors, type Browser } from 'playwright-core';
+import { PdfLaunchError, PdfTimeoutError, PdfUnavailableError, type PdfRenderer, type RenderOptions } from '../pdf-renderer';
 import { resolveChromiumPath } from './chromium-path';
 
 export interface ChromiumRendererOptions {
@@ -45,6 +45,7 @@ export class ChromiumPdfRenderer implements PdfRenderer {
     if (executablePath === null) throw new PdfUnavailableError();
     if (signal.aborted) throw new Error('Render aborted');
     const launch = this.options.launcher ?? ((o) => chromium.launch(o));
+    const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS);
     let browser: Browser;
     try {
       browser = await launch({
@@ -53,7 +54,10 @@ export class ChromiumPdfRenderer implements PdfRenderer {
         chromiumSandbox: this.options.sandbox ?? true,
         timeout: Math.max(1, options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS),
       });
-    } catch {
+    } catch (err) {
+      // The launch timeout equals the remaining budget, so it races the service timer: a launch that ran out of
+      // time (or whose job was aborted) is a retryable timeout, not an unusable Chromium.
+      if (signal.aborted || err instanceof errors.TimeoutError || Date.now() >= deadline) throw new PdfTimeoutError();
       // The Playwright message can contain paths and system details: it is dropped here, only the type survives.
       throw new PdfLaunchError();
     }
