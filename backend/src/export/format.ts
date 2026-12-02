@@ -59,6 +59,14 @@ export function languagePair(config: Pick<SessionConfig, 'sourceLanguage' | 'tar
   return `${languageLabel(config.sourceLanguage)} ${arrow} ${languageLabel(config.targetLanguage)}`;
 }
 
+/**
+ * Backslash-escape Markdown specials in a speaker name: backslash, `*`, `_`, backtick, `[`, `]`, `<`, `>`, `|`
+ * (ARCHITECTURE §15.5). Names are single-lined first.
+ */
+export function escapeMarkdown(text: string): string {
+  return singleLine(text).replace(/[\\*_`[\]<>|]/g, '\\$&');
+}
+
 /** Collapse line breaks so one segment is one line in the exports. */
 export function singleLine(text: string): string {
   return text.replace(/\s*[\r\n]+\s*/g, ' ').trim();

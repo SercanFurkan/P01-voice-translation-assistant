@@ -543,3 +543,54 @@ describe('logging', () => {
     h.session.dispose();
   });
 });
+
+describe('write race: a rename during the end flow is never overwritten by a stale render', () => {
+  it('transcript.md and transcript.txt on disk carry the name set while the end flow waited on the disk', async () => {
+    const h = await diarized({ translator: instantTranslator });
+    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    await tick();
+    let gateOpen!: () => void;
+    const gate = new Promise<void>((resolve) => (gateOpen = resolve));
+    const flush = h.store.flush.bind(h.store);
+    let first = true;
+    vi.spyOn(h.store, 'flush').mockImplementation(async (id) => {
+      if (first) {
+        first = false;
+        await gate; // the end flow is parked right where it used to hold a stale view
+      }
+      return flush(id);
+    });
+    const ending = h.session.end('user');
+    await tick(30);
+    expect(h.session.state).toBe('ended');
+    await h.session.renameSpeaker('spk-1', 'Ayşe');
+    gateOpen();
+    await ending;
+    await h.session.settled();
+    const dir = h.store.sessionDir(h.session.id);
+    expect(readFileSync(join(dir, 'transcript.md'), 'utf8')).toContain('**[00:00:00] Ayşe (tr)** Merhaba.');
+    expect(readFileSync(join(dir, 'transcript.txt'), 'utf8')).toContain('[00:00:00] Ayşe (tr) Merhaba.');
+    expect(JSON.parse(readFileSync(join(dir, 'speakers.json'), 'utf8')).speakers[0].displayName).toBe('Ayşe');
+    h.session.dispose();
+  });
+
+  it('a rename that lands while final notes are being written is in notes.md and the transcripts that follow', async () => {
+    const h = await diarized({ translator: instantTranslator });
+    h.stt.current.final('Merhaba.', 'tr', 0, 800, '1');
+    await tick();
+    h.notes.impl = async (req) =>
+      fakeNotes({
+        sessionId: req.sessionId,
+        language: req.language,
+        keyPoints: [{ text: 'Nokta', sourceSegmentIds: [], speakerIds: ['spk-1'] }],
+        coveredSegmentCount: 1,
+      });
+    await h.session.end('user');
+    await h.session.renameSpeaker('spk-1', 'Ayşe'); // while the notes run or right after
+    await h.session.settled();
+    const dir = h.store.sessionDir(h.session.id);
+    expect(readFileSync(join(dir, 'notes.md'), 'utf8')).toContain('- Nokta _(Ayşe)_');
+    expect(readFileSync(join(dir, 'transcript.md'), 'utf8')).toContain('Ayşe (tr)');
+    h.session.dispose();
+  });
+});
