@@ -43,6 +43,7 @@ function setup(opts: { intervalMs?: number; minNew?: number } = {}) {
     startedAt: new Date(clock.t),
     state: () => state.value,
     segments: () => state.segments,
+    speakers: () => [],
     previous: () => state.draft,
     accept: (n) => {
       if (!state.acceptOk) return false;

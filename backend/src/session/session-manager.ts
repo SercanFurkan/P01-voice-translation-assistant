@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { ConsentRecord, LanguageCode, SessionConfigInput, SessionId, SpeechServices } from '@p01/shared';
+import type { ConsentRecord, LanguageCode, SessionConfigInput, SessionId, SpeakerId, SpeechServices } from '@p01/shared';
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
 import type { SessionStore } from '../storage/session-store';
-import { Session } from './session';
+import { Session, type SpeakerChangeResult } from './session';
 import type { SessionView } from './view';
 import type { ClientSink } from './types';
 
@@ -82,6 +82,22 @@ export class SessionManager {
     const session = await this.getOrRestore(id);
     if (this.shuttingDown) return 'shutting_down';
     return session ? session.requestNotesLanguage(language as LanguageCode) : 'not_found';
+  }
+
+  /** PATCH /speakers/:speakerId. `name` is unvalidated input for the registry (null = reset). */
+  async renameSpeaker(id: SessionId, speakerId: SpeakerId, name: string | null): Promise<SpeakerChangeResult | NotesActionFailure> {
+    if (this.shuttingDown) return 'shutting_down';
+    const session = await this.getOrRestore(id);
+    if (this.shuttingDown) return 'shutting_down';
+    return session ? session.renameSpeaker(speakerId, name) : 'not_found';
+  }
+
+  /** POST /speakers/merge. */
+  async mergeSpeakers(id: SessionId, from: readonly SpeakerId[], into: SpeakerId): Promise<SpeakerChangeResult | NotesActionFailure> {
+    if (this.shuttingDown) return 'shutting_down';
+    const session = await this.getOrRestore(id);
+    if (this.shuttingDown) return 'shutting_down';
+    return session ? session.mergeSpeakers(from, into) : 'not_found';
   }
 
   /**

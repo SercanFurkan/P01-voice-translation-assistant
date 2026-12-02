@@ -1,0 +1,30 @@
+{
+  "name": "two speakers take turns; the open label flips in partials and settles in finals",
+  "messages": [
+    { "tokens": [
+      {"text":"Merhaba","start_ms":0,"end_ms":400,"confidence":0.9,"is_final":false,"language":"tr","speaker":"2"}
+    ] },
+    { "tokens": [
+      {"text":"Merhaba","start_ms":0,"end_ms":400,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" herkese","start_ms":400,"end_ms":900,"confidence":0.9,"is_final":false,"language":"tr","speaker":"1"}
+    ] },
+    { "tokens": [
+      {"text":" herkese","start_ms":400,"end_ms":900,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" günaydın","start_ms":900,"end_ms":1400,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":".","start_ms":1400,"end_ms":1410,"confidence":0.9,"is_final":true,"language":"tr"},
+      {"text":" Günaydın","start_ms":1600,"end_ms":2100,"confidence":0.9,"is_final":false,"language":"tr","speaker":"2"}
+    ] },
+    { "tokens": [
+      {"text":" Günaydın","start_ms":1600,"end_ms":2100,"confidence":0.9,"is_final":true,"language":"tr","speaker":"2"},
+      {"text":" Ayşe","start_ms":2100,"end_ms":2500,"confidence":0.9,"is_final":true,"language":"tr","speaker":"2"},
+      {"text":"<end>","is_final":true}
+    ] }
+  ],
+  "expected": [
+    {"type":"partial","event":{"text":"Merhaba","language":"tr","startMs":0,"speaker":"2"}},
+    {"type":"partial","event":{"text":"Merhaba herkese","language":"tr","startMs":0,"speaker":"1"}},
+    {"type":"final","event":{"text":"Merhaba herkese günaydın.","language":"tr","startMs":0,"endMs":1410,"confidence":0.9,"speaker":"1"}},
+    {"type":"partial","event":{"text":"Günaydın","language":"tr","startMs":1600,"speaker":"2"}},
+    {"type":"final","event":{"text":"Günaydın Ayşe","language":"tr","startMs":1600,"endMs":2500,"confidence":0.9,"speaker":"2"}}
+  ]
+}

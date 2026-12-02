@@ -9,6 +9,7 @@ import {
   type NotesInfo,
   type LanguageCode,
   type ServerMessage,
+  type ServerMessageV3,
   type ServiceHealth,
   type SessionConfig,
   type SessionConfigInput,
@@ -18,6 +19,9 @@ import {
   type SegmentId,
   type SegmentSource,
   type SessionEndedMessage,
+  type Speaker,
+  type SpeakerId,
+  type SpeakerOrigin,
   type SttConnectionStatus,
   type SttFinalEvent,
   type SttPartialEvent,
@@ -29,6 +33,7 @@ import type { AppConfig } from '../config';
 import { AppError, errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
+import { SpeakerRegistry, type MergeResult, type RenameResult, type SpeakersFile } from '../speakers/registry';
 import { renderTranscriptMarkdown } from '../export/transcript-md';
 import { renderTranscriptText } from '../export/transcript-txt';
 import type { SessionStore } from '../storage/session-store';
@@ -86,7 +91,10 @@ export function downloadsFor(id: SessionId): TranscriptDownloads {
 }
 
 /** Apply defaults (§12.3 notes languages rule) and the server feature flags. Throws UNSUPPORTED_LANGUAGE (fatal). */
-export function resolveConfig(input: SessionConfigInput, flags: { translatePartials: boolean; liveNotes: boolean }): SessionConfig {
+export function resolveConfig(
+  input: SessionConfigInput,
+  flags: { translatePartials: boolean; liveNotes: boolean; diarization: boolean },
+): SessionConfig {
   const notes = resolveNotesLanguages(input.notesLanguages, input);
   if (!notes.ok) throw new AppError('UNSUPPORTED_LANGUAGE', notes.reason);
   return {
@@ -97,12 +105,19 @@ export function resolveConfig(input: SessionConfigInput, flags: { translateParti
     audioSources: input.audioSources,
     translatePartials: flags.translatePartials,
     liveNotes: flags.liveNotes,
+    // The per-session value only exists on v3 (the parser drops it on v2); otherwise the server default applies.
+    diarization: input.diarization ?? flags.diarization,
   };
 }
 
 export function formatSegmentId(n: number): SegmentId {
   return `seg-${String(n).padStart(6, '0')}`;
 }
+
+/** Result of {@link Session.renameSpeaker} / {@link Session.mergeSpeakers}. */
+export type SpeakerChangeResult =
+  | { ok: true; changed: boolean; speakers: Speaker[]; notesStale: boolean }
+  | { ok: false; code: Extract<RenameResult, { ok: false }>['code'] | Extract<MergeResult, { ok: false }>['code']; reason: string };
 
 /** Result of {@link Session.retryTranslation}. */
 export type RetryResult = { ok: true } | { ok: false; error: ErrorInfo };
@@ -137,6 +152,9 @@ export class Session {
   readonly segments: TranscriptSegment[] = [];
   /** The currently open partial (last non-empty), or null. */
   partial: TranscriptPartial | null = null;
+
+  /** Speakers of this session (labels bound per STT stream, names, merges). */
+  readonly speakers: SpeakerRegistry;
 
   private sink: ClientSink | null;
   private supervisor: SttSupervisor | null = null;
@@ -177,6 +195,7 @@ export class Session {
     this.config = restore ? restore.config : resolveConfig(input, deps.config);
     this.sink = sink;
     this.log = deps.log.child({ sessionId: this.id });
+    this.speakers = restore ? restoreRegistry(restore, this.log) : new SpeakerRegistry({ log: this.log });
     this.queue = new TranslationQueue(deps.config.translationConcurrency);
     this.liveNotesHealth = this.config.liveNotes ? 'ok' : 'off';
     this.notes = new NotesCoordinator({
@@ -186,6 +205,8 @@ export class Session {
         startedAt: this.startedAt,
         endedAt: () => this.endedAt,
         segments: () => this.segments,
+        speakers: () => this.speakers.list(),
+        speakersRevision: () => this.speakers.revision,
         send: (m) => this.send(m),
         persist: () => this.persistNotes(),
         persistLive: () => this.persistLiveNotes(),
@@ -204,6 +225,7 @@ export class Session {
               startedAt: this.startedAt,
               state: () => this.state,
               segments: () => this.segments,
+              speakers: () => this.speakers.list(),
               previous: () => this.notes.liveNotes(),
               accept: (n) => this.notes.acceptLive(n),
               persist: () => this.notes.persistLive(),
@@ -227,7 +249,7 @@ export class Session {
       this.state = restore.state;
       this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
       this.endReason = restore.endReason;
-      this.notes.restore(restore.notes, restore.finalNotes, restore.liveNotes);
+      this.notes.restore(restore.notes, restore.finalNotes, restore.liveNotes, restore.notesSpeakersRevision ?? null);
       this.liveNotesHealth = 'off'; // a restored session never produces live drafts
       for (const seg of restore.segments) {
         this.segments.push(seg);
@@ -249,31 +271,19 @@ export class Session {
 
   /** Open the STT stream, then announce the session. Throws an ErrorInfo-shaped error on failure. */
   async open(): Promise<void> {
-    const { config, services } = this.deps;
-    const hints = this.config.bidirectional
-      ? [this.config.sourceLanguage, this.config.targetLanguage]
-      : [this.config.sourceLanguage];
-    this.supervisor = new SttSupervisor({
-      provider: services.stt,
-      streamOptions: {
-        languageHints: hints,
-        audio: AUDIO_FORMAT,
-        maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
-        clientReferenceId: this.id,
-      },
-      events: {
-        onPartial: (e) => this.onSttPartial(e),
-        onFinal: (e) => this.onSttFinal(e),
-        onStatus: (status) => {
-          this.sttStatus = status;
-          if (this.announced) this.sendStatus();
-        },
-        onWarning: (error) => this.send({ type: 'error', fatal: false, error }),
-      },
-      log: this.log,
-      ...this.deps.supervisor,
-    });
-    await this.supervisor.start();
+    const { services } = this.deps;
+    this.supervisor = this.createSupervisor(this.config.diarization === true);
+    try {
+      await this.supervisor.start();
+    } catch (err) {
+      // A model or account without speaker labels must never block a meeting: retry once without diarization.
+      if (this.config.diarization !== true || toErrorInfo(err).code !== 'STT_BAD_REQUEST') throw err;
+      this.log.warn('speech service rejected speaker labels, continuing without diarization');
+      await this.supervisor.abort();
+      this.config.diarization = false;
+      this.supervisor = this.createSupervisor(false);
+      await this.supervisor.start();
+    }
     this.armMaxDuration();
     this.liveScheduler?.start();
     void this.deps.store.init(this.view());
@@ -288,6 +298,54 @@ export class Session {
     });
     this.announced = true;
     this.sendStatus();
+  }
+
+  private createSupervisor(diarization: boolean): SttSupervisor {
+    const { config, services } = this.deps;
+    const hints = this.config.bidirectional
+      ? [this.config.sourceLanguage, this.config.targetLanguage]
+      : [this.config.sourceLanguage];
+    const baseOptions = {
+      languageHints: hints,
+      audio: AUDIO_FORMAT,
+      maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
+      clientReferenceId: this.id,
+    };
+    return new SttSupervisor({
+      provider: services.stt,
+      // The provider may accept the connection and only then reject the speaker labels (STT_BAD_REQUEST on close).
+      ...(diarization
+        ? {
+            fallback: {
+              streamOptions: baseOptions,
+              // Like the early path (openStream rejected): nothing is sent, the meeting simply runs without speakers.
+              onFallback: (error: ErrorInfo) => {
+                this.config.diarization = false;
+                this.log.warn('speech service rejected speaker labels after connecting, continuing without diarization', { code: error.code });
+              },
+            },
+          }
+        : {}),
+      streamOptions: {
+        languageHints: hints,
+        audio: AUDIO_FORMAT,
+        maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
+        clientReferenceId: this.id,
+        // Only present when on, so the options (and the provider's start message) stay as before otherwise.
+        ...(diarization ? { diarization: true } : {}),
+      },
+      events: {
+        onPartial: (e, streamIndex) => this.onSttPartial(e, streamIndex),
+        onFinal: (e, streamIndex) => this.onSttFinal(e, streamIndex),
+        onStatus: (status) => {
+          this.sttStatus = status;
+          if (this.announced) this.sendStatus();
+        },
+        onWarning: (error) => this.send({ type: 'error', fatal: false, error }),
+      },
+      log: this.log,
+      ...this.deps.supervisor,
+    });
   }
 
   /** Milliseconds of audio received so far (byte count / 32). */
@@ -354,6 +412,7 @@ export class Session {
       finalNotes: this.notes.finalNotes(),
       services: this.deps.services.modes,
       downloads: downloadsFor(this.id),
+      speakers: this.speakers.list(),
     });
     // After the snapshot, so the client sees "snapshot, status(reconnecting), status(connected)".
     if (wasDetached) this.supervisor?.resume();
@@ -393,7 +452,7 @@ export class Session {
     this.send(this.statusMessage());
   }
 
-  send(message: ServerMessage): void {
+  send(message: ServerMessageV3): void {
     this.sink?.send(message);
   }
 
@@ -410,7 +469,7 @@ export class Session {
     return this.openSegmentId;
   }
 
-  protected onSttPartial(event: SttPartialEvent): void {
+  protected onSttPartial(event: SttPartialEvent, streamIndex = 0): void {
     if (!this.acceptsStt) return;
     const text = event.text.trim();
     if (text === '') {
@@ -431,12 +490,15 @@ export class Session {
     }
     const segmentId = this.allocateSegmentId();
     this.partialRevision++;
+    // Partials never create speakers (unstable labels): only a label already bound in this stream is shown.
+    const speakerId = this.config.diarization === true && event.speaker !== undefined ? this.speakers.lookup(streamIndex, event.speaker) : null;
     this.partial = {
       segmentId,
       revision: this.partialRevision,
       text,
       language: event.language,
       startMs: event.startMs,
+      ...(speakerId !== null ? { speakerId } : {}),
     };
     this.send({ type: 'transcript.partial', ...this.partial });
     this.scheduleDraft();
@@ -489,7 +551,7 @@ export class Session {
     }
   }
 
-  protected onSttFinal(event: SttFinalEvent): void {
+  protected onSttFinal(event: SttFinalEvent, streamIndex = 0): void {
     if (!this.acceptsStt) return;
     const text = event.text.trim();
     if (text === '') {
@@ -502,6 +564,20 @@ export class Session {
     this.partialRevision = 0;
     this.partial = null;
     this.cancelDraft();
+
+    // Ordering rule (§17.3): bind the label, persist speakers.json, announce it, and only then append and send the
+    // segment that references it. All of this is synchronous, so no other message can slip in between.
+    let speakerId: SpeakerId | undefined;
+    if (this.config.diarization === true && event.speaker !== undefined) {
+      const bound = this.speakers.bindFinal(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs));
+      if (bound) {
+        speakerId = bound.id;
+        if (bound.created) {
+          this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
+          this.announceSpeakers();
+        }
+      }
+    }
 
     const plan = planTranslation(event.language, this.config);
     const segment: TranscriptSegment = {
@@ -516,6 +592,7 @@ export class Session {
         ? { status: 'pending', language: plan.targetLanguage, text: null }
         : { status: 'skipped', language: this.config.targetLanguage, text: null },
       finalizedAt: new Date().toISOString(),
+      ...(speakerId !== undefined ? { speakerId } : {}),
     };
     this.segments.push(segment);
     this.segmentsById.set(segment.id, segment);
@@ -658,6 +735,9 @@ export class Session {
       finalNotes: this.notes.finalNotes(forDisk),
       ...(this.ownerId ? { ownerId: this.ownerId } : {}),
       ...(this.consent ? { consent: this.consent } : {}),
+      speakers: this.speakers.list(),
+      speakersRevision: this.speakers.revision,
+      ...(this.notes.generatedRevision !== null ? { notesSpeakersRevision: this.notes.generatedRevision } : {}),
     };
   }
 
@@ -754,11 +834,16 @@ export class Session {
   /** Write the segment log (if earlier writes failed), transcripts and session.json; waits for the disk. */
   private async persistFinal(): Promise<void> {
     const store = this.deps.store;
-    const view = this.view(true);
     await store.flush(this.id);
-    if (store.isDirty(this.id)) await store.rewriteSegments(this.id, view.segments);
-    await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
-    await store.writeRecord(view);
+    if (store.isDirty(this.id)) {
+      await store.rewriteSegments(this.id, this.view(true).segments);
+      if (this.speakers.size > 0) await store.writeSpeakers(this.id, this.speakers.toFile()); // an earlier write may have failed
+    }
+    // No await between rendering and enqueueing: a rename that lands while we wait on the disk is rendered by its own
+    // write, which is queued behind these and therefore wins (ARCHITECTURE §17.5, write race fix).
+    const view = this.view(true);
+    void store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
+    void store.writeRecord(view);
     await store.flush(this.id);
     if (store.isDirty(this.id)) this.notifyStorageFailure();
   }
@@ -803,19 +888,89 @@ export class Session {
   /** notes.json + notes.md + transcripts + session.json (after every final-notes state change). */
   private async persistNotes(): Promise<void> {
     const store = this.deps.store;
+    // Everything is rendered and enqueued in one synchronous block (write race fix).
     const view = this.view(true);
     const selection = selectNotes(view, 'all');
-    await store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes }, selection ? renderNotesDocument(view, selection) : null);
-    await store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
-    await store.writeRecord(view);
+    void store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes, ...notesRev(view) }, selection ? renderNotesDocument(view, selection) : null);
+    void store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
+    void store.writeRecord(view);
     await store.flush(this.id);
   }
 
   /** notes.json only (a live draft changed). */
   private async persistLiveNotes(): Promise<void> {
     const view = this.view(true);
-    await this.deps.store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes });
+    void this.deps.store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes, ...notesRev(view) });
     await this.deps.store.flush(this.id);
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Speakers (ARCHITECTURE §17.5)                                       */
+  /* ------------------------------------------------------------------ */
+
+  /** Persist the registry (rendered right now) and tell the client, synchronously: used while speech is flowing. */
+  private announceSpeakers(): void {
+    void this.deps.store.writeSpeakers(this.id, this.speakers.toFile());
+    this.sendSpeakers();
+  }
+
+  private sendSpeakers(): void {
+    this.send({ type: 'speakers.update', sessionId: this.id, speakers: this.speakers.list() });
+  }
+
+  /** True when a ready or pending final variant was generated from an older speakers revision (ARCHITECTURE §17). */
+  private get notesStale(): boolean {
+    return this.notes.isStale(this.speakers.revision);
+  }
+
+  /**
+   * After a REST change, in order: speakers.json written (awaited), speakers.update pushed, and for an ended
+   * session the transcripts and notes.md re-rendered and written (awaited). Never rejects: a failed write is the
+   * store's STORAGE_FAILED warning path.
+   */
+  private async speakersChanged(): Promise<void> {
+    const store = this.deps.store;
+    await store.writeSpeakers(this.id, this.speakers.toFile());
+    this.sendSpeakers();
+    if (!this.hasEnded) return;
+    const view = this.view(true);
+    const selection = selectNotes(view, 'all');
+    const writes = [store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view))];
+    if (selection) {
+      writes.push(store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes, ...notesRev(view) }, renderNotesDocument(view, selection)));
+    }
+    await Promise.all(writes);
+  }
+
+  private async finishSpeakerChange(changed: boolean): Promise<SpeakerChangeResult> {
+    if (changed) await this.speakersChanged();
+    return { ok: true, changed, speakers: this.speakers.list(), notesStale: this.notesStale };
+  }
+
+  /** PATCH /speakers/:id. A string sets a manual name, null resets to the automatic one. */
+  async renameSpeaker(id: SpeakerId, name: string | null): Promise<SpeakerChangeResult> {
+    const result = this.speakers.rename(id, name);
+    if (!result.ok) return result;
+    this.log.info('speaker renamed', { speakerId: id });
+    return this.finishSpeakerChange(result.changed);
+  }
+
+  /** POST /speakers/merge. Permanent. */
+  async mergeSpeakers(from: readonly SpeakerId[], into: SpeakerId): Promise<SpeakerChangeResult> {
+    const result = this.speakers.merge(from, into);
+    if (!result.ok) return result;
+    this.log.info('speakers merged', { into, count: new Set(from).size });
+    return this.finishSpeakerChange(result.changed);
+  }
+
+  /**
+   * Automatic naming (meeting page names, channel hints). Never overwrites a manual name, also not when it races with
+   * a rename: both go through the registry, which decides by origin. Persists and announces without waiting.
+   */
+  autoNameSpeaker(id: SpeakerId, name: string, origin: Extract<SpeakerOrigin, 'platform' | 'channel'>): boolean {
+    const changed = this.speakers.autoName(id, name, origin);
+    if (changed) this.announceSpeakers();
+    return changed;
   }
 
   /** Number of translations still queued or running (tests / drain). */
@@ -827,4 +982,22 @@ export class Session {
   get pipelineLatencies(): readonly number[] {
     return this.pipelineSamples;
   }
+}
+
+/** The optional notes.json field carrying the speakers revision of the final notes. */
+function notesRev(view: SessionView): { speakersRevision?: number } {
+  return view.notesSpeakersRevision !== undefined ? { speakersRevision: view.notesSpeakersRevision } : {};
+}
+
+/** The registry of a session rebuilt from disk (the store hands over the full state; a bare view gets a best-effort one). */
+function restoreRegistry(view: SessionView, log: Logger): SpeakerRegistry {
+  const file =
+    view.speakerState ??
+    ({
+      version: 1,
+      revision: view.speakersRevision,
+      speakers: view.speakers.map((sp) => ({ ...sp, baseOrigin: sp.origin === 'channel' ? ('channel' as const) : ('diarization' as const) })),
+      bindings: {},
+    } satisfies SpeakersFile);
+  return SpeakerRegistry.fromFile(file, [], { log });
 }

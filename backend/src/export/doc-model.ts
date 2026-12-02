@@ -17,7 +17,7 @@ import { selectNotes, sourceTimeMs } from './notes-md';
 
 export type TextDir = 'ltr' | 'rtl';
 
-/** Speaker names by segment id. Issue #4 provides the real one; until then the route passes null. */
+/** Speaker names by segment id (`exportSpeakerDirectory` in speakers/resolve.ts); null for sessions without speakers. */
 export interface SpeakerDirectory {
   /** Bumps when a speaker is renamed (cache key). */
   version: number;

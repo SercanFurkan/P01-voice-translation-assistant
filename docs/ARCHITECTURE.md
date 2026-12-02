@@ -3,6 +3,7 @@
 Owner: **architect**. Status: v1 (MVP, implemented) 2026-11-20 · **v2 "Smart meeting notes" (§12) approved by the user
 2026-11-23; contract applied to `protocol.ts` (task C0), implementation in progress on branch `feat/notes-redesign`.**
 Where §1–§11 and §12 disagree, **§12 wins**. Sections that v2 replaces are marked "→ v2: §12…".
+**v3 "Speakers" (§17): implemented 2026-12-02, real-service eval pending, for issue #4.** Additive; the server speaks v2 and v3, v2 clients are unchanged.
 Shared contract (source of truth for every interface): **`shared/src/protocol.ts`** (package `@p01/shared`).
 Decisions and their rationale: `docs/DECISIONS.md`. Env template: `docs/env.example` (to be copied to `/.env.example`).
 
@@ -182,6 +183,8 @@ Ownership is **disjoint**: every path has exactly one owner role. Don't edit pat
 │   ├── src/session/                SessionManager, Session, TranslationQueue, SttSupervisor (reconnect), AudioRingBuffer
 │   ├── src/storage/                SessionStore (session.json, segments.jsonl, transcript/summary files)
 │   ├── src/export/                 transcript-md.ts, transcript-txt.ts, summary-md.ts (pure functions)
+│   ├── src/speakers/               (v3, §17) speaker registry, resolve helpers, name rules, optional mic/tab attributor
+│   ├── scripts/                    (v3, §17.9 KB6) manual real-key tools, not in npm test
 │   └── test/
 ├── frontend/               frontend  @p01/frontend
 │   ├── package.json, tsconfig.json, vite.config.ts, vitest.config.ts, index.html
@@ -341,7 +344,8 @@ Defined in `protocol.ts` §9: `SttProvider`/`SttStream`/`SttStreamHandlers`, `Tr
   (endpoint) and `<fin>` (after `{"type":"finalize"}`) are boundaries and never part of the text. Send a keepalive control message when no audio
   has been sent for > 10 s (limit 40 s). Check the exact JSON on the "Connection keepalive" docs page. Graceful end: send an empty **text** frame,
   then wait for `finished: true`. Error JSON `{error_code, error_message}` is followed by a close. Max 300 min per stream, so the backend
-  rotates the stream proactively at 280 min (§9.2 path, no user-visible gap). Diarization is off (post-MVP; manual finalize hurts it anyway).
+  rotates the stream proactively at 280 min (§9.2 path, no user-visible gap). Diarization is off unless `SttStreamOptions.diarization`
+  is set (→ v3: `DIARIZATION` env, default `false`, per-session override; Soniox flag, assembler and mock rules in §17.4).
 - **Mocks (speech):** deterministic and offline. `MockSttProvider` turns received audio duration into scripted sentences, alternating TR and EN
   from a fixed script. It emits word-by-word partials every ~300 ms of audio and a final every ~3 s of audio, independent of audio content. It
   honours `MockFaults`. `MockTranslator` returns `"[<tgt>] <text>"` after `translateDelayMs` (default 50 ms), with streaming partials.
@@ -457,6 +461,7 @@ data/sessions/<sessionId>/
   summary.md          rendered summary
 ```
 → v2: `summary.json`/`summary.md` are no longer written; `notes.json`/`notes.md` replace them, and old files are read-only (§12.7).
+→ v3: `speakers.json` (atomic write) and an optional `speakerId` in segment events (§17.5); folders without it load unchanged.
 Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
 
 ---
@@ -464,6 +469,7 @@ Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan
 ## 10. Post-MVP hooks (not designed in detail; the MVP must not block them)
 - **TTS of translations:** a new server message `translation.audio` (or client-side `speechSynthesis`) keyed by `segmentId`.
 - **Speaker diarization:** Soniox `enable_speaker_diarization` → an optional `speaker` field on `TranscriptSegment` (additive change).
+  → v3: designed in §17 (`speakerId` + a session speaker list, protocol v3).
   Per-source streams (mic vs tab) → `SegmentSource` already exists; needs protocol v2 audio framing.
 - **Desktop app:** wraps the same frontend (e.g. Electron/Tauri) and feeds system audio into the same `/ws` protocol.
 - **Past meetings:** `GET /api/sessions` over `data/sessions/*`.
@@ -1285,11 +1291,11 @@ ExportDocument {
 SpeakerDirectory { version: number; nameFor(segmentId: string): string | null }
 ```
 `dir` is `rtl` for `ar`, else `ltr`. HTML, DOCX and the Markdown transcript parts all consume this model; no layout logic is duplicated.
-Speakers are null until issue #4; key moments (issue #10) are not modelled yet.
+Speakers come from the §17 registry (`exportSpeakerDirectory`: current root names by segment id; null without speakers); key moments (issue #10) are not modelled yet.
 
 ### 13.5 ZIP (NotebookLM preset) file list, in this order
 1. `README.txt`: short English + Turkish how-to (NotebookLM → notebook → Add source → upload the `.md` files; the 500,000-word per-source limit and why transcripts may be split).
-2. `metadata.json`: `ExportBundleMetadata` (`schemaVersion: 1`, `sessionId`, `startedAt`/`endedAt` ISO, `durationMs`, `languages`, `notesLanguages`, `speakers` display names (empty until #4), `appVersion`).
+2. `metadata.json`: `ExportBundleMetadata` (`schemaVersion: 1`, `sessionId`, `startedAt`/`endedAt` ISO, `durationMs`, `languages`, `notesLanguages`, `speakers` display names (current names, §17; empty without speakers), `appVersion`).
 3. `notes-<lang>.md` per selected variant (draft fallback included, named by its language). Byte-identical to `GET /notes?format=md&lang=<lang>` (the same `renderNotesDocument`).
 4. `transcript-<lang>.md` per session language (only `L` for `lang=L`); `transcript-<lang>-1.md`, `-2`, … only when over budget, each header gets `- Part n of N`.
 
@@ -1319,8 +1325,8 @@ and 50 MB of UTF-8, split only between segment lines, never inside one.
 In-memory LRU: max 32 entries and 64 MB. Only for sessions in state `ended` or `failed`.
 Key = (sessionId, format, lang, canonical sorted include, preset, `notesVersion`, `speakersVersion`).
 `notesVersion` is derived (no such field exists): a short hash over each final variant's language + `generatedAt` + model,
-the live draft's `generatedAt`, the variant statuses and `segments.length`. `speakersVersion` is `0` until #4
-(`TODO(#4)`; a rename bumps it). Regenerating notes changes the key (= invalidation); a session's entries whose key
+the live draft's `generatedAt`, the variant statuses and `segments.length`. `speakersVersion` is the session's
+`speakersRevision` (§17; `0` without speakers; a rename or merge bumps it). Regenerating notes changes the key (= invalidation); a session's entries whose key
 no longer matches are also evicted.
 
 ### 13.8 Logging
@@ -1529,6 +1535,9 @@ Status: **phase C implemented, phase B module and phase A timeline ready, the re
 Phase A (content scripts, `meeting.info` / `meeting.participants` / `meeting.speaking`) builds on protocol v3 and its
 negotiation from issue #4, which does not exist yet. Phase D (calendar) is split into its own issue, as suggested on #3.
 
+Update: issue #4 has landed. Protocol v3 (negotiation, `speakers.update`, the speaker registry and the speaker REST
+routes) is now available, see §17; wiring the name mapper and the `meeting.*` messages to it is still open here.
+
 ### 16.1 Recording notice and consent (phase C, done)
 
 - Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-02.1`), Turkish and English; other
@@ -1563,3 +1572,607 @@ Calling it every 10 finals and at the end, and emitting `speakers.update`, comes
 Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
 `meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
 participant names with the session (#6).
+
+---
+
+## 17. Speakers (protocol v3): status **implemented 2026-12-02 (feature/b2-speakers); real-service eval pending user approval** (issue #4)
+
+§14 covers accounts and session ownership (every speaker route follows its §14.4 ownership rule), §15 the browser
+extension and §16 meeting awareness. Rationale, Soniox facts, prices and the eval plan are in `DECISIONS.md` §7. This
+section is the contract and the plan. Where §1–§16 and §17 disagree, **§17 wins** for speakers.
+
+Goal: Soniox labels every token with a speaker. We carry those labels from the STT stream to the live view (v3 clients),
+the transcript exports and the notes ("Ayşe will send the budget on Friday"), without changing anything for v2 clients.
+It must work on real meetings: real-time labels are unstable before they settle, Soniox restarts its numbering on every
+new stream (reconnect, resume after a client drop, the 280-min rotation), and real-time diarization is less accurate
+than offline diarization. The default (`DIARIZATION=false`) changes only after the real eval in §17.6 is approved and run.
+
+### 17.1 Versioning and negotiation
+- The server speaks **v2 and v3**. `session.start` and `session.resume` carry `protocolVersion`; the server accepts
+  any value in `SUPPORTED_PROTOCOL_VERSIONS = [2, 3]`, anything else is fatal `UNSUPPORTED_PROTOCOL_VERSION`
+  (message: "server speaks 2 and 3"). Each **connection** remembers the version of its first successful
+  `session.start`/`session.resume`. A session can be resumed over a different version than it was started with:
+  the version belongs to the socket, not to the session.
+- Until a connection has a version (errors before start), it is treated as v2.
+- **`PROTOCOL_VERSION` stays `2`** and a new `LATEST_PROTOCOL_VERSION = 3` is added (deviation D1, §17.10). The web
+  frontend sends `PROTOCOL_VERSION` from `@p01/shared`; if that constant became 3, the unchanged web app would declare
+  v3 without understanding it. So the web app keeps speaking v2 unchanged. Clients that understand v3 (the extension,
+  the web app after #14) send `LATEST_PROTOCOL_VERSION`. When every first-party client speaks v3, the architect sets
+  `PROTOCOL_VERSION = 3` (one line). A v3 client talking to an older v2-only server gets `UNSUPPORTED_PROTOCOL_VERSION`
+  and may retry with 2 (`GET /api/config` → `protocolVersion` tells it the server's newest version).
+- **v2 projection (server side, `backend/src/ws/v2-projection.ts`).** Every outgoing message passes through
+  `toV2(message: ServerMessageV3): ServerMessage | null` on v2 connections:
+  - Types not in `V2_SERVER_MESSAGE_TYPES` (e.g. `speakers.update`, later #3/#10 messages) → dropped.
+  - Every v2 type is **rebuilt by whitelist** into its v2 shape (explicit object literals typed as the v2 types), not
+    by deleting known v3 keys. Fields added later by #3/#10 on v2 message types are stripped automatically.
+    Nested shapes rebuilt: `SessionConfig` (7 v2 keys), `TranscriptSegment` + `SegmentTranslation` + `ErrorInfo`,
+    `TranscriptPartial`, `MeetingNotes` (incl. `keywords?`) + `NoteItem {text, sourceSegmentIds}` +
+    `ActionItem {owner, task, due, sourceSegmentIds}`, `NotesInfo`, `ServiceModes`, `TranscriptDownloads`.
+    Removed by construction: `speakerId`, `config.diarization`, `snapshot.speakers`, `speakerIds`, `ownerSpeakerId`.
+  - v3 connections get the message unchanged.
+- **REST is not versioned.** REST bodies only gain optional fields (e.g. `ownerSpeakerId` in `GET /notes`). v2 clients
+  ignore unknown JSON fields (the web app reads fields by name). New routes are new paths.
+- `GET /api/config` reports `protocolVersion: LATEST_PROTOCOL_VERSION` (3), `supportedProtocolVersions: [2, 3]` and
+  `features.diarization` (the server default).
+- **Behaviour for v2 clients:** with `DIARIZATION=true` a v2 session still runs diarization (the env default applies;
+  v2 can't send `config.diarization`). The live view shows nothing new, but `transcript.md/.txt`, `notes.md` and the
+  notes owners carry the speakers. That is intended.
+
+### 17.2 `protocol.ts` changes (exact; task K0, architect)
+Additive only. Nothing the web frontend uses is renamed, and the v2 unions are **not** widened (deviation D2: the
+frontend's `sessionReducer` switches over `ServerMessage` with a declared return type and no `default`, so a new union
+member would break its typecheck with TS2366). New v3 messages live in the new `*V3` unions.
+
+```ts
+/* header: "protocol v3 (speakers), backward compatible with v2" */
+
+/* §1 */
+/** Version a client of this build sends by default. Stays 2 until every first-party client handles v3 (ARCHITECTURE §17.1). */
+export const PROTOCOL_VERSION = 2 as const;
+/** Newest version the server speaks. v3 = speakers (ARCHITECTURE §17). */
+export const LATEST_PROTOCOL_VERSION = 3 as const;
+/** Versions accepted in session.start / session.resume. */
+export const SUPPORTED_PROTOCOL_VERSIONS = [2, 3] as const;
+export type ProtocolVersion = (typeof SUPPORTED_PROTOCOL_VERSIONS)[number];   // was: typeof PROTOCOL_VERSION
+
+/* §3 */
+/** audio.levels (v3, optional hint, ARCHITECTURE §17.7). */
+export const AUDIO_LEVELS_FRAME_MS = 100;
+export const MAX_AUDIO_LEVELS_PER_MESSAGE = 50;
+/** dBFS floor; also means "no signal / source not captured". Levels are integers in [-100, 0]. */
+export const AUDIO_LEVEL_MIN_DBFS = -100;
+/** dBFS ceiling (full scale). */
+export const AUDIO_LEVEL_MAX_DBFS = 0;
+
+/* §5 */
+/** Session-scoped speaker id "spk-<n>" (n = Speaker.ordinal). Opaque to clients: never parse it. */
+export type SpeakerId = string;
+/**
+ * Where the speaker's identity / current name comes from.
+ * diarization = STT voice separation; channel = synthetic "Me"/"Others" from mic/tab levels;
+ * platform = named from the meeting page (issue #3); manual = set by the user.
+ */
+export type SpeakerOrigin = 'diarization' | 'channel' | 'platform' | 'manual';
+export const MAX_SPEAKER_NAME_LENGTH = 60;
+
+export interface Speaker {
+  id: SpeakerId;
+  /** 1-based, session-wide, allocation order; never reused. UIs may localize labels with it ("Konuşmacı 2"). */
+  ordinal: number;
+  /** Server default name: "Speaker <ordinal>", or "Me" / "Others" for channel speakers. Never changes. */
+  label: string;
+  /** User/platform name; null = show the label. 1–60 chars, trimmed. */
+  displayName: string | null;
+  origin: SpeakerOrigin;
+  /** Set when merged; always points to a speaker whose mergedInto is null (server keeps chains flat). Permanent. */
+  mergedInto: SpeakerId | null;
+  /** True for the speaker judged to be the person at this device (mic-dominant, §17.7). Absent = false. */
+  isLocalUser?: boolean;
+}
+
+export interface SessionConfigInput {
+  // ...existing fields
+  /** v3 only: per-session override of the server default (DIARIZATION). Ignored on v2 connections. */
+  diarization?: boolean;
+}
+export interface SessionConfig {
+  // ...existing fields
+  /** Effective diarization flag. Always set by the server; optional only for type compatibility. Absent = false. */
+  diarization?: boolean;
+}
+export interface TranscriptSegment {
+  // ...existing fields
+  /** Speaker of this segment as assigned when it became final (immutable). Resolve merges via Speaker.mergedInto. */
+  speakerId?: SpeakerId;
+}
+export interface TranscriptPartial {
+  // ...existing fields
+  /** Current (unstable) speaker of the open segment; only ids already announced in speakers.update. */
+  speakerId?: SpeakerId;
+}
+export interface NoteItem {
+  // ...existing fields
+  /** Who said / proposed / asked this (non-empty when present). */
+  speakerIds?: SpeakerId[];
+}
+export interface ActionItem {
+  // ...existing fields (owner stays a string: the name at generation time)
+  /** The speaker who committed or was assigned. Renders use this speaker's CURRENT name. */
+  ownerSpeakerId?: SpeakerId;
+}
+
+/* §6 — new (v3 only; v2 connections get non-fatal INVALID_MESSAGE "Unknown message type") */
+export interface AudioLevelsMessage {
+  type: 'audio.levels';
+  /** Session audio timeline ms of the first frame (= audio actually sent before it / 32 bytes per ms). */
+  fromMs: number;
+  frameMs: 100;
+  /** One dBFS integer per 100 ms frame, [-100, 0]; equal lengths; 1..MAX_AUDIO_LEVELS_PER_MESSAGE values. */
+  mic: number[];
+  tab: number[];
+}
+export type ClientMessageV3 = ClientMessage | AudioLevelsMessage;
+export type ClientMessageV3Type = ClientMessageV3['type'];
+
+/* §7 */
+export interface SessionSnapshotMessage {
+  // ...existing fields
+  /** v3: every speaker of the session (incl. merged ones), ordinal order. */
+  speakers?: Speaker[];
+}
+/** v3: the session's speaker list changed. Full replace (incl. merged speakers), ordinal order. */
+export interface SpeakersUpdateMessage {
+  type: 'speakers.update';
+  sessionId: SessionId;
+  speakers: Speaker[];
+}
+export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage;
+export type ServerMessageV3Type = ServerMessageV3['type'];
+/** The message types a v2 connection may receive (all others are dropped by the server). */
+export const V2_SERVER_MESSAGE_TYPES: readonly ServerMessageType[] = [
+  'session.started', 'session.snapshot', 'transcript.partial', 'transcript.final', 'translation.draft',
+  'translation.partial', 'translation.final', 'translation.failed', 'status', 'error', 'session.ended',
+  'notes.live', 'notes.ready', 'notes.status', 'pong',
+];
+
+/* §8 */
+export interface ConfigResponse {
+  protocolVersion: ProtocolVersion;                      // a v3 server reports LATEST_PROTOCOL_VERSION
+  /** Versions this server accepts. Absent on v2-only servers. */
+  supportedProtocolVersions?: ProtocolVersion[];
+  features: { translatePartials: boolean; liveNotes: boolean; /** Server default (DIARIZATION). */ diarization?: boolean };
+  // ...rest unchanged
+}
+/** GET /api/sessions/:id/speakers */
+export interface SpeakersResponse { speakers: Speaker[] }
+/** PATCH /api/sessions/:id/speakers/:speakerId. null = reset to the automatic name. */
+export interface SpeakerRenameRequest { displayName: string | null }
+/** POST /api/sessions/:id/speakers/merge. Permanent. */
+export interface SpeakerMergeRequest { from: SpeakerId[]; into: SpeakerId }
+/** 200 body of PATCH and merge. notesStale: a final notes variant was generated from an older speakers revision (§17.5). */
+export interface SpeakersChangedResponse { speakers: Speaker[]; notesStale: boolean }
+
+/* §9 */
+export interface SttStreamOptions { /* ... */ /** Ask the provider for speaker labels. */ diarization?: boolean }
+export interface SttPartialEvent { /* ... */ /** Raw provider label of the open segment's majority speaker (e.g. "1"). */ speaker?: string }
+export interface SttFinalEvent { /* ... */ /** Raw provider label of the segment's majority speaker. Stream-scoped. */ speaker?: string }
+export interface NotesRequest {
+  // ...existing fields
+  /** Root speakers referenced by `segments` (ordinal order). The backend has already resolved
+   *  every segment.speakerId to its root. Absent/empty = no speaker attribution (request byte-identical to v2). */
+  speakers?: Speaker[];
+}
+export interface LiveNotesRequest { /* ... */ /** Same rule as NotesRequest.speakers; ids in `previous` are resolved too. */ speakers?: Speaker[] }
+
+/* §10 */
+export interface MockFaults {
+  // ...existing fields
+  /** With diarization: every Nth sentence of a mock stream shows the OTHER speaker's label in the first half of its
+   *  partials; its final carries the true label (models Soniox labels that switch before they settle). */
+  sttSpeakerFlipEvery?: number;
+}
+```
+**No new error codes.** Speaker routes reuse `INVALID_MESSAGE`, `NOT_FOUND`, `INVALID_STATE`, `STORAGE_FAILED`.
+K0 must leave `npm run typecheck` and `npm test` green in every workspace with no other change (everything above is
+optional or new; `ProtocolVersion` only widens).
+
+### 17.3 WebSocket semantics (v3)
+| Message | Direction | When | Notes |
+|---|---|---|---|
+| `session.start` | c→s | First message | `protocolVersion: 3`, optional `config.diarization: boolean` (non-boolean → non-fatal `INVALID_MESSAGE`). Effective `config.diarization = input ?? DIARIZATION` |
+| `session.started` | s→c | | `config.diarization` set (v3) |
+| `speakers.update` | s→c | A speaker is created, renamed, merged, auto-named or marked local | Full replace. Not sent while the list is empty |
+| `transcript.partial` | s→c | | `speakerId` only if the raw label is already bound in the current stream (partials never create speakers; deviation D7). May change between revisions (unstable labels) |
+| `transcript.final` | s→c | | `segment.speakerId` when diarization (or the channel hint) gives one. A new diarization label has no `speakerId` until it has 1500 ms of final audio (§17.5) |
+| `session.snapshot` | s→c | Resume | `speakers` = full list. Self-contained: every id referenced in segments, partial and notes is in it |
+| `notes.live` / `notes.ready` | s→c | | May carry `ownerSpeakerId` / `speakerIds` (possibly ids that were merged since) |
+| `audio.levels` | c→s | Optional, every 0.5–1 s | §17.7. Never stored, never logged |
+
+**Ordering rules (server):**
+1. The `speakers.update` that introduces speaker X is sent **before the first `transcript.final` that references X**
+   (and therefore before any partial or notes message referencing X). Implementation: the session binds the label,
+   persists `speakers.json`, sends `speakers.update`, then appends the segment and sends `transcript.final`, all in
+   the same synchronous handler.
+2. The §6.1 per-segment ordering is unchanged. `speakers.update` may interleave anywhere else (REST renames arrive at
+   any time). Clients render with the latest list.
+3. A REST change persists first, then pushes `speakers.update` to the session's socket (v3 only), then answers HTTP.
+4. **Client resolution rule** (web #14, extension #2, exports): `root(id) = speakers[id].mergedInto ?? id` (one hop;
+   the server keeps chains flat); `name(id) = root.displayName ?? label` (UIs may localize `label` via `ordinal` when
+   `origin` is `diarization`). An unknown id (should not happen) renders without a speaker until the next update.
+
+### 17.4 Speech
+**Soniox (verified 2026-12-02, `DECISIONS.md` §7.1).** Start message gains `"enable_speaker_diarization": true` **only
+when `SttStreamOptions.diarization` is true**; the key is absent otherwise, so the start JSON is byte-identical to
+today. Tokens carry `speaker?: string` ("1", "2", …), treated as an **opaque, stream-scoped** label (≤ 16 chars, else
+ignored). The WS API reference shows `model: "stt-rt-v6"` together with `enable_speaker_diarization: true`, and the
+v6 release notes mention improved real-time diarization; a per-model feature table does not exist, so "stt-rt-v6 emits
+labels in real time" is confirmed only by the eval (unverified until then). Up to 15 speakers per stream. Endpoint
+detection and manual finalization lower diarization accuracy (Soniox docs); we keep both because the ≤ 3 s budget
+needs them, and the eval measures the cost in accuracy.
+
+**Assembler (`speech/src/stt/soniox/assembler.ts`), only active when tokens carry `speaker`:**
+- A final token without `speaker` (punctuation, if any) inherits the previous token's speaker in the open segment.
+- **Speaker split:** while final tokens accumulate, track the speaker run at the end of the open segment. When a run
+  of a speaker different from the segment's first run reaches **≥ 500 ms** of audio (`end_ms` of its last token −
+  `start_ms` of its first), close the segment **before** that run (final event), and the run starts the next segment.
+  Exception: if everything before that run in the segment lasts less than 500 ms (a short leading run, where labels
+  are least stable), do not close the segment; the leading tokens take the run's speaker. The segment's first run is
+  computed from the first token that has a defined label (unlabeled leading tokens are ignored for this rule).
+- **Short flips:** at any close (`<end>`, `<fin>`, sentence punctuation, long comma, 15 s hard cut, speaker split,
+  flush), runs shorter than 500 ms are **not** split off; they stay in the segment, inside or at its end (deviation
+  D10: one rule, deterministic; the eval reports how often segments mix speakers).
+- `SttFinalEvent.speaker` = **majority speaker** of the segment by token audio duration (`end_ms − start_ms`; ties →
+  first seen). Absent when no token has a speaker.
+- `SttPartialEvent.speaker` = majority speaker of the open tokens (pending finals + non-final tail). Absent if none.
+- All existing rules (`<end>`/`<fin>`, punctuation, abbreviations, 8 s comma, 15 s hard cut, final-before-partial)
+  are unchanged. **Without speaker labels the event stream is deep-equal to today's** (no `speaker` key at all).
+- `SonioxProviderOptions.onRawResponse?: (r: SonioxResponse) => void`: debug tap used only by the eval script
+  (never wired by `createSpeechServices`, never logs).
+- Fallback: if the session's first stream fails with `STT_BAD_REQUEST` before any final arrived while diarization is
+  on, the backend retries once without it (§17.5), silently for clients, so a model without diarization support never
+  blocks a meeting.
+
+**Mock (`speech/src/stt/mock/*`), only when `options.diarization` is true:**
+- True speaker per script sentence `i`: `A` for `floor(i/2) % 2 === 0`, else `B` (alternates every 2 sentences).
+- Labels are assigned **per stream in order of first appearance** ("1" for the first speaker heard in that stream,
+  then "2"). A stream starting at sentence 0 gives A="1", B="2"; a stream opened after a drop that starts with a B
+  sentence gives B="1". This reproduces Soniox restarting its numbering on a new stream.
+- Partials carry the current sentence's label. `sttSpeakerFlipEvery: N`: for every Nth sentence of a stream (1-based),
+  the partials of its first half carry the other speaker's label (possibly one not yet seen in this stream); the
+  final carries the true label.
+- Diarization off → no `speaker` anywhere (events deep-equal to today). `MOCK_FAULTS` parsing accepts the new key
+  (positive integer).
+
+**Notes attribution (`speech/src/notes/*`).** Attribution mode is on iff `request.speakers` is non-empty **and** at least
+one usable segment has a `speakerId` found in it. Otherwise the request (system prompt, JSON schema, user message) is
+**byte-identical to today** (golden-tested).
+- Prompt names: `name = displayName ?? label`, angle-escaped, made unique by appending ` (2)`, ` (3)` in ordinal order.
+- Compact transcript (§12.9) in attribution mode:
+  ```
+  Meeting date: 2026-11-20
+  Languages spoken: Turkish, English
+  Write the notes in: Turkish
+  <speakers>
+  0: Ayşe
+  1: Speaker 2
+  </speakers>
+  <transcript>
+  [0] (tr) Ayşe: Merhaba, herkese günaydın.
+  [1] (en) Speaker 2: Good morning. Let's start with the launch date.
+  [2] (tr) Bu konuda bir şey eklemek istiyorum.
+  </transcript>
+  ```
+  The number before `:` in `<speakers>` is the ref. A segment without a speaker has no prefix. Live prompts put the
+  same `<speakers>` block after the header, and render `ownerRef`/`speakerRefs` of `<current_notes>` from the stored
+  ids (unknown ids dropped).
+- Schema (attribution mode only): every note item (`keyPoints`, `decisions`, `openQuestions`) gains required
+  `speakerRefs: integer[]`; action items gain required `ownerRef: integer | null`.
+- System prompt addition (attribution mode only): "Transcript lines may start with the speaker's name from <speakers>.
+  Speaker labels come from automatic voice separation and can be wrong. actionItems.ownerRef = the <speakers> number
+  of the person who committed to the task or was assigned it and accepted it ("I will …" → the speaker of that line);
+  otherwise null. owner = that person's name as written in <speakers>, or a person/team named in the meeting who is
+  not in <speakers>, otherwise null. Never guess an owner from who spoke most. speakerRefs = who said, proposed or
+  asked the item (may be empty)."
+- Validation (pure): `ownerRef` not an integer index of the list → no `ownerSpeakerId`; valid → `ownerSpeakerId =
+  speakers[ref].id`, and if `owner` is null/empty it is filled with that speaker's prompt name. `speakerRefs`: unknown
+  dropped, de-duplicated, mapped to ids in ordinal order; empty → field omitted. Outside attribution mode the new fields
+  never appear.
+- Notes translation copies `ownerSpeakerId` and `speakerIds` in code (never sent to the model); `MockNotesTranslator`
+  likewise.
+- `MockNotesGenerator` / `MockLiveNotesUpdater` in attribution mode: the action item gets
+  `ownerSpeakerId = last segment's speakerId` and `owner = its prompt name`; `decisions[0].speakerIds = [first
+  segment's speakerId]`. Outside attribution mode the output is unchanged.
+
+### 17.5 Backend
+**Speaker registry (`backend/src/speakers/registry.ts`, pure, one per session).**
+- Binding key `s<streamIndex>:<rawLabel>`. `streamIndex` is per session, starts at 0 and increments for **every**
+  stream the `SttSupervisor` opens (reconnect after a drop, resume after a client detach, rotation). The supervisor
+  tags each event with the index of the stream that produced it (late finals of a draining stream keep the old index).
+- `bindFinal(streamIndex, raw, audioMs)` → existing id, or a new speaker `{id: "spk-<n>", ordinal: n, label: "Speaker <n>",
+  displayName: null, origin: "diarization", mergedInto: null}` with `n` = next ordinal. `lookup(streamIndex, raw)` for
+  partials never allocates.
+- **Speaker allocation threshold.** A new provider label gets no SpeakerId until the finals carrying it in the same
+  stream sum to at least `MIN_SPEAKER_AUDIO_MS` = **1500 ms** of audio (`endMs - startMs`). Earlier finals of that label
+  have no `speakerId` and partials never show it. On the final that crosses the threshold the speaker is allocated,
+  `speakers.update` is sent before that final, and the id is attached from that final on. Earlier finals are never
+  rewritten. The accumulation is per stream and label and is not persisted (in memory in the registry). The registry
+  tracks at most 1000 pending labels. While that map is full, a new label that is not tracked yet is not stored, so its
+  finals below 1500 ms never add up and it gets no speaker from them. A single final of at least 1500 ms still
+  allocates the speaker, because the check uses that final's own audio before the map is consulted. Labels already
+  tracked keep accumulating.
+- Cap: 200 speakers per session (further new labels → no `speakerId`, one warn log).
+- A new stream therefore gives new speakers even for the same people. That is correct (Soniox numbering is per stream)
+  and the user merges them. Known limitation; the eval reports reconnects so we can see how often it happens.
+- `rename(id, name | null)`, `merge(from, into)`, `autoName(id, name, origin)`, `markLocalUser(id)`,
+  `channelSpeaker('me' | 'others')`, `list()`, `revision` (+1 on every effective change), `toFile()` /
+  `fromFile(file, referencedIds)`. Precedence for automatic names: `manual` is never overwritten by `autoName`
+  (`platform`/`channel`); this is how a concurrent rename and an auto-mapping keep the manual name.
+- Pure helpers for every consumer in `backend/src/speakers/resolve.ts`: `speakerIndex(speakers)` →
+  `{root(id), name(id), get(id)}` and `activeSpeakers(speakers, segments)` (roots referenced by ≥ 1 segment, ordinal
+  order). Exporters, notes wiring and #7's doc model use these, never their own logic.
+- Name rules (`backend/src/speakers/names.ts`): NFC; bidi controls (U+202A–U+202E, U+2066–U+2069) are rejected;
+  other format characters (`\p{Cf}`: zero-width, LRM/RLM, U+061C, …) are stripped, as are a few blank filler glyphs
+  (Hangul fillers, U+2800). The joiners ZWNJ (U+200C) and ZWJ (U+200D) are the exception: kept when they sit directly
+  between two visible characters (letters, numbers, punctuation, symbols, marks; e.g. emoji sequences, Persian names),
+  stripped when a neighbour is not visible (start, end, whitespace, another invisible character); whitespace runs collapse to one space and the name is trimmed; control characters
+  (`\p{Cc}`, other than the collapsed whitespace) are rejected; a name needs at least one letter, number, punctuation
+  or symbol, so a name made only of invisible characters is rejected; length 1–60 code points.
+
+**Session wiring (`backend/src/session/*`).**
+- `resolveConfig`: `diarization = input.diarization ?? appConfig.diarization` (v2 input never has it). Passed to
+  `SttStreamOptions.diarization`.
+- `onSttFinal(event, streamIndex)`: if `config.diarization` and `event.speaker` →
+  `bindFinal(streamIndex, event.speaker, endMs − startMs)` (threshold above); if created → enqueue `writeSpeakers` →
+  send `speakers.update`; then build the segment with `speakerId`, `appendSegment`, send `transcript.final`
+  (ordering rule 1). `onSttPartial`: `speakerId = lookup(...)` or absent.
+- Snapshot: `speakers: registry.list()`. `SessionView` gains **required** `speakers: Speaker[]` and
+  `speakersRevision: number` (all existing constructions updated).
+- **`STT_BAD_REQUEST` fallback (silent).** If diarization is on and the session's first stream fails with
+  `STT_BAD_REQUEST` before any final arrived, the meeting continues without speakers. Clients receive no error message
+  for this, and the backend logs a warning and sets `config.diarization = false` internally. Two paths:
+  (a) `openStream` rejects: `session.open()` switches to a new supervisor without diarization before `session.started`
+  is sent, so `session.started` shows `diarization: false`. (b) The error comes after `openStream` resolved: the
+  supervisor reopens once with diarization off (`config.diarization` becomes `false`, the stream index and resume point
+  reset to 0, the buffered audio is replayed). `session.started` has already gone out with `diarization: true` and no
+  message corrects it. No fallback after the first final.
+- `MAX_SESSION_MINUTES` (240) is below the 280-min rotation, so rotation only happens if an operator raises the cap;
+  it is still built and tested with a small `rotateAfterMs`.
+- Notes wiring: `NotesCoordinator` and `LiveNotesScheduler` pass `speakers = activeSpeakers(...)` (roots), segments
+  with `speakerId` resolved to roots (copies; stored segments never change), and `previous` notes with ids resolved.
+- **Write race fix:** every persist path renders the files **immediately before** enqueueing the write (no `await`
+  between `view()` and the enqueue), so a rename during an await can't be overwritten by a stale render.
+- Logging: speaker events log ids and counts only. **Display names are never logged at `info`** (at most `debug`).
+
+**Storage (`backend/src/storage/session-store.ts`).**
+```
+data/sessions/<id>/
+  speakers.json   { "version": 1, "revision": 7,
+                    "speakers": [ Speaker & { "baseOrigin": "diarization" | "channel" } ],
+                    "bindings": { "s0:1": "spk-1", "s1:1": "spk-3" } }      (atomic write: temp + rename)
+  segments.jsonl  segment events now may contain "speakerId"
+  session.json    record version stays 2; config may contain "diarization" (absent = false)
+```
+- Written on every registry change, through the per-session queue, **before** the segment event that references a new
+  speaker. Load: missing file → `speakers: []`, revision 0 (v2 folders load unchanged and export byte-identically).
+  A segment id referencing a speaker missing from the file (crash between writes) → a synthesized
+  `diarization` speaker with that id. Chains or cycles in a corrupt file are flattened / broken on load (warn log).
+- Issue #6 moves this to a `speakers` table (§17.8); the registry API does not change.
+
+**Exports (`backend/src/export/*`), using `resolve.ts` and the current names:**
+- `transcript.md`: header line `- Speakers: Ayşe, Mehmet, Speaker 3` (active speakers, ordinal order) only when at
+  least one segment has a speaker; line format `**[00:00:05] Ayşe (tr)** Merhaba, herkese günaydın.`; a segment
+  without a speaker keeps `**[00:00:05] (tr)** …`. Names are single-lined and Markdown-escaped (a backslash before
+  each of: backslash, `*`, `_`, backtick, `[`, `]`, `<`, `>`, `|`, `~`). Bare URLs must not auto-link either: the colon
+  of `scheme://` and the dot after a leading `www` are escaped too (`https\://example.com`, `www\.example.com`).
+- `transcript.txt`: `Speakers: …` header line under the same condition; `[00:00:05] Ayşe (tr) Merhaba…`; the
+  translation line keeps its indentation (length of `[00:00:05] `).
+- Notes (`notes.md`, notes blocks in the transcripts): action-item owner = `name(ownerSpeakerId)` if present and
+  known, else `owner`, else "Belirtilmedi"/"Not stated". Items with `speakerIds` (names of their roots, de-duplicated):
+  ```
+  notes.md / transcript.md:   - Fiyatlandırma için bir hafta süre verildi. _(Ayşe, Mehmet)_ `00:04:12`
+  transcript.txt:               - Fiyatlandırma için bir hafta süre verildi. (Ayşe, Mehmet) [00:04:12]
+  ```
+- **No speakers → byte-identical to today** (existing goldens unchanged).
+
+**DIARIZATION env** (`backend/src/config.ts`, boolean, default `false`). Per-session override `config.diarization`
+(v3). `features.diarization` in `GET /api/config`.
+
+**Ownership check.** Every `/api/sessions/:id*` route (session, transcript downloads, the three notes routes, the
+three speaker routes) goes through `accessibleSession` / `accessibleSessionId` in
+**`backend/src/http/session-access.ts`**, built on the §14.4 functions of `backend/src/http/access.ts`:
+`assertAuthenticated` first (401 `UNAUTHENTICATED` for an anonymous caller when `AUTH_REQUIRED=true`, before the id
+is looked at), then id format check and lookup (memory, then disk, so a stored session is checked against the
+`ownerId` of its `session.json`), then `assertSessionAccess` (`canAccessSession(ownerId, user, authRequired)`).
+A malformed id, an unknown id and another user's session all get the same 404 `NOT_FOUND` body.
+
+**REST (`backend/src/http/routes/speakers.ts`).** Sessions are found live or restored from disk
+(`SessionManager.getOrRestore`). Mutating routes additionally require
+`Content-Type: application/json` (415 `INVALID_MESSAGE`), a body ≤ 4 KB (413 `INVALID_MESSAGE`), and an `Origin`
+header, if present, in `ALLOWED_ORIGINS` (403 `INVALID_MESSAGE`; a JSON content type also forces a CORS preflight that
+the server never answers, so cross-site forms can't call them).
+
+| Method + path | Success | Errors |
+|---|---|---|
+| `GET /api/sessions/:id/speakers` | 200 `SpeakersResponse` (all speakers incl. merged; `[]` for legacy/no-diarization sessions) | 404 `NOT_FOUND` |
+| `PATCH /api/sessions/:id/speakers/:speakerId` body `SpeakerRenameRequest` | 200 `SpeakersChangedResponse` | 400 `INVALID_MESSAGE` (not an object, unknown keys, `displayName` missing / not string-or-null / invalid by the name rules), 403 `INVALID_MESSAGE`, 404 `NOT_FOUND` (session, or `speakerId` unknown or not `^spk-[1-9]\d{0,5}$`), 409 `INVALID_STATE` (speaker is merged: rename its target; server shutting down), 413 / 415 `INVALID_MESSAGE` |
+| `POST /api/sessions/:id/speakers/merge` body `SpeakerMergeRequest` | 200 `SpeakersChangedResponse` | 400 `INVALID_MESSAGE` (`from` empty or > 50, malformed ids, `into ∈ from` (self-merge), cycle: `root(into) ∈ from`), 403 `INVALID_MESSAGE`, 404 `NOT_FOUND` (session or any speaker id unknown), 409 `INVALID_STATE` (a `from` speaker is already merged into a different root: merges are permanent; server shutting down), 413 / 415 `INVALID_MESSAGE` |
+
+Every error body is `ApiErrorResponse`; the `message` says which rule failed (e.g. "self-merge", "cycle", "from is empty").
+No display name ever appears in an error message.
+
+- **Rename:** string → normalized `displayName`, `origin: "manual"`. `null` → `displayName: null`, `origin` back to
+  the speaker's `baseOrigin`, so automatic naming may apply again (deviation D4; #14's "empty resets"). Same value
+  again → 200 without a write or push.
+- **Merge:** validate everything first, then apply atomically. `from` is de-duplicated. `R = root(into)`. For each
+  `f`: already `root(f) === R` → no-op (idempotent retry); else `f.mergedInto = R`, and every speaker with
+  `mergedInto === f` is re-pointed to `R` (chains stay flat: A→B then B→C ⇒ A→C). If `R.displayName` is null, `R`
+  takes the first non-null `displayName` among `from` (request order) together with its origin. `isLocalUser` is
+  OR-ed into `R`. There is no un-merge.
+- Segments are never rewritten: merges resolve on read.
+- **Side effects, in order:** registry change → `speakers.json` written (awaited) → `speakers.update` pushed to the
+  session's v3 socket → if the session has ended: `transcript.md`, `transcript.txt` and `notes.md` re-rendered and
+  written (awaited) → response. Notes are never regenerated automatically (the user can `POST /notes`). A failed write
+  still answers 200; the existing `STORAGE_FAILED` warning path applies.
+- **`notesStale`.** When generation of a final notes variant starts, the current `speakersRevision` is recorded
+  (`notes.json` optional field `speakersRevision`, never sent to clients). `notesStale` is true when at least one final
+  notes variant with status `ready` or `pending` has a recorded revision lower than the current one. A rename during
+  generation therefore returns `notesStale: true`, and it stays true after the variant becomes `ready`. Regeneration
+  records the current revision. A no-op change does not bump the revision. A missing record (old session) counts as -1.
+- `speakersRevision` changes on every effective change, so #7's export cache key `(…, notes version, speakers
+  revision)` invalidates on renames and merges.
+
+### 17.6 Real diarization eval (`speech/scripts/diarization-eval.ts`)
+Manual, outside `npm test`, **never run without the user's approval** (it spends money). Reads `SONIOX_API_KEY` (and
+`ANTHROPIC_API_KEY` with `--translate`) from the environment or `.env` (`loadDotEnv` like the other scripts); keys are
+never printed, and error texts are sanitized with the existing `sanitizeMessage`.
+
+**Input**
+```
+npx tsx speech/scripts/diarization-eval.ts --audio meeting-a.wav --ref meeting-a.labels.txt
+    [--audio b.wav --ref b.json ...] [--hints tr,en] [--delays 1000,2000] [--translate] [--parallel]
+    [--verbose] [--dump-tokens <file>] [--out <report.json>] --yes
+```
+- Audio: 16 kHz mono 16-bit WAV (the existing `parseWav`/`assertPipelineFormat`; the error message shows the ffmpeg
+  command). Recommended: 2–5 min, 2–3 speakers, turn-taking like a real meeting, recorded with everyone's consent.
+  Audio and labels stay outside the repo (audio is never committed).
+- Reference, either an **Audacity label export** (`start<TAB>end<TAB>speaker`, seconds; labelling 5 min takes about
+  10–15 min in Audacity) or JSON `{"turns":[{"start":0.0,"end":5.2,"speaker":"Ayşe"}]}`. Overlapping turns allowed.
+- Without `--yes` it prints the plan (runs, audio minutes, estimated cost) and exits without any network call.
+
+**Runs per recording** (real-time streaming, 100 ms frames, through the real `SonioxSttProvider` + assembler):
+`off@1000` (baseline latency), `on@1000`, `on@2000` (`--delays` changes the "on" set). Sequential by default;
+`--parallel` opens them at once (Soniox concurrency limits not verified).
+
+**Metrics** (pure functions in `speech/scripts/diarization-lib.ts`, unit-tested offline):
+- Speaker mapping: hypothesis↔reference overlap matrix on final tokens; optimal one-to-one assignment (exhaustive for
+  ≤ 8 labels, greedy above); unmapped hypothesis speakers count as wrong.
+- **Attribution accuracy**: per final segment, reference speaker = most-overlapping turn; correct if the mapped label
+  equals it. Reported duration-weighted (primary) and per segment. Segments with < 50% reference coverage are
+  "unlabelled" and excluded.
+- Token accuracy (raw Soniox labels before our assembler, via `onRawResponse`), mixed segments (≥ 500 ms of two
+  reference speakers inside one final), speaker count (hyp vs ref), label flips per minute (partial speaker changes).
+- Latency: `sttFinalMs` = final arrival − (t0 + endMs), p50/p95. With `--translate`, real Haiku translation per
+  final and `pipelineMs` = translation done − (t0 + endMs), p50/p95, computed like the backend (§7).
+
+**Output** (stdout; `--out` also writes the JSON report; `--verbose` adds one line per final with hyp/ref speaker;
+`--dump-tokens` saves raw responses for building synthetic fixtures, contains meeting text, only on request):
+```
+recording meeting-a.wav  4:12  ref speakers 3  ref turns 58
+run       finals  acc(time)  acc(seg)  mixed  hyp-spk  flips/min  sttFinal p50/p95  pipeline p50/p95
+off@1000     61       -         -        -       -        -        820/1210          1650/2380
+on@1000      64     86.4%     84.1%    6.3%      3       4.1       870/1290          1700/2450
+on@2000      57     91.0%     89.5%    3.5%      3       2.2      1640/2210          2480/3120
+mapping on@1000: "1"->Ayşe 97.1s, "2"->Mehmet 81.0s, "3"->Zeynep 44.2s
+verdict: on@1000 PASSES the default rule (DECISIONS §7.2)
+```
+**Cost and time** (prices of 2026-12-02): STT $0.12/h = $0.002 per audio minute. One 5-min recording × 3 runs =
+15 audio-minutes ≈ **$0.03**, plus ≈ $0.01 with `--translate`; wall time ≈ 16 min sequential, ≈ 5 min with
+`--parallel`. Minimum useful run: one 3-min recording ≈ $0.02. Three 5-min recordings ≈ $0.12.
+
+### 17.7 Mic vs tab hint (optional, last)
+- `audio.levels` (v3 only). Guards: `frameMs === 100`; `mic`/`tab` equal lengths, 1–50 values, integers in
+  [−100, 0]; `fromMs` integer ≥ 0, not before the end of the previous message (`fromMs ≥ prev.fromMs + prev.length ×
+  100`), not more than 10 s beyond the audio received. Violations → non-fatal `INVALID_MESSAGE`, message dropped.
+  Kept in memory only (ring of the last 5 min per session), **never stored or logged**. Clients count only audio
+  actually sent (dropped frames don't advance the timeline).
+- `SourceAttributor` (`backend/src/speakers/source-attributor.ts`, pure), per final segment `[startMs, endMs]`,
+  applied only when the session's `audioSources` contains both `mic` and `tab` and levels exist:
+  voiced frame = `max(mic, tab) ≥ −50 dBFS`; frame coverage < 60% of the segment or no voiced frame → `mixed`;
+  `mic > tab + 6 dB` in ≥ 70% of voiced frames → `mic`; `tab > mic + 6 dB` in ≥ 70% → `tab`; else `mixed`.
+  Sets `segment.source` at final time (no added latency; incomplete coverage gives `mixed`).
+- Diarization on: per root speaker, duration-weighted share of `mic` segments; the speaker with the highest share,
+  if ≥ 80% over ≥ 20 s of speech, gets `isLocalUser: true` (at most one; `speakers.update`). Names are not touched
+  (issue #3 names the local user).
+- Diarization off, levels present: synthetic speakers `Me` (`isLocalUser: true`) and `Others`, `origin: "channel"`,
+  created lazily; `mic` → Me, `tab` → Others, `mixed` → no `speakerId`.
+
+### 17.8 Stable speaker shape for other issues (#7 exports, #6 DB, #14 web UI)
+Fixed when K0 lands. Build against this:
+- **Types:** `Speaker`, `SpeakerId`, `SpeakerOrigin`, `TranscriptSegment.speakerId?`, `NoteItem.speakerIds?`,
+  `ActionItem.ownerSpeakerId?` exactly as §17.2. Ids are opaque. `ordinal` is stable and unique per session.
+- **Resolution:** `root(id) = mergedInto ?? id` (flat), `name = displayName ?? label`. Segments keep their original
+  `speakerId` forever. A speaker list may contain merged speakers; show only roots.
+- **Backend (#7):** read `SessionView.speakers` (all speakers) and `SessionView.speakersRevision` (cache key);
+  import `speakerIndex()` and `activeSpeakers()` from `backend/src/speakers/resolve.ts` (task KB2, available early).
+  Owner cell = `name(ownerSpeakerId)` if present, else `owner`. No speakers → render exactly as today. Test fixtures
+  add `speakers: []`, `speakersRevision: 0`. NotebookLM `metadata.json` "speaker display names" = `activeSpeakers`
+  names.
+- **DB (#6):** table `speakers(session_id, id, ordinal, label, display_name, origin, base_origin, merged_into,
+  is_local_user, PRIMARY KEY(session_id, id))`, `sessions.speakers_revision`, nullable `segments.speaker_id`;
+  bindings may stay in memory (sessions never resume across a restart). Importer reads `speakers.json`; folders
+  without it → no rows.
+- **Web UI (#14):** messages and ordering §17.3; REST §17.5; `notesStale` hint; send `LATEST_PROTOCOL_VERSION`
+  and fall back to 2 against a v2 server.
+
+### 17.9 Implementation plan
+Order: **K0 → (KS1 ∥ KS2 ∥ KS3 ∥ KB1 ∥ KB2) → (KS4 ∥ KB3) → (KB4 ∥ KB5) → KB6 → KQ1 → eval (user approval) →
+default decision → (optional) KB7 → KQ2.** File ownership is exclusive while a task is open (§5 roles: speech owns
+`speech/**`, backend owns `backend/**`, qa owns `tests/**`, architect owns `shared/**` and `docs/**`). No frontend work
+(#14). Every task ends with `npm test` and `npm run typecheck` green, no `.env`, no network.
+
+**architect**
+| # | Goal | Files | Acceptance |
+|---|---|---|---|
+| K0 | Apply §17.2 | `shared/src/protocol.ts`, `docs/*` | Typecheck + tests green in all workspaces with no other change. Lands first, alone |
+
+**speech** (owns `speech/**`)
+| # | Goal | Files | Acceptance | Real-service check |
+|---|---|---|---|---|
+| KS1 | Soniox flag + assembler speakers + debug tap | `src/stt/soniox/messages.ts`, `assembler.ts`, `stream.ts`, `provider.ts`, `scripts/stt-smoke.ts` (`--diarization` prints the speaker per final), `test/assembler.test.ts` (expectations unchanged), `test/assembler-speakers.test.ts`, `test/fixtures/speakers-*.json` (synthetic token streams shaped like Soniox output), `test/soniox-provider.test.ts`, `test/helpers/fake-soniox.ts` | Fake WS: flag sent only when enabled, start JSON deep-equal to today when off; fixtures: mid-sentence change ≥ 500 ms splits, < 500 ms flip (inside and trailing) doesn't, majority by duration, missing label inherits, `<end>`/`<fin>`/punctuation/comma/hard cut unchanged, partial speaker = open majority, final before partial; label-free streams deep-equal to today | With approval: `stt-smoke.ts <2–3 speaker wav> --diarization` (≈ $0.01 / 5 min), result in the task report |
+| KS2 | Mock speakers + fault | `src/stt/mock/mock-stt-provider.ts`, `src/stt/mock/script.ts`, `src/env.ts`, `test/mock-stt-provider*.test.ts`, `test/env.test.ts` | §17.4 mock rules: alternation every 2 sentences, per-stream relabel after a drop (with `sttDropAfterMs`), flips in partials only, no labels when off (deep-equal), `sttSpeakerFlipEvery` validated | None (offline by design) |
+| KS3 | Notes attribution | `src/notes/compact.ts`, `schema.ts`, `validate.ts`, `prompt-final.ts`, `prompt-live.ts`, `claude-notes-generator.ts`, `claude-live-notes.ts`, `flatten.ts`, `claude-notes-translator.ts`, `mock-notes-generator.ts`, `mock-live-notes.ts`, `mock-notes-translator.ts`, `scripts/notes-eval.ts` (`--speakers`), `test/notes-*.test.ts`, `test/claude-*.test.ts`, golden files | Golden request bodies: no speakers → byte-identical to today (system, schema, user message); with speakers → §17.4 block, prefixes, schema; unique prompt names; validation (unknown `ownerRef` → none, refs de-duplicated, owner filled from ref); fake client receives the speaker list; live `<current_notes>` refs; translation copies fields; mocks per §17.4; character delta of the prefixes on the fixture reported; **speech fills the placeholder line "Speaker-prefix token impact" in DECISIONS §5.1** with the offline number (characters and estimated tokens per minute on the fixture; the only edit speech makes in DECISIONS) | With approval: `notes-eval.ts --speakers` on a synthetic 10-min 3-speaker fixture with known owners, final call with and without speakers (≈ $0.05): owner accuracy + real input-token delta → speech adds the measured token delta to the same §5.1 line, architect updates DECISIONS §7.4 |
+| KS4 | Diarization eval | `scripts/diarization-eval.ts`, `scripts/diarization-lib.ts`, `test/diarization-lib.test.ts` | Lib tests offline: Audacity + JSON reference parsing, assignment, accuracy/mixed/flip metrics on synthetic data, cost estimate; no `--yes` → plan only, zero network; keys never printed. Needs KS1 | The eval itself (§17.6), only after user approval |
+
+**backend** (owns `backend/**`)
+| # | Goal | Files | Acceptance | Real-service check |
+|---|---|---|---|---|
+| KB1 | Negotiation, v2 projection, DIARIZATION | `src/ws/guards.ts`, `src/ws/gateway.ts`, `src/ws/v2-projection.ts` (new), `src/session/types.ts` (`ClientSink.send(ServerMessageV3)`), `src/http/routes/config.ts`, `src/config.ts`, `test/guards.test.ts`, `test/ws-gateway.test.ts`, `test/v2-projection.test.ts`, `test/http-basic.test.ts`, `test/config.test.ts`, `test/helpers/ws-client.ts` | 1 and 4 → fatal `UNSUPPORTED_PROTOCOL_VERSION`; 2 and 3 accepted for start and resume; version per connection; for every v2 type a "maximal" v3 message projects to JSON with no v3 key, a v2 message passes deep-equal, non-v2 types dropped; v3 untouched; `config.diarization` parsed for v3, ignored for v2; `DIARIZATION` parsing; `/api/config` v3 fields | None (no external service) |
+| KB2 | Registry + resolve + names (pure) | `src/speakers/registry.ts`, `src/speakers/resolve.ts`, `src/speakers/names.ts`, `test/speaker-registry.test.ts`, `test/speaker-resolve.test.ts`, `test/speaker-names.test.ts` | Namespacing (`s0:1` ≠ `s1:1`), ordinals/labels, cap, partial lookup never allocates; rename rules incl. reset to `baseOrigin`; merge matrix (chains flatten, cycle, self, empty, > 50, already merged elsewhere → error, idempotent, name adoption, `isLocalUser`); `autoName` never overwrites manual; revision only on change; file round trip; synthesized ids and corrupt-chain repair; name rules | None |
+| KB3 | Session wiring + storage | `src/session/session.ts`, `stt-supervisor.ts`, `session-manager.ts`, `view.ts`, `notes-coordinator.ts`, `live-notes-scheduler.ts`, `src/storage/session-store.ts`, `test/session-speakers.test.ts`, `test/stt-supervisor.test.ts`, `test/storage-speakers.test.ts`, `test/helpers/*` and existing tests that build a `SessionView` | Stream index on drop, resume and rotation (small `rotateAfterMs`) → new SpeakerIds; `speakers.update` strictly before the referencing final; partial ids only for known labels; snapshot speakers; `speakers.json` atomic, written before the segment; reload; v2 folders without `speakers.json` load and export byte-identically; `STT_BAD_REQUEST` fallback; `renameSpeaker`/`mergeSpeakers` side effects in order (persist, push, re-render for ended sessions, `notesStale`); concurrent rename + `autoName` keeps manual; notes requests carry roots; write-race fix; no display name in `info` logs (log capture). Commit `view.ts` first: KB4 needs it | Via KB6 |
+| KB4 | Exports | `src/export/transcript-md.ts`, `transcript-txt.ts`, `notes-md.ts`, `format.ts`, `notes-labels.ts`, `test/export*.test.ts` + goldens | Existing goldens unchanged; new goldens: with speakers, after rename, after merge, owner from `ownerSpeakerId` renamed after notes generation, `speakerIds` lists, Markdown escaping of names, mixed segments with/without speaker | Via KB6 |
+| KB5 | REST routes | `src/http/routes/speakers.ts`, `src/http/routes/index.ts`, `src/http/router.ts` (`patch()`), `src/http/body.ts` (JSON body reader), `src/http/session-access.ts` (ownership check, `accessibleSessionId`), `test/http-speakers.test.ts` | Full §17.5 matrix (200/400/403/404/409/413/415), live and ended and restored-from-disk sessions, legacy session → `[]`, `speakers.update` pushed to a v3 socket only, 401 anonymous (AUTH_REQUIRED) / 404 other user | Via KB6 |
+| KB6 | Real end-to-end replay tool | `backend/scripts/ws-replay.ts`, `backend/tsconfig.json` (include `scripts`) | Typechecks; `--help`; refuses to run without `--yes` | **The real check of KB3–KB5**, with approval: start the backend with real keys and `DIARIZATION=true`, stream a 2–5 min multi-speaker WAV over `/ws` as v3 at real-time speed, print `speakers.update` and finals with speaker labels, end, wait for notes, `PATCH` one name and `POST` one merge, re-download `transcript.md`/`notes.md` and show the names. ≈ $0.01 STT + ≈ $0.03 translation/notes for 5 min |
+| KB7 (optional, last) | Levels hint | `src/speakers/levels.ts`, `src/speakers/source-attributor.ts`, `src/speakers/local-user.ts`, then takes over `src/ws/guards.ts`, `src/ws/gateway.ts`, `src/session/session.ts` (only after KB1 and KB3 are completed), tests | Guard tests (≤ 50 values, equal lengths, integer range, monotonic `fromMs`, v2 → `INVALID_MESSAGE`); attributor tests (local, remote, echo at −15 dB, overlap → mixed, missing levels → mixed); local-user marking; channel speakers when diarization is off; nothing stored or logged | Manual with the extension (#2) or the web app (#14) once they send levels |
+
+**qa** (owns `tests/**`)
+| # | Goal | Files | Acceptance |
+|---|---|---|---|
+| KQ1 | v3 + speakers integration (mock) | `tests/test/protocol-v3.test.ts`, `tests/test/speakers.test.ts`, additive change to `tests/test/meeting-harness.ts` (optional `protocolVersion` parameter, default `PROTOCOL_VERSION`) | `DIARIZATION=true`, MOCK_MODE: a v2 client receives no `speakers.update` and no v3 key in any JSON frame, while its exports contain speaker labels; a v3 client gets `speakers.update` before each referencing final, `speakers` in the resume snapshot, new SpeakerIds after `sttDropAfterMs`, no phantom speakers with `sttSpeakerFlipEvery`; REST rename/merge push to the v3 socket and change the downloads; `notesStale` after notes are ready; version 1/4 rejected. All existing `tests/` files unchanged and green |
+| KQ2 (optional) | Levels integration | `tests/test/audio-levels.test.ts` | After KB7: synthetic levels → `source` and `isLocalUser`; v2 socket rejects `audio.levels` non-fatally |
+
+**After KQ1:** the lead asks the user to approve the eval (§17.6, ≈ $0.02–0.12) and to provide one labelled recording.
+The result decides `DIARIZATION` (rule in DECISIONS §7.2). Flipping the default is a one-line backend change plus
+`docs/env.example`, done by the backend and the architect.
+
+### 17.10 Deviations from issue #4
+| # | Issue says | We do | Why |
+|---|---|---|---|
+| D1 | `PROTOCOL_VERSION = 3` | `PROTOCOL_VERSION` stays 2; new `LATEST_PROTOCOL_VERSION = 3`; `ProtocolVersion = 2 \| 3` | The web frontend sends `PROTOCOL_VERSION` (`frontend/src/net/ws-client.ts`). Bumping it would make the unchanged web app claim v3, and later v3 changes to v2 message types (#10) would reach it. `tests/` integration tests also send it, so they stay real v2 tests |
+| D2 | `speakers.update` and `audio.levels` join the message unions | New `ServerMessageV3` / `ClientMessageV3` unions; v2 unions unchanged | `frontend/src/state/session-store.ts` `sessionReducer` (declared return type, no `default`) would fail typecheck (TS2366) |
+| D3 | `SessionConfig.diarization` (required) | Optional in the type, always set by the server | Frontend test fixtures build `SessionConfig` objects |
+| D4 | PATCH sets `origin: "manual"` | A string sets `manual`; `null` resets to the base origin | #14 "empty resets"; a reset must let automatic naming (#3) apply again |
+| D5 | `Speaker {id, label, displayName, origin, mergedInto}` | Adds `ordinal` and optional `isLocalUser` | UIs need a number to localize "Speaker N"; the mic hint and #3 need a local-user flag |
+| D6 | Status codes 200/400/404 | Adds 409 (rename a merged speaker, re-merge elsewhere, shutdown), 403/413/415 on mutating routes | Distinguish state conflicts from bad input; basic CSRF/size protection. No new error codes |
+| D7 | Partials carry the current speaker | Only already-known speakers; partials never create one | Unstable real-time labels would create phantom speakers |
+| D8 | `speakerRefs` on keyPoints/decisions | Also on openQuestions | One `NoteItem` shape; harmless |
+| D9 | 3 labelled recordings at 1000 and 2000 | 1–N recordings (minimum one 2–5 min, 2–3 speakers), plus an `off@1000` baseline, `--yes` required | User instruction (short eval, approval); the baseline shows what diarization costs in latency |
+| D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment; also a short leading run is absorbed into the following run | One deterministic rule; the eval's "mixed" metric shows if it hurts |
+| D11 | Every labelled final gets a speaker | A new label gets a speaker only once the finals carrying it sum to ≥ 1500 ms (`MIN_SPEAKER_AUDIO_MS`); earlier finals have none (§17.5) | Real-time labels are unstable; a 250 ms stray label would create a permanent phantom speaker (same reason as D7) |
+
+### 17.11 Speech ↔ backend interface (summary of §17.2, §17.4, §17.5)
+Speech and backend build in parallel against exactly these points. Nothing else crosses the package boundary.
+
+| Direction | Carrier (`protocol.ts` §9) | Contract |
+|---|---|---|
+| backend → speech | `SttStreamOptions.diarization` | Set to `session.config.diarization` on **every** `openStream` of the session (first open, reconnect, resume, rotation). Absent/false → speech sends no diarization flag and emits no `speaker` |
+| speech → backend | `SttFinalEvent.speaker`, `SttPartialEvent.speaker` | Raw provider label (`"1"`, `"2"`, …), opaque, **scoped to the stream** that emitted it (a new stream restarts the numbering). Final: majority speaker of the segment. Partial: majority of the open tokens. Absent when unknown or diarization is off. Speech never allocates ids or keeps a cross-stream registry |
+| backend (internal) | registry key `s<streamIndex>:<label>` | The backend maps labels to `SpeakerId` (§17.5). Only finals allocate, and only once the label has 1500 ms of final audio in the stream (§17.5); partials only look up |
+| backend → speech | `NotesRequest.speakers`, `LiveNotesRequest.speakers` | **Root** speakers only (`mergedInto === null`), referenced by ≥ 1 segment, ordinal order (`activeSpeakers()`). Absent or `[]` when there are none |
+| backend → speech | `NotesRequest.segments[i].speakerId` (and `LiveNotesRequest.segments`, `.previous`) | **Copies** of the segments with `speakerId` already resolved to its root (`speakerIndex().root`). Speech never resolves merges. A segment without `speakerId` gets no prefix. Stored segments are never changed |
+| speech (internal) | compact transcript builder (`speech/src/notes/compact.ts`) | Reads only `request.speakers` and each segment's `speakerId`; name = `displayName ?? label`; the `<speakers>` list index is the ref. Attribution mode rule and byte-identical fallback: §17.4 |
+| speech → backend | `MeetingNotes` items | `ActionItem.ownerSpeakerId` and `NoteItem.speakerIds` contain only ids from `request.speakers`. `owner` stays the name at generation time. The backend renders current names (§17.5 exports) |
+| backend → speech | `NotesTranslationRequest.notes` | May contain `ownerSpeakerId` / `speakerIds`; speech copies them unchanged into the translation, never sends them or owner names that come from a ref to the model |
+| either | `MockFaults.sttSpeakerFlipEvery` | Parsed by `speech/src/env.ts`; honoured by `MockSttProvider` only when `options.diarization` is true (§17.4) |
+
+`DIARIZATION` is read by the **backend** config only (speech never reads it). Display names cross the boundary only
+inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.

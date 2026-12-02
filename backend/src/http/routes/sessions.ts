@@ -4,24 +4,16 @@ import { renderTranscriptText } from '../../export/transcript-txt';
 import { transcriptFilename } from '../../export/format';
 import { downloadsFor } from '../../session/session';
 import type { SessionView } from '../../session/view';
-import { isValidSessionId } from '../../storage/session-store';
-import { assertAuthenticated, assertSessionAccess } from '../access';
 import { sendApiError, sendJson, sendText } from '../respond';
 import type { Router, RouteContext } from '../router';
+import { accessibleSession } from '../session-access';
 
 /**
  * Looks the session up (memory, then disk) for a caller allowed to see it (§14.4). Answers 401 for anonymous
  * callers when AUTH_REQUIRED=true, and 404 for unknown ids and other users' sessions alike.
  */
 export async function findSessionOr404(ctx: RouteContext): Promise<SessionView | null> {
-  if (!assertAuthenticated(ctx)) return null;
-  const id = ctx.params.id ?? '';
-  const view = isValidSessionId(id) ? await ctx.app.sessions.find(id) : null;
-  if (!view) {
-    sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
-    return null;
-  }
-  return assertSessionAccess(ctx, view) ? view : null;
+  return accessibleSession(ctx);
 }
 
 export function sessionInfo(view: SessionView): SessionInfoResponse {

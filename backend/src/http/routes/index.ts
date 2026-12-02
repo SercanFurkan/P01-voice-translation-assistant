@@ -7,6 +7,7 @@ import { registerExportRoute } from './export';
 import { registerAuthRoutes } from './auth';
 import { registerExtensionRoutes } from './extension';
 import { registerConsentRoute } from './consent';
+import { registerSpeakerRoutes } from './speakers';
 
 export function registerRoutes(router: Router): void {
   registerHealthRoute(router);
@@ -17,4 +18,5 @@ export function registerRoutes(router: Router): void {
   registerAuthRoutes(router);
   registerExtensionRoutes(router);
   registerConsentRoute(router);
+  registerSpeakerRoutes(router);
 }

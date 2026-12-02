@@ -9,7 +9,9 @@ import type { UsageLike } from './call';
 import { buildCompactTranscript, isUsableSegment } from './compact';
 import { parseJsonLoose } from './json';
 import { buildFinalSystemPrompt } from './prompt-final';
-import { NOTES_JSON_SCHEMA } from './schema';
+import { notesSchemaFor } from './schema';
+import { buildAttribution } from './speakers';
+import type { Attribution } from './speakers';
 import { validateNotesBody } from './validate';
 
 /** Beta flag for server-side refusal fallback (with `fallbacks: "default"`). */
@@ -118,7 +120,7 @@ export class ClaudeNotesGenerator implements NotesGenerator {
     });
   }
 
-  private buildBody(request: NotesRequest): FinalNotesRequestBody {
+  private buildBody(request: NotesRequest, attribution: Attribution | null): FinalNotesRequestBody {
     return {
       model: this.model,
       max_tokens: FINAL_NOTES_MAX_TOKENS,
@@ -126,13 +128,13 @@ export class ClaudeNotesGenerator implements NotesGenerator {
       fallbacks: 'default',
       output_config: {
         effort: this.effort,
-        format: { type: 'json_schema', schema: NOTES_JSON_SCHEMA as unknown as Record<string, unknown> },
+        format: { type: 'json_schema', schema: notesSchemaFor(attribution !== null) },
       },
-      system: buildFinalSystemPrompt(request.language),
+      system: buildFinalSystemPrompt(request.language, attribution !== null),
       messages: [
         {
           role: 'user',
-          content: buildCompactTranscript(request.config, request.startedAt, request.language, request.segments),
+          content: buildCompactTranscript(request.config, request.startedAt, request.language, request.segments, attribution),
         },
       ],
     };
@@ -140,6 +142,7 @@ export class ClaudeNotesGenerator implements NotesGenerator {
 
   private attempt(request: NotesRequest, options: NotesCallOptions): Promise<MeetingNotes> {
     let stream: NotesStreamLike | undefined;
+    const attribution = buildAttribution(request.speakers, request.segments);
     return runTimedAttempt({
       timeoutMs: this.timeoutMs,
       callerSignal: options.signal,
@@ -153,16 +156,16 @@ export class ClaudeNotesGenerator implements NotesGenerator {
         }),
       onAbort: () => stream?.abort(),
       run: async ({ signal, aborted }) => {
-        stream = this.client.beta.messages.stream(this.buildBody(request), { signal });
+        stream = this.client.beta.messages.stream(this.buildBody(request, attribution), { signal });
         const message = await Promise.race([stream.finalMessage(), aborted]);
         reportUsage(message.usage, options);
-        return this.toNotes(request, message);
+        return this.toNotes(request, message, attribution);
       },
     });
   }
 
   /** Check stop_reason FIRST, then parse and validate. */
-  private toNotes(request: NotesRequest, message: NotesMessageLike): MeetingNotes {
+  private toNotes(request: NotesRequest, message: NotesMessageLike, attribution: Attribution | null): MeetingNotes {
     if (message.stop_reason === 'refusal') {
       throw new SpeechError('NOTES_REFUSED', 'The notes model declined to write notes for this meeting', {
         retryable: false,
@@ -179,7 +182,7 @@ export class ClaudeNotesGenerator implements NotesGenerator {
       );
     }
     const parsed = parseJsonLoose(messageText(message.content));
-    const body = validateNotesBody(parsed, request.segments, 'final', request.language);
+    const body = validateNotesBody(parsed, request.segments, 'final', request.language, attribution);
     if (body === null) {
       throw new SpeechError('NOTES_FAILED', 'The notes model returned an unusable result', { retryable: true });
     }

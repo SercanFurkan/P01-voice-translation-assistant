@@ -1,9 +1,11 @@
 import { WebSocket, type ClientOptions } from 'ws';
-import type { ClientMessage, ServerMessage } from '@p01/shared';
+import type { ClientMessage, ProtocolVersion, ServerMessageV3 as ServerMessage } from '@p01/shared';
 
 /** Test WS client that records every server message and lets tests await specific ones. */
 export class TestClient {
   readonly messages: ServerMessage[] = [];
+  /** Raw JSON text of every frame, in arrival order (to check what a client really received). */
+  readonly rawFrames: string[] = [];
   closeInfo: { code: number; reason: string } | null = null;
   private waiters: Array<{ pred: (m: ServerMessage) => boolean; resolve: (m: ServerMessage) => void }> = [];
   private closeWaiters: Array<() => void> = [];
@@ -11,6 +13,7 @@ export class TestClient {
   private constructor(readonly ws: WebSocket) {
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
+      this.rawFrames.push(data.toString());
       const msg = JSON.parse(data.toString()) as ServerMessage;
       this.messages.push(msg);
       this.waiters = this.waiters.filter((w) => {
@@ -116,10 +119,10 @@ export class TestClient {
   }
 }
 
-export function startMessage(over: Record<string, unknown> = {}): ClientMessage {
+export function startMessage(over: Record<string, unknown> = {}, protocolVersion: ProtocolVersion = 2): ClientMessage {
   return {
     type: 'session.start',
-    protocolVersion: 2,
+    protocolVersion,
     config: { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] },
     audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 },
     ...over,

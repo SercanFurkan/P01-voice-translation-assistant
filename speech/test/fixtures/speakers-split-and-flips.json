@@ -1,0 +1,34 @@
+{
+  "name": "a long run of a new speaker splits mid-sentence; short flips inside and at the end do not",
+  "messages": [
+    { "tokens": [
+      {"text":"Tamam","start_ms":0,"end_ms":300,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" o zaman","start_ms":300,"end_ms":800,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" ben","start_ms":900,"end_ms":1100,"confidence":0.9,"is_final":true,"language":"tr","speaker":"2"}
+    ] },
+    { "tokens": [
+      {"text":" bakarım","start_ms":1100,"end_ms":1500,"confidence":0.9,"is_final":true,"language":"tr","speaker":"2"},
+      {"text":".","start_ms":1500,"end_ms":1510,"confidence":0.9,"is_final":true,"language":"tr"}
+    ] },
+    { "tokens": [
+      {"text":"Evet","start_ms":1700,"end_ms":2100,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" ama","start_ms":2100,"end_ms":2300,"confidence":0.9,"is_final":true,"language":"tr","speaker":"2"},
+      {"text":" yarın","start_ms":2300,"end_ms":2800,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" olur","start_ms":2800,"end_ms":3200,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":".","start_ms":3200,"end_ms":3210,"confidence":0.9,"is_final":true,"language":"tr"}
+    ] },
+    { "tokens": [
+      {"text":"Peki","start_ms":4000,"end_ms":4400,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" şimdi","start_ms":4400,"end_ms":4900,"confidence":0.9,"is_final":true,"language":"tr","speaker":"1"},
+      {"text":" bitti","start_ms":4900,"end_ms":5100,"confidence":0.9,"is_final":true,"language":"tr","speaker":"2"},
+      {"text":"<end>","is_final":true}
+    ] }
+  ],
+  "expected": [
+    {"type":"partial","event":{"text":"Tamam o zaman ben","language":"tr","startMs":0,"speaker":"1"}},
+    {"type":"final","event":{"text":"Tamam o zaman","language":"tr","startMs":0,"endMs":800,"confidence":0.9,"speaker":"1"}},
+    {"type":"final","event":{"text":"ben bakarım.","language":"tr","startMs":900,"endMs":1510,"confidence":0.9,"speaker":"2"}},
+    {"type":"final","event":{"text":"Evet ama yarın olur.","language":"tr","startMs":1700,"endMs":3210,"confidence":0.9,"speaker":"1"}},
+    {"type":"final","event":{"text":"Peki şimdi bitti","language":"tr","startMs":4000,"endMs":5100,"confidence":0.9,"speaker":"1"}}
+  ]
+}
