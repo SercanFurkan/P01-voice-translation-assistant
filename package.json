@@ -20,9 +20,10 @@
     "test:watch": "vitest",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "dev": "concurrently -k -n backend,frontend -c blue,green \"npm run dev -w backend\" \"npm run dev -w frontend\"",
-    "build": "npm run build -w frontend --if-present",
-    "start": "npm run build && npm run start -w backend",
-    "build:extension": "npm run build -w extension"
+    "build": "npm run build -w frontend --if-present -- --mode demo",
+    "build:prod": "npm run build -w frontend -- --mode production",
+    "build:extension": "npm run build -w extension",
+    "start": "npm run build && npm run start -w backend"
   },
   "devDependencies": {
     "@types/node": "^20.19.43",

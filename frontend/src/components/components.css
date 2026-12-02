@@ -1,0 +1,265 @@
+/* UI kit styles. Tokens only (src/styles/tokens.css). No `transition: all`. */
+
+/* ---------- Button ---------- */
+.mn-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  font-family: var(--font-body);
+  font-weight: 600;
+  line-height: 1;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out), filter 160ms var(--ease-out);
+}
+.mn-button[data-size='lg'] {
+  min-height: 52px;
+  padding: 0 var(--space-7);
+  font-size: 1.0625rem;
+}
+.mn-button[data-variant='primary'] {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.mn-button[data-variant='primary']:hover {
+  filter: brightness(1.12);
+}
+.mn-button[data-variant='secondary'] {
+  background: var(--color-secondary);
+  border-color: var(--glass-border);
+  color: var(--color-text);
+}
+.mn-button[data-variant='secondary']:hover {
+  border-color: var(--color-primary);
+}
+.mn-button[data-variant='ghost'] {
+  background: transparent;
+  color: var(--color-text);
+}
+.mn-button[data-variant='ghost']:hover {
+  background: var(--glass-bg);
+}
+.mn-button:disabled,
+.mn-button[aria-disabled='true'] {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+.mn-button[aria-busy='true'] {
+  cursor: progress;
+}
+.mn-spinner {
+  animation: mn-spin 800ms linear infinite;
+}
+@keyframes mn-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- GlassPanel ---------- */
+.mn-glass {
+  border: 1px solid var(--glass-edge);
+  border-radius: var(--radius-lg);
+  background: var(--glass-bg);
+  box-shadow: var(--glass-shadow);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+}
+/* Live transcript surface: near opaque (alpha >= 0.85) and light blur (<= 8px). */
+.mn-glass[data-strength='readable'] {
+  background: var(--glass-readable-bg);
+  -webkit-backdrop-filter: blur(var(--glass-readable-blur));
+  backdrop-filter: blur(var(--glass-readable-blur));
+}
+
+/* ---------- TextField ---------- */
+.mn-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.mn-field__label {
+  font-weight: 600;
+  font-size: 0.9375rem;
+}
+.mn-field__control {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.mn-field__input {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  transition: border-color 160ms var(--ease-out);
+}
+.mn-field__input:hover {
+  border-color: var(--color-primary);
+}
+.mn-field__input[aria-invalid='true'] {
+  border-color: var(--color-primary);
+  border-width: 2px;
+}
+.mn-field__input:disabled {
+  opacity: 0.6;
+}
+.mn-field__trailing {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-end: var(--space-1);
+  display: flex;
+  align-items: center;
+}
+.mn-field__hint {
+  font-size: 0.875rem;
+  opacity: 0.75;
+}
+.mn-field__error {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+/* ---------- Logo ---------- */
+.mn-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text);
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.25rem;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+/* ---------- Dialog ---------- */
+.mn-dialog {
+  width: min(92vw, 440px);
+  padding: var(--space-6);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-lg);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.mn-dialog::backdrop {
+  background: rgb(33 25 18 / 0.45);
+}
+.mn-dialog:not([open]) {
+  display: none;
+}
+.mn-dialog__title {
+  font-size: 1.375rem;
+}
+.mn-dialog__body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  margin-top: var(--space-4);
+}
+
+/* ---------- StatusChip ---------- */
+.mn-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.mn-chip__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-text);
+  opacity: 0.5;
+}
+.mn-chip[data-tone='live'] {
+  border-color: var(--color-accent);
+}
+.mn-chip[data-tone='live'] .mn-chip__dot {
+  background: var(--color-accent);
+  opacity: 1;
+}
+.mn-chip[data-tone='warning'] {
+  border-color: var(--color-primary);
+}
+.mn-chip[data-tone='warning'] .mn-chip__dot {
+  background: var(--color-primary);
+  opacity: 1;
+}
+.mn-chip[data-tone='error'] {
+  border-color: var(--color-primary);
+  background: var(--color-secondary);
+}
+.mn-chip[data-tone='error'] .mn-chip__dot {
+  border-radius: 2px;
+  background: var(--color-text);
+  opacity: 1;
+}
+
+/* ---------- Toast ---------- */
+.mn-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  max-width: 420px;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+.mn-toast[data-tone='error'] {
+  border-color: var(--color-primary);
+  background: var(--color-secondary);
+}
+.mn-toast[data-tone='success'] {
+  border-color: var(--color-accent);
+}
+.mn-toast__message {
+  flex: 1;
+  padding-top: 2px;
+}
+.mn-toast__dismiss {
+  display: inline-flex;
+  padding: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.mn-toast__dismiss:hover {
+  background: var(--glass-bg);
+}
+
+@media (pointer: coarse) {
+  .mn-toast__dismiss {
+    align-items: center;
+    justify-content: center;
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+.mn-dialog {
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
+}

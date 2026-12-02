@@ -3,12 +3,21 @@
  * All side effects live here so the components stay presentational.
  */
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import type { AudioSourceKind, ConfigResponse, ErrorCode, ErrorInfo, LanguageCode, SegmentId, ServerMessage } from '@p01/shared';
+import type {
+  AudioSourceKind,
+  ConfigResponse,
+  ErrorCode,
+  ErrorInfo,
+  LanguageCode,
+  SegmentId,
+  ServerMessage,
+  SessionId,
+} from '@p01/shared';
 import { CaptureError } from '../audio/capture';
 import { peakLevel } from '../audio/dsp';
 import { ApiError } from '../net/api';
 import type { SessionClient } from '../net/ws-client';
-import type { SetupValues } from '../ui/settings';
+import type { SetupValues } from './settings';
 import { pendingLanguages } from './notes';
 import { resolveNotesLanguages } from './notes-language';
 import { initialSessionState, sessionReducer, type SessionViewState } from './session-store';
@@ -46,6 +55,13 @@ export interface Meeting {
   requestNotesLanguage(language: LanguageCode): void;
   dismiss(code: ErrorCode): void;
   reloadConfig(): void;
+  /**
+   * Open a session by id without a live connection (reload or pasted link).
+   * 'ended': notes and downloads are loaded into `state`; 'live-elsewhere': the server still
+   * runs it (or this browser is busy with a meeting) and nothing was loaded; 'not-found': unknown id.
+   * Other failures (network) reject.
+   */
+  loadEnded(sessionId: SessionId): Promise<'ended' | 'live-elsewhere' | 'not-found'>;
 }
 
 function errorText(e: unknown): string {
@@ -297,6 +313,33 @@ export function useMeeting(services: MeetingServices): Meeting {
     [services, notesRequestFailed],
   );
 
+  const loadEnded = useCallback(
+    async (id: SessionId): Promise<'ended' | 'live-elsewhere' | 'not-found'> => {
+      const current = stateRef.current;
+      // Never clobber a meeting this tab is running.
+      if (current.phase === 'live' || current.phase === 'starting' || current.phase === 'ending') {
+        return 'live-elsewhere';
+      }
+      let info;
+      let notesResponse;
+      try {
+        [info, notesResponse] = await Promise.all([services.api.getSession(id), services.api.getNotes(id)]);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404) return 'not-found';
+        throw e;
+      }
+      if (info.state !== 'ended' && info.state !== 'failed') return 'live-elsewhere';
+      // The meeting may have started in this tab while the requests were in flight.
+      const latest = stateRef.current.phase;
+      if (latest === 'live' || latest === 'starting' || latest === 'ending') return 'live-elsewhere';
+      if (stateRef.current.sessionId !== id) dispatch({ type: 'local/reset' });
+      dispatch({ type: 'local/session-info', info });
+      dispatch({ type: 'local/notes-polled', response: notesResponse });
+      return 'ended';
+    },
+    [services],
+  );
+
   const dismiss = useCallback((code: ErrorCode) => dispatch({ type: 'local/dismiss', code }), []);
 
   /* ---------------- REST fallback while the WebSocket is gone ---------------- */
@@ -376,5 +419,6 @@ export function useMeeting(services: MeetingServices): Meeting {
     requestNotesLanguage,
     dismiss,
     reloadConfig: loadConfig,
+    loadEnded,
   };
 }

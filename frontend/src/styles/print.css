@@ -1,0 +1,179 @@
+/* Printable meeting notes (A4). The print view is portaled to <body> as .print-root. */
+.print-root {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 16mm 15mm 18mm;
+  }
+
+  /* No app chrome: everything in <body> except the print view disappears. */
+  body > *:not(.print-root) {
+    display: none !important;
+  }
+
+  html,
+  body {
+    background: #fff !important;
+  }
+
+  .print-root {
+    display: block;
+    color: #211912;
+    background: #fff;
+    font-family: var(--font-body);
+    font-size: 10.5pt;
+    line-height: 1.5;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-root h1,
+  .print-root h2 {
+    font-family: var(--font-heading);
+    break-after: avoid;
+  }
+
+  .pn-head {
+    padding-bottom: 5mm;
+    margin-bottom: 6mm;
+    border-bottom: 1.5pt solid #e3dbd5;
+  }
+  .pn-head .mn-logo {
+    display: inline-flex;
+    align-items: center;
+    gap: 6pt;
+    font-family: var(--font-heading);
+    font-weight: 700;
+    font-size: 12pt;
+  }
+  .pn-head h1 {
+    margin: 5mm 0 3mm;
+    font-size: 22pt;
+    line-height: 1.15;
+    font-weight: 700;
+  }
+  .pn-meta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2mm 8mm;
+    margin: 0;
+    font-size: 9.5pt;
+  }
+  .pn-meta dt {
+    display: inline;
+    color: #147d6c;
+    font-weight: 700;
+    margin-inline-end: 1.5mm;
+  }
+  .pn-meta dd {
+    display: inline;
+    margin: 0;
+  }
+
+  .pn-section {
+    margin: 0 0 6mm;
+  }
+  .pn-section h2 {
+    margin: 0 0 2mm;
+    font-size: 12pt;
+    color: #147d6c;
+    text-transform: none;
+  }
+  .pn-section p {
+    margin: 0 0 2mm;
+  }
+  .pn-list {
+    margin: 0;
+    padding-inline-start: 5mm;
+  }
+  .pn-list li {
+    margin-bottom: 1.5mm;
+    break-inside: avoid;
+  }
+  .pn-empty,
+  .pn-missing {
+    color: #6b625b;
+    font-style: italic;
+  }
+  .pn-banner {
+    margin: 0 0 6mm;
+    padding: 3mm 4mm;
+    border-inline-start: 3pt solid #a45d1c;
+    background: #f4ebe5;
+    border-radius: 2mm;
+    break-inside: avoid;
+  }
+
+  .pn-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2mm;
+    margin: 2mm 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  .pn-chips li {
+    padding: 0.5mm 3mm;
+    border-radius: 999px;
+    background: #f4ebe5;
+    font-size: 9.5pt;
+    font-weight: 600;
+  }
+
+  .pn-actions {
+    width: 100%;
+    border-collapse: collapse;
+  }
+  .pn-actions th,
+  .pn-actions td {
+    padding: 1.8mm 2.5mm;
+    text-align: start;
+    vertical-align: top;
+    border-bottom: 0.75pt solid #e3dbd5;
+  }
+  .pn-actions th {
+    background: #f4ebe5;
+    font-size: 9pt;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .pn-actions tr {
+    break-inside: avoid;
+  }
+
+  .pn-transcript {
+    margin-top: 4mm;
+    padding-top: 5mm;
+    border-top: 1.5pt solid #e3dbd5;
+  }
+  .pn-segments {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+  .pn-segment {
+    display: grid;
+    grid-template-columns: 14mm 1fr;
+    gap: 3mm;
+    margin-bottom: 3mm;
+    break-inside: avoid;
+  }
+  .pn-time {
+    color: #6b625b;
+    font-size: 9pt;
+    font-variant-numeric: tabular-nums;
+    padding-top: 0.6mm;
+  }
+  .pn-segment p {
+    margin: 0;
+  }
+  .pn-original {
+    font-weight: 600;
+  }
+  .pn-translation {
+    color: #147d6c;
+  }
+}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { detectBrowser } from '../src/audio/browser';
-import { loadSettings, saveSettings } from '../src/ui/settings';
+import { loadSettings, saveSettings } from '../src/state/settings';
 
 const md = { getUserMedia: () => undefined, getDisplayMedia: () => undefined };
 const CHROME_UA =

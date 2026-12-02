@@ -1,0 +1,58 @@
+/* Engine notices. Tone is carried by the icon and the left rule, never by color alone. */
+.notices {
+  display: grid;
+  gap: var(--space-3);
+}
+.notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-4);
+  border: 1px solid var(--glass-border);
+  border-inline-start: 4px solid var(--color-accent);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+}
+.notice[data-severity='warning'] {
+  border-inline-start-color: var(--color-primary);
+}
+.notice[data-severity='error'] {
+  border-color: var(--color-primary);
+  border-inline-start-color: var(--color-primary);
+  background: var(--color-secondary);
+}
+.notice__text {
+  display: grid;
+  flex: 1;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.notice__text span {
+  opacity: 0.85;
+}
+.notice__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-block-start: var(--space-2);
+}
+.notice__dismiss {
+  display: inline-grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  cursor: pointer;
+}
+.notice__dismiss:hover {
+  background: var(--glass-bg);
+}
+
+@media (pointer: coarse) {
+  .notice__dismiss {
+    width: 44px;
+    height: 44px;
+  }
+}

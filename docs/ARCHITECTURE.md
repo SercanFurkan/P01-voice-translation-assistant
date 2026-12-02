@@ -270,7 +270,7 @@ different segments may complete out of order. `session.ended` comes after all `t
 end drains (timeout 5 s) are sent as `translation.failed` (`TRANSLATION_TIMEOUT`) before `session.ended`.
 
 ### 6.2 REST (`/api`)
-All JSON errors use the `ApiErrorResponse` shape. There is no auth in the MVP: the server binds to `127.0.0.1`, and the session id is an unguessable UUID.
+All JSON errors use the `ApiErrorResponse` shape. Accounts and login are in §14. The server binds to `127.0.0.1`, and the session id is an unguessable UUID.
 
 | Method + path | Response | Notes |
 |---|---|---|
@@ -589,6 +589,7 @@ If the session has 0 segments, no live calls run and the primary fails with `TRA
   includes it in `notes.md`/`transcript.md`. The primary never changes after the meeting starts.
 
 ### 12.4 `protocol.ts` changes (exact; applied in task C0)
+Later addition: `MeetingNotes.keywords?: string[]` (optional; 3-8 AI keywords, at most 4 words each). Absent in legacy/stored notes, so no backend change is needed. Speech validation trims, de-duplicates case-insensitively, caps at 8 items and 40 chars; invalid keywords are treated as absent.
 `PROTOCOL_VERSION` becomes `2`. Removed: `SummaryStatus`, `SummaryDecision`, `MeetingSummary`, `SummaryReadyMessage`,
 `SummaryFailedMessage`, `SummaryResponse`, `SummaryRequestAccepted`, `SummaryRequest`, `SummarizeOptions`, `Summarizer`,
 `SessionConfigInput.summaryLanguage`, `SessionConfig.summaryLanguage`, `ServiceModes.summarizer`,
@@ -1429,6 +1430,19 @@ therefore uses an opaque bearer token, sent in the first WS message. Tokens neve
 Passwords, hashes, salts, cookie values, tokens and pairing codes are never logged. Request bodies are not logged.
 `log.ts` redacts fields whose names contain password, token, cookie, secret, salt or pairingCode, and a test captures
 the logs of a full signup/login/token/pairing/logout run and checks that none of these values appear.
+
+### 14.8 Frontend contract (web app)
+
+The Minuvo web frontend (`frontend/src/auth/`) reaches the endpoints of §14.1 only through one interface.
+
+- `AuthService` has `me()`, `signup()`, `login()`, `logout()`. `ApiAuthService` implements it on the four endpoints
+  with `credentials: 'include'` (the `minuvo_session` cookie, §14.2). `MockAuthService` implements it in the browser
+  (accounts in `localStorage`, demo only).
+- `VITE_AUTH_MODE` selects the implementation: `mock` or `api`. The default is `mock` for `vite dev` and demo builds and
+  `api` for a production build.
+- The production build (`npm run build:prod`) fails when mock auth is requested, unless `VITE_ALLOW_MOCK_AUTH=true` is set
+  on purpose, so mock accounts cannot ship silently.
+- The Vite dev server proxies `/api` to the backend, so the cookie is same-origin in development.
 
 ## 15. Live meeting integration: Chrome extension (skeleton, issue #1)
 

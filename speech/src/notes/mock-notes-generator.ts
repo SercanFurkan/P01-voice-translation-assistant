@@ -46,6 +46,7 @@ export class MockNotesGenerator implements NotesGenerator {
       translatedFrom: null,
       title: 'Mock notes',
       overview: `Mock overview of ${segments.length} segment(s): ${head.map((s) => s.text).join(' ')}`,
+      keywords: ['mock', 'meeting', 'notes'],
       keyPoints,
       decisions: [{ text: `Mock decision based on: ${first.text}`, sourceSegmentIds: [first.id] }],
       actionItems: [

@@ -46,6 +46,7 @@ export class MockLiveNotesUpdater implements LiveNotesUpdater {
       translatedFrom: null,
       title: 'Mock live notes',
       overview: `Mock live overview of ${segments.length} segment(s).`,
+      keywords: ['mock', 'live notes'],
       keyPoints: tail.map((s) => ({ text: `[live] ${s.text}`, sourceSegmentIds: [s.id] })),
       decisions: [],
       actionItems: [],

@@ -498,6 +498,20 @@ describe('session end and notes', () => {
     expect(s.ended?.segmentCount).toBe(2);
   });
 
+  it('local/session-info adopts the identity of a session opened by URL', () => {
+    const s = run([
+      { type: 'local/session-info', info: {
+        sessionId: 's9', state: 'ended', config: sessionConfig, startedAt: 'a', endedAt: 'b',
+        durationMs: 5, segmentCount: 2, notes: readyInfo, downloads,
+      } },
+    ]);
+    expect(s.sessionId).toBe('s9');
+    expect(s.config).toEqual(sessionConfig);
+    expect(s.startedAt).toBe('a');
+    expect(s.connection).toBe('closed');
+    expect(s.phase).toBe('ended');
+  });
+
   it('pong is a no-op', () => {
     const s = live();
     expect(sessionReducer(s, { type: 'pong', t: 1, serverTime: 2 })).toBe(s);

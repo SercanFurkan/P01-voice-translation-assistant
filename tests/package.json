@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e:responsive": "tsx e2e/responsive.e2e.ts"
   },
   "devDependencies": {
     "@p01/backend": "*",

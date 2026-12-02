@@ -7,7 +7,12 @@ export interface NotesBody {
   decisions: NoteItem[];
   actionItems: ActionItem[];
   openQuestions: NoteItem[];
+  /** Present only when the model gave at least one usable keyword. */
+  keywords?: string[];
 }
+
+export const MAX_KEYWORDS = 8;
+export const MAX_KEYWORD_CHARS = 40;
 
 export interface NotesCaps {
   keyPoints: number;
@@ -42,6 +47,24 @@ function mapSources(src: unknown, idByIndex: ReadonlyMap<number, string>): strin
     if (typeof x === 'number' && Number.isInteger(x) && idByIndex.has(x)) indices.add(x);
   }
   return [...indices].sort((a, b) => a - b).map((i) => idByIndex.get(i) as string);
+}
+
+/** Trim, drop empty/non-string, de-duplicate case-insensitively, cap count and length. Undefined if none. */
+export function cleanKeywords(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of value) {
+    const text = nonEmpty(raw);
+    if (text === null) continue;
+    const kw = text.length > MAX_KEYWORD_CHARS ? text.slice(0, MAX_KEYWORD_CHARS).trim() : text;
+    const key = kw.toLowerCase();
+    if (kw.length === 0 || seen.has(key)) continue;
+    seen.add(key);
+    out.push(kw);
+    if (out.length >= MAX_KEYWORDS) break;
+  }
+  return out.length > 0 ? out : undefined;
 }
 
 function noteItems(value: unknown, idByIndex: ReadonlyMap<number, string>, cap: number): NoteItem[] {
@@ -96,6 +119,8 @@ export function validateNotesBody(
   for (const s of segments) idByIndex.set(s.index, s.id);
   const caps = NOTES_CAPS[kind];
 
+  const keywords = cleanKeywords(value.keywords);
+
   return {
     title: title ?? fallbackTitle(language),
     overview: overview ?? '',
@@ -103,5 +128,6 @@ export function validateNotesBody(
     decisions: noteItems(value.decisions, idByIndex, caps.decisions),
     actionItems: actionItems(value.actionItems, idByIndex, caps.actionItems),
     openQuestions: noteItems(value.openQuestions, idByIndex, caps.openQuestions),
+    ...(keywords ? { keywords } : {}),
   };
 }

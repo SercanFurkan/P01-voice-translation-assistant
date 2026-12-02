@@ -50,3 +50,13 @@ Kullanıcı süreci otomatik istiyor. Sadece şu durumlarda kullanıcıya sor:
 - API anahtarı gerektiğinde (hangi servis, nereden alınır, `.env`'de hangi isimle).
 - Para harcatacak veya geri alınamaz bir karar gerektiğinde.
 - Her faz sonunda tek paragraflık Türkçe durum özeti ver (onay bekleme, devam et).
+
+## Frontend design rules
+
+- For any frontend work, start with the `tastemaker` skill: it sets the palette, typography and style lock.
+- Use `designer-skills` for screen structure and UX (design-screen, layout-grid, typography-scale, color-system).
+- Use `web-design-skills` only for a specific effect or animation (e.g. gsap, masked-reveal). Do not load them all.
+- Never open visible browser tabs. Check the UI with Playwright headless screenshots (mobile 390px + desktop 1440px).
+- After each screen, score it with `designer-skills:critique-screen`. If below 8/10, fix and re-check. Show me only the final result and score.
+- Avoid generic AI-looking patterns (tastemaker anti-slop list).
+- Do not change backend code unless I ask.
