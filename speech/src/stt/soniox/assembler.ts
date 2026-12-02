@@ -16,6 +16,10 @@ export interface AssemblerOptions {
 
 export const DEFAULT_COMMA_SPLIT_AFTER_MS = 8000;
 export const DEFAULT_MAX_SEGMENT_MS = 15_000;
+/** A speaker run shorter than this never splits a segment (ARCHITECTURE §15.4: unstable labels). */
+export const MIN_SPEAKER_RUN_MS = 500;
+/** Longest raw speaker label we accept; longer labels are ignored. */
+export const MAX_SPEAKER_LABEL_LENGTH = 16;
 
 /** Words that end in "." without ending the sentence. Compared lower-case, without trailing dots. */
 const ABBREVIATIONS: ReadonlySet<string> = new Set([
@@ -38,8 +42,14 @@ const LETTERS_OR_DIGITS = /[\p{L}\p{N}]/gu;
  *     "3. madde", and not after a known abbreviation such as "Dr.");
  *   - a comma, once the segment is longer than `commaSplitAfterMs`;
  *   - a hard cut before the first word that starts after `maxSegmentMs`.
+ *   - a speaker change (only when tokens carry `speaker`): a run of another speaker that lasts
+ *     at least `MIN_SPEAKER_RUN_MS` closes the segment before that run (ARCHITECTURE §15.4).
  * Within one `push()` all final events precede the partial event, so a final always comes
  * before any partial of the next segment.
+ *
+ * Speaker labels are opaque and stream-scoped. A token without a label inherits the previous
+ * token's speaker in the open segment. A segment's speaker is the majority by token duration.
+ * Without labels no event carries a `speaker` key.
  */
 export class TokenAssembler {
   private readonly commaSplitAfterMs: number;
@@ -77,6 +87,7 @@ export class TokenAssembler {
         this.closeSegment(events);
       }
       this.pending.push(token);
+      this.splitOnSpeakerChange(events);
 
       if (this.endsSentence() || this.isLongCommaSplit(token)) {
         this.closeSegment(events);
@@ -113,14 +124,35 @@ export class TokenAssembler {
 
   /* ----------------------------------------------------------------- */
 
-  private closeSegment(events: AssemblerEvent[]): void {
-    const tokens = this.pending;
-    this.pending = [];
+  /**
+   * If the trailing run of the open segment belongs to a speaker other than the segment's first
+   * run and lasts >= MIN_SPEAKER_RUN_MS, close the segment before that run. Shorter runs stay.
+   */
+  private splitOnSpeakerChange(events: AssemblerEvent[]): void {
+    const speakers = resolveSpeakers(this.pending);
+    const last = speakers[speakers.length - 1];
+    const first = speakers[0];
+    if (last === undefined || first === undefined || last === first) return;
+    let runStart = speakers.length - 1;
+    while (runStart > 0 && speakers[runStart - 1] === last) runStart--;
+    if (runStart === 0) return;
+    const run = this.pending.slice(runStart);
+    const startMs = firstDefined(run, 'start_ms');
+    const endMs = lastDefined(run, 'end_ms');
+    if (startMs === undefined || endMs === undefined || endMs - startMs < MIN_SPEAKER_RUN_MS) return;
+    this.closeSegment(events, runStart);
+  }
+
+  /** Close the first `count` pending tokens (default: all) as a final segment. */
+  private closeSegment(events: AssemblerEvent[], count = this.pending.length): void {
+    const tokens = this.pending.slice(0, count);
+    this.pending = this.pending.slice(count);
     const text = joinText(tokens);
     if (text.length === 0) return;
     const startMs = firstDefined(tokens, 'start_ms') ?? this.lastEndMs;
     const endMs = lastDefined(tokens, 'end_ms') ?? startMs;
     this.lastEndMs = Math.max(this.lastEndMs, endMs);
+    const speaker = majoritySpeaker(tokens);
     events.push({
       type: 'final',
       event: {
@@ -129,6 +161,7 @@ export class TokenAssembler {
         startMs,
         endMs,
         confidence: averageConfidence(tokens),
+        ...(speaker !== undefined ? { speaker } : {}),
       },
     });
     // A final closes the open segment on the client: nothing is shown any more.
@@ -144,12 +177,14 @@ export class TokenAssembler {
       events.push({ type: 'partial', event: { text: '', language: null, startMs: this.lastEndMs } });
       return;
     }
+    const speaker = majoritySpeaker(open);
     events.push({
       type: 'partial',
       event: {
         text,
         language: majorityLanguage(open),
         startMs: firstDefined(open, 'start_ms') ?? this.lastEndMs,
+        ...(speaker !== undefined ? { speaker } : {}),
       },
     });
   }
@@ -231,4 +266,44 @@ export function averageConfidence(tokens: readonly SonioxToken[]): number | null
   if (values.length === 0) return null;
   const mean = values.reduce((a, b) => a + b, 0) / values.length;
   return Math.round(mean * 10_000) / 10_000;
+}
+
+/** A usable raw speaker label: a non-empty string of at most MAX_SPEAKER_LABEL_LENGTH chars. */
+function validLabel(value: unknown): string | undefined {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_SPEAKER_LABEL_LENGTH ? value : undefined;
+}
+
+/** Speaker per token; a token without a usable label inherits the previous token's speaker. */
+export function resolveSpeakers(tokens: readonly SonioxToken[]): (string | undefined)[] {
+  const out: (string | undefined)[] = [];
+  let current: string | undefined;
+  for (const t of tokens) {
+    current = validLabel(t.speaker) ?? current;
+    out.push(current);
+  }
+  return out;
+}
+
+/**
+ * Speaker with the most audio (sum of `end_ms - start_ms`) among the tokens; ties: the speaker
+ * seen first. Undefined if no token has a speaker.
+ */
+export function majoritySpeaker(tokens: readonly SonioxToken[]): string | undefined {
+  const speakers = resolveSpeakers(tokens);
+  const weights = new Map<string, number>();
+  tokens.forEach((t, i) => {
+    const s = speakers[i];
+    if (s === undefined) return;
+    const dur = typeof t.start_ms === 'number' && typeof t.end_ms === 'number' ? Math.max(0, t.end_ms - t.start_ms) : 0;
+    weights.set(s, (weights.get(s) ?? 0) + dur);
+  });
+  let best: string | undefined;
+  let bestWeight = -1;
+  for (const [s, w] of weights) {
+    if (w > bestWeight) {
+      best = s;
+      bestWeight = w;
+    }
+  }
+  return best;
 }

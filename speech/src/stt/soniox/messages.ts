@@ -18,6 +18,7 @@ export interface SonioxToken {
   is_final?: boolean;
   /** Present with language identification, e.g. "tr", "en". */
   language?: string;
+  /** Present with diarization: opaque, stream-scoped label such as "1", "2". Can change before it settles. */
   speaker?: string;
   translation_status?: string;
   source_language?: string;
@@ -54,6 +55,8 @@ export interface SonioxStartMessage {
   enable_language_identification: true;
   enable_endpoint_detection: true;
   max_endpoint_delay_ms: number;
+  /** Only present when diarization is requested (the key is absent otherwise). */
+  enable_speaker_diarization?: true;
   client_reference_id?: string;
 }
 
@@ -62,6 +65,7 @@ export interface BuildStartMessageInput {
   languageHints: readonly string[];
   maxEndpointDelayMs: number;
   clientReferenceId?: string | undefined;
+  diarization?: boolean | undefined;
 }
 
 export function buildStartMessage(input: BuildStartMessageInput): SonioxStartMessage {
@@ -75,6 +79,7 @@ export function buildStartMessage(input: BuildStartMessageInput): SonioxStartMes
     enable_endpoint_detection: true,
     max_endpoint_delay_ms: input.maxEndpointDelayMs,
   };
+  if (input.diarization === true) message.enable_speaker_diarization = true;
   if (input.clientReferenceId) message.client_reference_id = input.clientReferenceId.slice(0, 256);
   return message;
 }

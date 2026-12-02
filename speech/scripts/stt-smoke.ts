@@ -15,9 +15,11 @@ import { SonioxSttProvider } from '../src/stt/soniox/provider';
 import { assertPipelineFormat, fmtMs, loadDotEnv, parseWav, summarizeLatencies } from './lib';
 
 async function main(): Promise<void> {
-  const [file, hintsArg] = process.argv.slice(2);
+  const args = process.argv.slice(2);
+  const diarization = args.includes('--diarization');
+  const [file, hintsArg] = args.filter((a) => !a.startsWith('--'));
   if (!file) {
-    console.error('Usage: npx tsx speech/scripts/stt-smoke.ts <audio.wav> [language hints, default tr,en]');
+    console.error('Usage: npx tsx speech/scripts/stt-smoke.ts <audio.wav> [language hints, default tr,en] [--diarization]');
     process.exit(2);
   }
   loadDotEnv();
@@ -35,11 +37,12 @@ async function main(): Promise<void> {
   const firstPartialLatencies: number[] = [];
   let t0 = 0;
   let lastFinalEnd = 0;
+  const speakerTime = new Map<string, number>();
   const seenPartialFor = new Set<number>();
 
   const openedAt = Date.now();
   const stream: SttStream = await provider.openStream(
-    { languageHints: hints, audio: AUDIO_FORMAT, maxEndpointDelayMs: env.maxEndpointDelayMs, clientReferenceId: 'stt-smoke' },
+    { languageHints: hints, audio: AUDIO_FORMAT, maxEndpointDelayMs: env.maxEndpointDelayMs, clientReferenceId: 'stt-smoke', ...(diarization ? { diarization: true } : {}) },
     {
       onPartial: (e) => {
         if (e.text && !seenPartialFor.has(e.startMs)) {
@@ -52,7 +55,9 @@ async function main(): Promise<void> {
         const lat = Date.now() - (t0 + e.endMs);
         latencies.push(lat);
         lastFinalEnd = e.endMs;
-        console.log(`[final ${(e.startMs / 1000).toFixed(1)}-${(e.endMs / 1000).toFixed(1)}s] (${e.language ?? '??'}) ${e.text}  <- ${fmtMs(lat)} after end of audio`);
+        if (e.speaker !== undefined) speakerTime.set(e.speaker, (speakerTime.get(e.speaker) ?? 0) + (e.endMs - e.startMs));
+        const who = diarization ? ` spk=${e.speaker ?? '-'}` : '';
+        console.log(`[final ${(e.startMs / 1000).toFixed(1)}-${(e.endMs / 1000).toFixed(1)}s] (${e.language ?? '??'})${who} ${e.text}  <- ${fmtMs(lat)} after end of audio`);
       },
       onClose: (e) => console.log(`[close] ${e.reason}${e.error ? ` ${e.error.code}: ${e.error.message}` : ''}`),
     },
@@ -74,6 +79,10 @@ async function main(): Promise<void> {
   console.log('\n=== STT latency (wall clock vs audio timeline) ===');
   console.log(`finals: n=${fin.n}  p50=${fmtMs(fin.p50)}  p95=${fmtMs(fin.p95)}  max=${fmtMs(fin.max)}   (target ~1000 ms)`);
   console.log(`first partial of each segment, after its audio started: p50=${fmtMs(par.p50)}  p95=${fmtMs(par.p95)}`);
+  if (diarization) {
+    const parts = [...speakerTime].map(([label, ms]) => `"${label}" ${(ms / 1000).toFixed(1)} s`);
+    console.log(`speakers (raw Soniox labels, this stream only): ${speakerTime.size}  ${parts.join(', ')}`);
+  }
   console.log(`last final ended at ${(lastFinalEnd / 1000).toFixed(1)} s of audio; stream closed ${fmtMs(Date.now() - audioEndWall)} after the last frame was sent`);
 }
 

@@ -5,6 +5,7 @@ import { TokenAssembler } from './assembler';
 import type { AssemblerEvent } from './assembler';
 import { mapSonioxErrorResponse, sanitizeMessage } from './errors';
 import { FINALIZE_MESSAGE, KEEPALIVE_MESSAGE, isErrorResponse, parseSonioxResponse } from './messages';
+import type { SonioxResponse } from './messages';
 
 export interface SonioxStreamOptions {
   /** Send a keepalive when nothing was sent for this long (Soniox limit: 20 s during a session). */
@@ -15,6 +16,8 @@ export interface SonioxStreamOptions {
   endTimeoutMs: number;
   /** Secrets to scrub from any upstream text that ends up in error messages. */
   secrets: readonly string[];
+  /** Debug tap for every parsed server message (eval only). Exceptions are swallowed. */
+  onRawResponse?: (response: SonioxResponse) => void;
 }
 
 /**
@@ -122,6 +125,13 @@ export class SonioxStream implements SttStream {
     if (this.closed || isBinary) return;
     const response = parseSonioxResponse(rawToString(data));
     if (!response) return; // not JSON: ignore
+    if (this.options.onRawResponse) {
+      try {
+        this.options.onRawResponse(response);
+      } catch {
+        // a debug tap must never break the stream
+      }
+    }
 
     if (isErrorResponse(response)) {
       this.fail(mapSonioxErrorResponse(response, this.options.secrets));

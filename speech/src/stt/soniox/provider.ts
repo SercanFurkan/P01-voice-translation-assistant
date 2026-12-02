@@ -4,6 +4,7 @@ import { SpeechError } from '../../errors';
 import { DEFAULTS } from '../../env';
 import { mapSonioxStatus, sanitizeMessage } from './errors';
 import { buildStartMessage } from './messages';
+import type { SonioxResponse } from './messages';
 import { SonioxStream } from './stream';
 
 export interface SonioxProviderOptions {
@@ -19,6 +20,11 @@ export interface SonioxProviderOptions {
   openSettleMs?: number;
   /** end(): max wait for `finished`. Default 5 s. */
   endTimeoutMs?: number;
+  /**
+   * Debug tap: called with every parsed server message before the assembler sees it. Used only by
+   * the diarization eval script; never wired by `createSpeechServices`, never logs.
+   */
+  onRawResponse?: (response: SonioxResponse) => void;
 }
 
 /**
@@ -35,6 +41,7 @@ export class SonioxSttProvider implements SttProvider {
   private readonly connectTimeoutMs: number;
   private readonly openSettleMs: number;
   private readonly endTimeoutMs: number;
+  private readonly onRawResponse: ((response: SonioxResponse) => void) | undefined;
 
   constructor(options: SonioxProviderOptions) {
     if (!options.apiKey) throw new SpeechError('STT_AUTH_FAILED', 'Soniox API key is missing', { retryable: false });
@@ -46,6 +53,7 @@ export class SonioxSttProvider implements SttProvider {
     this.connectTimeoutMs = options.connectTimeoutMs ?? 10_000;
     this.openSettleMs = options.openSettleMs ?? 250;
     this.endTimeoutMs = options.endTimeoutMs ?? 5000;
+    this.onRawResponse = options.onRawResponse;
   }
 
   /** Never expose the key via util.inspect / JSON.stringify. */
@@ -104,12 +112,14 @@ export class SonioxSttProvider implements SttProvider {
           keepaliveCheckMs: this.keepaliveCheckMs,
           endTimeoutMs: this.endTimeoutMs,
           secrets,
+          ...(this.onRawResponse ? { onRawResponse: this.onRawResponse } : {}),
         });
         const start = buildStartMessage({
           model: this.model,
           languageHints: options.languageHints,
           maxEndpointDelayMs: options.maxEndpointDelayMs,
           clientReferenceId: options.clientReferenceId,
+          diarization: options.diarization,
         });
         ws.send(JSON.stringify(start), (err) => {
           if (err) stream.abort();
