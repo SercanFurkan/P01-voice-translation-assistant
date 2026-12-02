@@ -1480,3 +1480,31 @@ and #3 (meeting awareness). Numbering: §14 is accounts (#5), so the extension i
 ### 15.4 Not covered by the extension
 
 Desktop Zoom/Teams/Meet apps (§4.3). Zoom desktop is the reason for RTMS as the second option (DECISIONS §6.2).
+
+### 15.5 MVP as built (issue #2)
+
+- **Shared code:** `client-core/` is **not** created yet. Moving `frontend/src/audio` and the reducer now would conflict
+  with the large frontend rewrite on branch `yeni-tasarim`. The extension holds a marked **copy** of `dsp.ts` and the
+  worklet (`extension/src/audio/`), and its own small panel reducer with the same message semantics. Creating
+  `client-core/` is a follow-up once `yeni-tasarim` is merged.
+- **Files:** `src/background/` (service worker: `BackgroundController`, `TokenProvider`), `src/offscreen/`
+  (`startCapture`, `LiveConnection`, `MeetingRunner`, `PanelHub`), `src/panel/` (React side panel and reducer),
+  `src/permissions/` (one-time microphone prompt page), `src/chrome.d.ts` (typings for the chrome.* members used).
+- **Flow:** the toolbar icon opens the side panel (`openPanelOnActionClick`). Start in the panel → service worker:
+  `tabCapture.getMediaStreamId({targetTabId})` first, then the token, then one offscreen document (`USER_MEDIA`,
+  checked with `runtime.getContexts`), then `offscreen.start`. The offscreen document opens the tab stream (played back
+  so the meeting stays audible) and the mic (if granted), runs the worklet, and drives `/ws`: `auth` → `session.start` →
+  binary frames; ping 10 s; reconnect with backoff (0.5–10 s) and `session.resume`; ≤ 10 s of audio buffered offline;
+  gives up after 120 s.
+- **Panel ↔ offscreen:** one `chrome.runtime` port named `panel`. The offscreen `PanelHub` caches the last
+  `session.started`/`snapshot` plus later events (consecutive partials collapsed) and replays them to a reopened panel.
+- **Stop:** panel button, closing the tab, or navigating the tab off the meeting URL → `offscreen.stop` → `session.end`.
+  The socket stays open for the final notes.
+- **Side panel scope:** enabled per tab only on meeting URLs (`meet.google.com/xxx-xxxx-xxx`, `teams.microsoft.com`,
+  `teams.live.com`, `app.zoom.us/wc/…`).
+- **Dev extension id:** `ipamjgmklnicjihomadkbgkhpfbbmipj`, pinned by the manifest `key` (public key only; no private key
+  is in the repo). `chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj` is in the default `ALLOWED_ORIGINS`.
+- **Backend URL:** build-time `VITE_BACKEND_URL` (default `http://127.0.0.1:8787`); it must be in `host_permissions`.
+  Extension pages with host permissions are not subject to CORS, so the backend needs no CORS headers.
+- **Not yet:** `audio.levels` (needs protocol v3, issue #4), speaker labels (#4), platform detection beyond URLs,
+  participant names and the consent step (#3).

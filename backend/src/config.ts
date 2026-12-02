@@ -85,8 +85,12 @@ function blank(v: string | undefined): v is undefined {
   return v === undefined || v.trim() === '';
 }
 
+/** Dev build of the Chrome extension (id pinned by the manifest key, extension/public/manifest.json). */
+export const DEV_EXTENSION_ORIGIN = 'chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj';
+
 export function defaultAllowedOrigins(port: number): string[] {
   const origins = [
+    DEV_EXTENSION_ORIGIN,
     'http://localhost:5173',
     'http://127.0.0.1:5173',
     'http://localhost:8787',

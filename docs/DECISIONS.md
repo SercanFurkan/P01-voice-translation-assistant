@@ -161,6 +161,8 @@ without a line here.
 
 - node:sqlite (backend, built-in, no package): user store for accounts, login sessions and extension tokens (issue #5). Built into Node ≥ 22.13 without a flag, so `engines` drops Node 20 (now `^22.13.0 || >=24.0.0`). `better-sqlite3` was rejected because it needs a native build on every machine. `@types/node` stays at 20; `backend/src/db/node-sqlite.d.ts` declares the few members used until the typings are raised. Node still prints an ExperimentalWarning once at startup — backend, 2026-12-02
 
+- react, react-dom, @types/react, @types/react-dom, vite, @vitejs/plugin-react (extension): same versions as frontend, for the side panel UI and the MV3 build (multi-page Vite build: service worker, offscreen, side panel, permission page). No @types/chrome: `extension/src/chrome.d.ts` declares the few chrome.* members used — integration, 2026-12-02
+
 **Accounts: SQLite, scrypt, opaque cookie, 2026-12-02 (issue #5).** One SQLite file next to the session folders keeps
 local setup at zero services; migrations are numbered SQL files run at startup (ARCHITECTURE §14.3). Passwords use
 `crypto.scrypt` (N=2^15, r=8, p=1) instead of argon2, so there is no native dependency. The session cookie and extension
