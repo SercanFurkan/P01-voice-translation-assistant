@@ -16,13 +16,15 @@ const probe = new ChromiumPdfRenderer({ executablePath: process.env.PDF_CHROMIUM
 const chromiumPath = probe.executablePath;
 
 async function pdfText(pdf: Buffer): Promise<string> {
-  const doc = await getDocument({ data: new Uint8Array(pdf), useSystemFonts: false, verbosity: 0 }).promise;
+  const task = getDocument({ data: new Uint8Array(pdf), useSystemFonts: false, verbosity: 0 });
+  const doc = await task.promise;
   const pages: string[] = [];
   for (let i = 1; i <= doc.numPages; i++) {
     const content = await (await doc.getPage(i)).getTextContent();
     pages.push(content.items.map((it) => ('str' in it ? it.str : '')).join(' '));
   }
-  await doc.destroy();
+  // pdfjs-dist 6 closes the document through its loading task.
+  await task.destroy();
   return pages.join('\n');
 }
 
