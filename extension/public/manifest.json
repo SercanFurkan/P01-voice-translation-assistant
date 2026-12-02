@@ -1,0 +1,34 @@
+{
+  "manifest_version": 3,
+  "name": "Minuvo — live meeting translation",
+  "short_name": "Minuvo",
+  "version": "0.1.0",
+  "description": "Live captions, translation and notes for Google Meet, Teams web and Zoom web, in the side panel.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAnWJ9U2h1gjzzx4Ja09HHgRB5zmdugC3rug0bZSu8eeWCWr/DtLzZUZe43zqTm1FPj+aUFA4aj18ZoaD5TlVD/yCQwxhlnK2vS5JRF8cFKdTohLiugdcw22fW+rdkXVDuEPTsD+4E83SebRMwgbqZE+zYyuKpSc4fyuOYD5cIzPAy/aPbUSeiJgdoDMVJOExiQDSo/0sKfujd5lhOrRt+3Vnx2TH2lXdvI629F+u4oUY0WVL8qM2Bm0F8r6cvzJDxxmz/YL2F7rsGmC/XoBV4OEQ9KtJOsiqBDA0rigeiTHRoNTY/zxtAzXdYl7iVNp08gHEowWgl+3yJiT2GQqz0pQIDAQAB",
+  "permissions": [
+    "tabCapture",
+    "offscreen",
+    "sidePanel",
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://meet.google.com/*",
+    "https://teams.microsoft.com/*",
+    "https://teams.live.com/*",
+    "https://app.zoom.us/*",
+    "http://127.0.0.1:8787/*",
+    "http://localhost:8787/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Minuvo"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
+}

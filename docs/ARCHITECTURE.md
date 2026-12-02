@@ -1429,3 +1429,82 @@ therefore uses an opaque bearer token, sent in the first WS message. Tokens neve
 Passwords, hashes, salts, cookie values, tokens and pairing codes are never logged. Request bodies are not logged.
 `log.ts` redacts fields whose names contain password, token, cookie, secret, salt or pairingCode, and a test captures
 the logs of a full signup/login/token/pairing/logout run and checks that none of these values appear.
+
+## 15. Live meeting integration: Chrome extension (skeleton, issue #1)
+
+Status: **skeleton, proposed 2026-12-02.** Decision in DECISIONS §6 (extension first). Detailed design comes with #2 (MVP)
+and #3 (meeting awareness). Numbering: §14 is accounts (#5), so the extension is §15.
+
+### 15.1 Workspaces and owners (no overlap with §5)
+
+```
+├── client-core/            frontend   @p01/client-core — browser code shared by the web app and the extension
+│   ├── src/audio/                  dsp.ts, mixer.ts, pcm-worklet.ts (moved from frontend/src/audio)
+│   ├── src/net/                    ws-client.ts protocol client (moved from frontend/src/net)
+│   └── src/state/                  session reducer (moved from frontend/src/state/session-store.ts)
+├── extension/              integration  @p01/extension — Chrome MV3 extension (new role "integration")
+│   ├── manifest.json               MV3: tabCapture, offscreen, sidePanel, storage; host permissions for Meet/Teams/Zoom web
+│   ├── src/background.ts           service worker: action click → tabCapture.getMediaStreamId → offscreen document
+│   ├── src/offscreen.ts            getUserMedia(chromeMediaSource: tab) + optional mic → client-core DSP → /ws
+│   ├── src/sidepanel/              live transcript UI (React), reuses client-core state
+│   ├── src/content/                (#3) meeting detection, participant names, active speaker
+│   └── test/
+└── bot/                    (not planned) only if DECISIONS §6.2 reopens option B; owner integration
+```
+
+- `extension/` must not import from `frontend/`. Shared browser code moves to `client-core/` (owned by frontend, like the
+  code it came from). `frontend` and `extension` both import `@p01/client-core` and `@p01/shared`.
+- Moving code into `client-core/` is a refactor of `frontend` and is done at the start of #2, in its own commit, with no
+  behaviour change (the frontend test suite must pass unchanged).
+- The new **integration** role owns `extension/` and any future `bot/`. Root tooling stays with backend (§5).
+
+### 15.2 Audio path
+
+1. The user clicks the extension icon in the meeting tab. The service worker calls `chrome.tabCapture.getMediaStreamId`
+   (this needs the user gesture) and opens an offscreen document. Since Chrome 116 a stream id made in the service worker
+   can be used in the offscreen document (DECISIONS §6.4 [S4]).
+2. The offscreen document calls `getUserMedia({audio: {mandatory: {chromeMediaSource: 'tab', chromeMediaSourceId}}})`.
+   Capturing mutes the tab for the user, so the offscreen document also plays the stream back through an `AudioContext`.
+3. Tab audio (and the microphone, if chosen) go through the same mixer, DSP and `pcm-worklet` as the web app:
+   16 kHz mono `pcm_s16le`, 100 ms frames (§4.2).
+
+### 15.3 Protocol and auth
+
+- The extension speaks **protocol version 2** (`PROTOCOL_VERSION`), the same `/ws` contract as the web app (§6.1).
+- First text frame: `auth {token}` with an extension token (§14.5). The extension origin (`chrome-extension://<id>`) is
+  added to `ALLOWED_ORIGINS`.
+- Token: from the logged-in web app (`POST /api/extension/token`) or the pairing fallback (§14.5). Stored in
+  `chrome.storage.session` (cleared when the browser closes), never in a URL.
+- Speaker names (#3) will need protocol v3 (diarization, issue #4); the extension does not change the protocol in #2.
+
+### 15.4 Not covered by the extension
+
+Desktop Zoom/Teams/Meet apps (§4.3). Zoom desktop is the reason for RTMS as the second option (DECISIONS §6.2).
+
+### 15.5 MVP as built (issue #2)
+
+- **Shared code:** `client-core/` is **not** created yet. Moving `frontend/src/audio` and the reducer now would conflict
+  with the large frontend rewrite on branch `yeni-tasarim`. The extension holds a marked **copy** of `dsp.ts` and the
+  worklet (`extension/src/audio/`), and its own small panel reducer with the same message semantics. Creating
+  `client-core/` is a follow-up once `yeni-tasarim` is merged.
+- **Files:** `src/background/` (service worker: `BackgroundController`, `TokenProvider`), `src/offscreen/`
+  (`startCapture`, `LiveConnection`, `MeetingRunner`, `PanelHub`), `src/panel/` (React side panel and reducer),
+  `src/permissions/` (one-time microphone prompt page), `src/chrome.d.ts` (typings for the chrome.* members used).
+- **Flow:** the toolbar icon opens the side panel (`openPanelOnActionClick`). Start in the panel → service worker:
+  `tabCapture.getMediaStreamId({targetTabId})` first, then the token, then one offscreen document (`USER_MEDIA`,
+  checked with `runtime.getContexts`), then `offscreen.start`. The offscreen document opens the tab stream (played back
+  so the meeting stays audible) and the mic (if granted), runs the worklet, and drives `/ws`: `auth` → `session.start` →
+  binary frames; ping 10 s; reconnect with backoff (0.5–10 s) and `session.resume`; ≤ 10 s of audio buffered offline;
+  gives up after 120 s.
+- **Panel ↔ offscreen:** one `chrome.runtime` port named `panel`. The offscreen `PanelHub` caches the last
+  `session.started`/`snapshot` plus later events (consecutive partials collapsed) and replays them to a reopened panel.
+- **Stop:** panel button, closing the tab, or navigating the tab off the meeting URL → `offscreen.stop` → `session.end`.
+  The socket stays open for the final notes.
+- **Side panel scope:** enabled per tab only on meeting URLs (`meet.google.com/xxx-xxxx-xxx`, `teams.microsoft.com`,
+  `teams.live.com`, `app.zoom.us/wc/…`).
+- **Dev extension id:** `ipamjgmklnicjihomadkbgkhpfbbmipj`, pinned by the manifest `key` (public key only; no private key
+  is in the repo). `chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj` is in the default `ALLOWED_ORIGINS`.
+- **Backend URL:** build-time `VITE_BACKEND_URL` (default `http://127.0.0.1:8787`); it must be in `host_permissions`.
+  Extension pages with host permissions are not subject to CORS, so the backend needs no CORS headers.
+- **Not yet:** `audio.levels` (needs protocol v3, issue #4), speaker labels (#4), platform detection beyond URLs,
+  participant names and the consent step (#3).

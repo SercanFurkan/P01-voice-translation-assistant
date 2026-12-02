@@ -1,0 +1,163 @@
+import type {
+  ErrorInfo,
+  MeetingNotes,
+  NotesInfo,
+  SessionConfig,
+  SessionState,
+  StatusMessage,
+  TranscriptDownloads,
+  TranscriptSegment,
+} from '@p01/shared';
+import type { CapturePhase, PanelEvent } from '../messages';
+
+export interface PanelRow {
+  id: string;
+  index: number;
+  text: string;
+  /** null = still a partial. */
+  final: boolean;
+  revision: number;
+  translation: { text: string | null; status: 'pending' | 'streaming' | 'done' | 'failed' | 'skipped' } | null;
+}
+
+export interface PanelState {
+  phase: CapturePhase;
+  sessionId: string | null;
+  sessionState: SessionState | null;
+  config: SessionConfig | null;
+  /** Ordered by segment index; partial last. */
+  rows: PanelRow[];
+  status: Pick<StatusMessage, 'stt' | 'translation' | 'liveNotes'> | null;
+  liveNotes: MeetingNotes | null;
+  finalNotes: MeetingNotes[];
+  notes: NotesInfo | null;
+  downloads: TranscriptDownloads | null;
+  warnings: string[];
+  error: ErrorInfo | { code: string; message: string } | null;
+  /** Last translation pipeline latency (ms), for the status line. */
+  lastPipelineMs: number | null;
+}
+
+export const initialPanelState: PanelState = {
+  phase: 'idle',
+  sessionId: null,
+  sessionState: null,
+  config: null,
+  rows: [],
+  status: null,
+  liveNotes: null,
+  finalNotes: [],
+  notes: null,
+  downloads: null,
+  warnings: [],
+  error: null,
+  lastPipelineMs: null,
+};
+
+function fromSegment(s: TranscriptSegment): PanelRow {
+  return {
+    id: s.id,
+    index: s.index,
+    text: s.text,
+    final: true,
+    revision: Number.MAX_SAFE_INTEGER,
+    translation: s.translation ? { text: s.translation.text, status: s.translation.status } : null,
+  };
+}
+
+function upsert(rows: PanelRow[], row: PanelRow): PanelRow[] {
+  const i = rows.findIndex((r) => r.id === row.id);
+  const next = i >= 0 ? rows.map((r, j) => (j === i ? row : r)) : [...rows, row];
+  return next.sort((a, b) => (a.final === b.final ? a.index - b.index : a.final ? -1 : 1));
+}
+
+function updateTranslation(rows: PanelRow[], id: string, t: PanelRow['translation']): PanelRow[] {
+  return rows.map((r) => (r.id === id ? { ...r, translation: t } : r));
+}
+
+function upsertNotes(list: MeetingNotes[], n: MeetingNotes): MeetingNotes[] {
+  return [...list.filter((x) => x.language !== n.language), n];
+}
+
+/** Side-panel state, same message semantics as the web app's session store (ARCHITECTURE §6.1, §12.5). */
+export function reducePanel(state: PanelState, event: PanelEvent): PanelState {
+  switch (event.kind) {
+    case 'phase':
+      return { ...state, phase: event.phase };
+    case 'warning':
+      return state.warnings.includes(event.text) ? state : { ...state, warnings: [...state.warnings, event.text] };
+    case 'failure':
+      return { ...state, error: { code: event.code, message: event.text } };
+    case 'server':
+      break;
+  }
+  const msg = event.msg;
+  switch (msg.type) {
+    case 'session.started':
+      return {
+        ...initialPanelState,
+        phase: state.phase,
+        warnings: state.warnings,
+        sessionId: msg.sessionId,
+        sessionState: 'active',
+        config: msg.config,
+        downloads: msg.downloads,
+        notes: null,
+      };
+    case 'session.snapshot':
+      return {
+        ...state,
+        sessionId: msg.sessionId,
+        sessionState: msg.state,
+        config: msg.config,
+        rows: [
+          ...msg.segments.map(fromSegment),
+          ...(msg.partial && msg.partial.text
+            ? [{ id: msg.partial.segmentId, index: Number.MAX_SAFE_INTEGER, text: msg.partial.text, final: false, revision: msg.partial.revision, translation: null }]
+            : []),
+        ],
+        notes: msg.notes,
+        liveNotes: msg.liveNotes,
+        finalNotes: msg.finalNotes,
+        downloads: msg.downloads,
+      };
+    case 'transcript.partial': {
+      const existing = state.rows.find((r) => r.id === msg.segmentId);
+      if (existing && (existing.final || existing.revision >= msg.revision)) return state; // stale
+      if (msg.text === '') return { ...state, rows: state.rows.filter((r) => r.id !== msg.segmentId) };
+      return {
+        ...state,
+        rows: upsert(state.rows, { id: msg.segmentId, index: Number.MAX_SAFE_INTEGER, text: msg.text, final: false, revision: msg.revision, translation: null }),
+      };
+    }
+    case 'transcript.final':
+      return { ...state, rows: upsert(state.rows, fromSegment(msg.segment)) };
+    case 'translation.partial':
+      return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: msg.text, status: 'streaming' }) };
+    case 'translation.final':
+      return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: msg.text, status: 'done' }), lastPipelineMs: msg.pipelineMs };
+    case 'translation.failed':
+      return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: null, status: 'failed' }) };
+    case 'translation.draft':
+      return state; // greyed drafts are not shown in the MVP panel
+    case 'status':
+      return { ...state, sessionState: msg.state, status: { stt: msg.stt, translation: msg.translation, liveNotes: msg.liveNotes } };
+    case 'error':
+      return msg.fatal ? { ...state, error: msg.error } : state.warnings.includes(msg.error.message) ? state : { ...state, warnings: [...state.warnings, msg.error.message] };
+    case 'session.ended':
+      return { ...state, sessionState: 'ended', downloads: msg.downloads, notes: msg.notes, rows: state.rows.filter((r) => r.final) };
+    case 'notes.live':
+      return { ...state, liveNotes: msg.notes };
+    case 'notes.ready':
+      return { ...state, finalNotes: upsertNotes(state.finalNotes, msg.notes) };
+    case 'notes.status':
+      return { ...state, notes: msg.notes };
+    case 'pong':
+      return state;
+  }
+}
+
+/** True while notes are still being written after the end. */
+export function notesPending(state: PanelState): boolean {
+  return state.notes?.variants.some((v) => v.status === 'pending') ?? false;
+}
