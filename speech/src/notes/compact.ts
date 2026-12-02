@@ -1,5 +1,6 @@
 import { LANGUAGES } from '@p01/shared';
 import type { LanguageCode, SessionConfig, TranscriptSegment } from '@p01/shared';
+import type { Attribution } from './speakers';
 
 export function languageName(code: LanguageCode): string {
   return LANGUAGES.find((l) => l.code === code)?.englishName ?? code;
@@ -41,9 +42,13 @@ export function isUsableSegment(segment: TranscriptSegment): boolean {
 /**
  * One compact transcript line: `[index] (lang) text`. Originals only: no translation, no id, no timestamp.
  * Whitespace is collapsed; an unknown language renders as `??`.
+ * In attribution mode a segment with a known speaker gets the name as prefix: `[index] (lang) Name: text`.
  */
-export function formatCompactLine(segment: TranscriptSegment): string {
-  return `[${segment.index}] (${segment.language ?? '??'}) ${escapeAngles(oneLine(segment.text))}`;
+export function formatCompactLine(segment: TranscriptSegment, attribution?: Attribution | null): string {
+  const text = escapeAngles(oneLine(segment.text));
+  const ref = attribution && segment.speakerId !== undefined ? attribution.refById.get(segment.speakerId) : undefined;
+  const prefix = ref !== undefined && attribution ? `${escapeAngles(attribution.names[ref] as string)}: ` : '';
+  return `[${segment.index}] (${segment.language ?? '??'}) ${prefix}${text}`;
 }
 
 /** Header lines shared by the final and live prompts (ARCHITECTURE §12.9). */
@@ -61,8 +66,14 @@ export function buildCompactHeader(
 }
 
 /** Compact transcript lines for the usable (non-empty) segments, in the given order. */
-export function compactLines(segments: readonly TranscriptSegment[]): string[] {
-  return segments.filter(isUsableSegment).map(formatCompactLine);
+export function compactLines(segments: readonly TranscriptSegment[], attribution?: Attribution | null): string[] {
+  return segments.filter(isUsableSegment).map((s) => formatCompactLine(s, attribution));
+}
+
+/** The `<speakers>` block in attribution mode (ref: name, names angle-escaped); nothing otherwise. */
+export function speakersBlockLines(attribution: Attribution | null | undefined): string[] {
+  if (!attribution) return [];
+  return ['<speakers>', ...attribution.names.map((n, i) => `${i}: ${escapeAngles(n)}`), '</speakers>'];
 }
 
 /** Full compact message for the final notes call. */
@@ -71,11 +82,13 @@ export function buildCompactTranscript(
   startedAt: string,
   notesLanguage: LanguageCode,
   segments: readonly TranscriptSegment[],
+  attribution?: Attribution | null,
 ): string {
   return [
     ...buildCompactHeader(config, startedAt, notesLanguage),
+    ...speakersBlockLines(attribution),
     '<transcript>',
-    ...compactLines(segments),
+    ...compactLines(segments, attribution),
     '</transcript>',
   ].join('\n');
 }

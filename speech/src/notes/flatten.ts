@@ -1,4 +1,4 @@
-import type { MeetingNotes } from '@p01/shared';
+import type { MeetingNotes, NoteItem } from '@p01/shared';
 
 export interface FlatItem {
   k: string;
@@ -10,6 +10,7 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 /**
  * Flatten the translatable strings of final notes into `{k, t}` items (ARCHITECTURE §12.9):
  * title, overview, kw.N, kp.N, dec.N, ai.N.task, ai.N.owner, ai.N.due, oq.N.
+ * Speaker ids (`speakerIds`, `ownerSpeakerId`) are never sent; `rebuildNotes` copies them.
  * Empty strings are skipped; owner only if non-null; due only if non-null and not an ISO date.
  */
 export function flattenNotes(notes: MeetingNotes): FlatItem[] {
@@ -24,7 +25,8 @@ export function flattenNotes(notes: MeetingNotes): FlatItem[] {
   notes.decisions.forEach((x, i) => add(`dec.${i}`, x.text));
   notes.actionItems.forEach((a, i) => {
     add(`ai.${i}.task`, a.task);
-    add(`ai.${i}.owner`, a.owner);
+    // A speaker-attributed owner is a name taken from the speaker list: it is never translated.
+    add(`ai.${i}.owner`, a.ownerSpeakerId !== undefined ? null : a.owner);
     add(`ai.${i}.due`, a.due !== null && ISO_DATE.test(a.due) ? null : a.due);
   });
   notes.openQuestions.forEach((x, i) => add(`oq.${i}`, x.text));
@@ -54,6 +56,11 @@ export function rebuildNotes(source: MeetingNotes, translated: ReadonlyArray<{ k
   }
   const missing = sentKeys.filter((k) => !map.has(k)).length;
   const pick = (k: string, fallback: string): string => map.get(k) ?? fallback;
+  const item = (x: NoteItem, text: string): NoteItem => ({
+    text,
+    sourceSegmentIds: [...x.sourceSegmentIds],
+    ...(x.speakerIds ? { speakerIds: [...x.speakerIds] } : {}),
+  });
 
   return {
     sent: sentKeys.length,
@@ -62,15 +69,16 @@ export function rebuildNotes(source: MeetingNotes, translated: ReadonlyArray<{ k
       title: pick('title', source.title),
       overview: pick('overview', source.overview),
       ...(source.keywords ? { keywords: source.keywords.map((x, i) => pick(`kw.${i}`, x)) } : {}),
-      keyPoints: source.keyPoints.map((x, i) => ({ text: pick(`kp.${i}`, x.text), sourceSegmentIds: [...x.sourceSegmentIds] })),
-      decisions: source.decisions.map((x, i) => ({ text: pick(`dec.${i}`, x.text), sourceSegmentIds: [...x.sourceSegmentIds] })),
+      keyPoints: source.keyPoints.map((x, i) => item(x, pick(`kp.${i}`, x.text))),
+      decisions: source.decisions.map((x, i) => item(x, pick(`dec.${i}`, x.text))),
       actionItems: source.actionItems.map((a, i) => ({
         owner: a.owner === null ? null : pick(`ai.${i}.owner`, a.owner),
         task: pick(`ai.${i}.task`, a.task),
         due: a.due === null || ISO_DATE.test(a.due) ? a.due : pick(`ai.${i}.due`, a.due),
         sourceSegmentIds: [...a.sourceSegmentIds],
+        ...(a.ownerSpeakerId !== undefined ? { ownerSpeakerId: a.ownerSpeakerId } : {}),
       })),
-      openQuestions: source.openQuestions.map((x, i) => ({ text: pick(`oq.${i}`, x.text), sourceSegmentIds: [...x.sourceSegmentIds] })),
+      openQuestions: source.openQuestions.map((x, i) => item(x, pick(`oq.${i}`, x.text))),
     },
   };
 }

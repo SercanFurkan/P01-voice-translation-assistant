@@ -43,3 +43,53 @@ export const NOTES_JSON_SCHEMA = {
     openQuestions: { type: 'array', items: NOTE_ITEM },
   },
 } as const;
+
+const SPEAKER_REFS = {
+  type: 'array',
+  items: { type: 'integer' },
+  description: 'Numbers from the <speakers> block of who said, proposed or asked the item (may be empty).',
+} as const;
+
+const NOTE_ITEM_WITH_SPEAKERS = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['text', 'src', 'speakerRefs'],
+  properties: { text: { type: 'string' }, src: SRC, speakerRefs: SPEAKER_REFS },
+} as const;
+
+/**
+ * Schema used only in attribution mode (ARCHITECTURE §15.4): every note item gains required `speakerRefs`,
+ * action items gain required `ownerRef` (integer or null). The plain NOTES_JSON_SCHEMA above never changes.
+ */
+export const NOTES_JSON_SCHEMA_WITH_SPEAKERS = {
+  ...NOTES_JSON_SCHEMA,
+  properties: {
+    ...NOTES_JSON_SCHEMA.properties,
+    keyPoints: { type: 'array', items: NOTE_ITEM_WITH_SPEAKERS },
+    decisions: { type: 'array', items: NOTE_ITEM_WITH_SPEAKERS },
+    actionItems: {
+      type: 'array',
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['owner', 'ownerRef', 'task', 'due', 'src'],
+        properties: {
+          owner: { type: ['string', 'null'] },
+          ownerRef: {
+            type: ['integer', 'null'],
+            description: 'Number from the <speakers> block of the person responsible, or null.',
+          },
+          task: { type: 'string' },
+          due: { type: ['string', 'null'] },
+          src: SRC,
+        },
+      },
+    },
+    openQuestions: { type: 'array', items: NOTE_ITEM_WITH_SPEAKERS },
+  },
+} as const;
+
+/** The schema for a request: with speaker fields in attribution mode, the unchanged one otherwise. */
+export function notesSchemaFor(attribution: boolean): Record<string, unknown> {
+  return (attribution ? NOTES_JSON_SCHEMA_WITH_SPEAKERS : NOTES_JSON_SCHEMA) as unknown as Record<string, unknown>;
+}

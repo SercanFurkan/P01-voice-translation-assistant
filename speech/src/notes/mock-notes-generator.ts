@@ -1,6 +1,7 @@
 import type { MeetingNotes, MockFaults, NoteItem, NotesCallOptions, NotesGenerator, NotesRequest } from '@p01/shared';
 import { SpeechError } from '../errors';
 import { notesAbortedError, sleepAbortable } from './abortable';
+import { buildAttribution, speakerNameOf } from './speakers';
 
 export const MOCK_NOTES_MODEL = 'mock';
 
@@ -11,6 +12,9 @@ export interface MockNotesGeneratorOptions {
 /**
  * Deterministic offline final-notes generator (ARCHITECTURE §12.11). Output depends only on the request:
  * `generatedAt = request.endedAt`. Zero segments -> TRANSCRIPT_EMPTY (before any fault or delay).
+ * In speaker attribution mode (`request.speakers` non-empty and used by a segment, ARCHITECTURE §15.4) the action item
+ * gets `ownerSpeakerId` = the last segment's speaker (and `owner` = its prompt name) and `decisions[0].speakerIds` =
+ * the first segment's speaker. Otherwise the output is unchanged.
  * Faults: `notesDelayMs` (abortable delay), `notesError` (rejects with that code after the delay).
  */
 export class MockNotesGenerator implements NotesGenerator {
@@ -38,6 +42,9 @@ export class MockNotesGenerator implements NotesGenerator {
     const head = segments.slice(0, 3);
     const keyPoints: NoteItem[] = head.map((s) => ({ text: s.text, sourceSegmentIds: [s.id] }));
     options.onUsage?.({ inputTokens: 0, outputTokens: 0 });
+    const attribution = buildAttribution(request.speakers, segments);
+    const firstName = attribution ? speakerNameOf(attribution, first.speakerId) : undefined;
+    const lastName = attribution ? speakerNameOf(attribution, last.speakerId) : undefined;
     return {
       sessionId: request.sessionId,
       kind: 'final',
@@ -48,9 +55,21 @@ export class MockNotesGenerator implements NotesGenerator {
       overview: `Mock overview of ${segments.length} segment(s): ${head.map((s) => s.text).join(' ')}`,
       keywords: ['mock', 'meeting', 'notes'],
       keyPoints,
-      decisions: [{ text: `Mock decision based on: ${first.text}`, sourceSegmentIds: [first.id] }],
+      decisions: [
+        {
+          text: `Mock decision based on: ${first.text}`,
+          sourceSegmentIds: [first.id],
+          ...(firstName !== undefined && first.speakerId !== undefined ? { speakerIds: [first.speakerId] } : {}),
+        },
+      ],
       actionItems: [
-        { owner: 'Mock owner', task: `Follow up on: ${last.text}`, due: null, sourceSegmentIds: [last.id] },
+        {
+          owner: lastName ?? 'Mock owner',
+          task: `Follow up on: ${last.text}`,
+          due: null,
+          sourceSegmentIds: [last.id],
+          ...(lastName !== undefined && last.speakerId !== undefined ? { ownerSpeakerId: last.speakerId } : {}),
+        },
       ],
       openQuestions: [{ text: `Mock open question about: ${last.text}`, sourceSegmentIds: [last.id] }],
       coveredSegmentCount: segments.length,
