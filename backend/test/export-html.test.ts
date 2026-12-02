@@ -6,13 +6,14 @@ import { renderExportHtml } from '../src/export/html/render';
 import { READY_INFO, SAMPLE_LIVE, SAMPLE_NOTES_EN, SAMPLE_NOTES_TR, sampleView } from './helpers/sample';
 
 const dir = new URL('./fixtures/export/', import.meta.url);
-/** Compares with the golden file; `UPDATE_GOLDEN=1` (re)writes it. */
+/** Compares with the golden file; only `UPDATE_GOLDEN=1` (re)writes it, a missing file fails. */
 function golden(name: string, actual: string): void {
   const url = new URL(name, dir);
-  if (process.env.UPDATE_GOLDEN === '1' || !existsSync(url)) {
+  if (process.env.UPDATE_GOLDEN === '1') {
     mkdirSync(dir, { recursive: true });
     writeFileSync(url, actual);
   }
+  if (!existsSync(url)) throw new Error(`Missing golden file ${name}. Run with UPDATE_GOLDEN=1 to create it, then review it.`);
   expect(actual).toBe(readFileSync(url, 'utf8'));
 }
 

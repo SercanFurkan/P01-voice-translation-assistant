@@ -16,10 +16,11 @@ const UTC = { timeZone: 'UTC' };
 const dir = new URL('./fixtures/export/', import.meta.url);
 function golden(name: string, actual: string): void {
   const url = new URL(name, dir);
-  if (process.env.UPDATE_GOLDEN === '1' || !existsSync(url)) {
+  if (process.env.UPDATE_GOLDEN === '1') {
     mkdirSync(dir, { recursive: true });
     writeFileSync(url, actual);
   }
+  if (!existsSync(url)) throw new Error(`Missing golden file ${name}. Run with UPDATE_GOLDEN=1 to create it, then review it.`);
   expect(actual).toBe(readFileSync(url, 'utf8'));
 }
 
@@ -119,12 +120,23 @@ describe('NotebookLM bundle: contents', () => {
     expect(r).toContain('notes-tr.md');
   });
 
-  it('is deterministic: same input, same bytes; entry mtimes equal startedAt', () => {
-    const a = buildBundle(trEn(), { lang: 'all', include: ['notes', 'transcript'], preset: 'notebooklm' }, null, UTC);
+  it('is deterministic: same input, same bytes; every entry\'s DOS date/time equals startedAt', () => {
+    const view = trEn();
+    const a = buildBundle(view, { lang: 'all', include: ['notes', 'transcript'], preset: 'notebooklm' }, null, UTC);
     const b = buildBundle(trEn(), { lang: 'all', include: ['notes', 'transcript'], preset: 'notebooklm' }, null, UTC);
     expect(a.equals(b)).toBe(true);
-    const infos = unzipSync(new Uint8Array(a), { filter: (f) => { expect(f.originalSize).toBeGreaterThan(0); return true; } });
-    expect(Object.keys(infos)).toHaveLength(6);
+    const d = new Date(view.startedAt); // fflate encodes the local time of the Date
+    const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    let offset = 0;
+    let entries = 0;
+    while (a.readUInt32LE(offset) === 0x04034b50) {
+      expect(a.readUInt16LE(offset + 10)).toBe(dosTime);
+      expect(a.readUInt16LE(offset + 12)).toBe(dosDate);
+      offset += 30 + a.readUInt16LE(offset + 26) + a.readUInt16LE(offset + 28) + a.readUInt32LE(offset + 18);
+      entries++;
+    }
+    expect(entries).toBe(6);
   });
 });
 
@@ -146,6 +158,16 @@ describe('splitting long transcripts', () => {
     const all = files.map((f) => f.content).join('\n');
     expect(all.match(/^\*\*\[/gm)).toHaveLength(6);
     for (const f of files) expect(countWords(f.content)).toBeLessThanOrEqual(45); // header cost is counted in every part
+  });
+
+  it('no part exceeds maxBytes when every segment fits (separators and final newline counted)', () => {
+    const view = trEn();
+    const entries = trEnEntries(view);
+    const header = renderTranscriptFiles(view, 'tr', [], UTC)[0]!.content;
+    const maxBytes = Buffer.byteLength(header, 'utf8') + 160;
+    const files = renderTranscriptFiles(view, 'tr', entries, { ...UTC, limits: { maxWords: 1e6, maxBytes } });
+    expect(files.length).toBeGreaterThan(1);
+    for (const f of files) expect(Buffer.byteLength(f.content, 'utf8')).toBeLessThanOrEqual(maxBytes);
   });
 
   it('a small transcript is not split and has no Part line', () => {

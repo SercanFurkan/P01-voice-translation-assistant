@@ -25,13 +25,15 @@ export const countWords = (text: string): number => (text.match(/\S+/g) ?? []).l
  */
 export function splitBlocks(blocks: readonly string[], overhead: string, limits: SplitLimits): string[][] {
   const baseWords = countWords(overhead);
-  const baseBytes = Buffer.byteLength(overhead, 'utf8');
+  // Parts are written as header + blocks joined by a blank line + a final newline: count 2 bytes per block
+  // (separator, conservative for the first one) and 1 for the final newline.
+  const baseBytes = Buffer.byteLength(overhead, 'utf8') + 1;
   const parts: string[][] = [[]];
   let words = baseWords;
   let bytes = baseBytes;
   for (const block of blocks) {
     const w = countWords(block);
-    const b = Buffer.byteLength(block, 'utf8') + 1;
+    const b = Buffer.byteLength(block, 'utf8') + 2;
     const current = parts[parts.length - 1]!;
     if (current.length > 0 && (words + w > limits.maxWords || bytes + b > limits.maxBytes)) {
       parts.push([]);
