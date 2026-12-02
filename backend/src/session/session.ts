@@ -298,8 +298,26 @@ export class Session {
     const hints = this.config.bidirectional
       ? [this.config.sourceLanguage, this.config.targetLanguage]
       : [this.config.sourceLanguage];
+    const baseOptions = {
+      languageHints: hints,
+      audio: AUDIO_FORMAT,
+      maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
+      clientReferenceId: this.id,
+    };
     return new SttSupervisor({
       provider: services.stt,
+      // The provider may accept the connection and only then reject the speaker labels (STT_BAD_REQUEST on close).
+      ...(diarization
+        ? {
+            fallback: {
+              streamOptions: baseOptions,
+              onFallback: (error: ErrorInfo) => {
+                this.config.diarization = false;
+                this.send({ type: 'error', fatal: false, error });
+              },
+            },
+          }
+        : {}),
       streamOptions: {
         languageHints: hints,
         audio: AUDIO_FORMAT,

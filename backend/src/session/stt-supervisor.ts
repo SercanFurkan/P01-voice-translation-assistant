@@ -41,6 +41,12 @@ export interface SupervisorEvents {
 export interface SupervisorOptions {
   provider: SttProvider;
   streamOptions: SttStreamOptions;
+  /**
+   * Used once when the FIRST stream of the session closes with STT_BAD_REQUEST before any final arrived (the
+   * provider accepted the connection but rejected the options, e.g. speaker labels). The supervisor reopens with
+   * these options and calls `onFallback`.
+   */
+  fallback?: { streamOptions: SttStreamOptions; onFallback(error: ErrorInfo): void };
   events: SupervisorEvents;
   log: Logger;
   backoffMs?: readonly number[];
@@ -90,8 +96,12 @@ export class SttSupervisor {
   private rotateTimer: NodeJS.Timeout | undefined;
   private downReported = false;
   private gaveUp = false;
+  private streamOptions: SttStreamOptions;
+  private fallbackUsed = false;
+  private finalSeen = false;
 
   constructor(private readonly opts: SupervisorOptions) {
+    this.streamOptions = opts.streamOptions;
     this.ring = new AudioRingBuffer(opts.ringMs ?? DEFAULT_RING_MS);
     this.backoff = opts.backoffMs ?? DEFAULT_RECONNECT_BACKOFF_MS;
     this.steadyMs = opts.steadyMs ?? DEFAULT_RECONNECT_STEADY_MS;
@@ -231,13 +241,14 @@ export class SttSupervisor {
     this.opening = (async () => {
       const wrapper: Wrapper = { stream: undefined as unknown as SttStream, streamIndex: this.nextStreamIndex, offsetMs: 0, accepting: false };
       const ev = this.opts.events;
-      const stream = await this.opts.provider.openStream(this.opts.streamOptions, {
+      const stream = await this.opts.provider.openStream(this.streamOptions, {
         onPartial: (e) => {
           if (wrapper.accepting) ev.onPartial({ ...e, startMs: e.startMs + wrapper.offsetMs }, wrapper.streamIndex);
         },
         onFinal: (e) => {
           if (!wrapper.accepting) return;
           const final = { ...e, startMs: e.startMs + wrapper.offsetMs, endMs: e.endMs + wrapper.offsetMs };
+          this.finalSeen = true;
           this.lastFinalEndMs = Math.max(this.lastFinalEndMs, final.endMs);
           ev.onFinal(final, wrapper.streamIndex);
         },
@@ -284,6 +295,19 @@ export class SttSupervisor {
     // The open partial belongs to audio that will be replayed (or lost): clear it.
     this.opts.events.onPartial({ text: '', language: null, startMs: 0 }, Math.max(0, this.nextStreamIndex - 1));
     this.resumePointMs = this.lastFinalEndMs;
+    const fallback = this.opts.fallback;
+    if (fallback && !this.fallbackUsed && error.code === 'STT_BAD_REQUEST' && this.nextStreamIndex === 1 && !this.finalSeen) {
+      // Reopen once with the plain options; the audio of the rejected stream is replayed from the ring.
+      this.fallbackUsed = true;
+      this.streamOptions = fallback.streamOptions;
+      this.nextStreamIndex = 0;
+      this.resumePointMs = 0;
+      this.opts.log.warn('speech service rejected the stream options, reopening with the fallback options', { code: error.code });
+      fallback.onFallback(error);
+      this.setStatus('reconnecting');
+      this.schedule(0);
+      return;
+    }
     if (!error.retryable) {
       this.giveUp(error);
       return;

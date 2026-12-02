@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { MeetingNotes, ServerMessageV3, Translator } from '@p01/shared';
 import { createLogger } from '../src/log';
-import { CapturingSink, FakeStt, openHarness, tick, err, type Harness } from './helpers/fakes';
+import { CapturingSink, FakeStt, type FakeSttStream, openHarness, tick, err, type Harness } from './helpers/fakes';
 import { fakeNotes } from './helpers/fake-services';
 import { MIN_SPEAKER_AUDIO_MS } from '../src/speakers/registry';
 
@@ -357,6 +357,50 @@ describe('STT_BAD_REQUEST fallback', () => {
     stt.openError = err('STT_BAD_REQUEST', false);
     await expect(diarized({ stt })).rejects.toMatchObject({ code: 'STT_BAD_REQUEST' });
     expect(stt.openOptions).toHaveLength(2);
+  });
+});
+
+describe('STT_BAD_REQUEST after the stream was accepted (first stream, no final yet)', () => {
+  /** Accepts the connection, then closes it 300 ms later when it asked for diarization. */
+  class LateRejectStt extends FakeStt {
+    override async openStream(options: Parameters<FakeStt['openStream']>[0], handlers: Parameters<FakeStt['openStream']>[1]) {
+      const stream = await super.openStream(options, handlers);
+      if (options.diarization) {
+        setTimeout(() => (stream as unknown as FakeSttStream).close({ reason: 'error', error: { code: 'STT_BAD_REQUEST', message: 'bad request', retryable: false } }), 300);
+      }
+      return stream;
+    }
+  }
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('reopens once without diarization, sets config.diarization false and warns the client', async () => {
+    const stt = new LateRejectStt();
+    const h = await diarized({ stt });
+    expect(h.session.config.diarization).toBe(true);
+    h.session.writeAudio(Buffer.alloc(3200));
+    await wait(500);
+    expect(stt.openOptions).toHaveLength(2);
+    expect(stt.openOptions[0]).toMatchObject({ diarization: true });
+    expect('diarization' in stt.openOptions[1]!).toBe(false);
+    expect(h.session.config.diarization).toBe(false);
+    expect(h.sink.ofType('error').some((m) => m.error.code === 'STT_BAD_REQUEST' && !m.fatal)).toBe(true);
+    // the session keeps working: finals on the new stream carry no speaker even with a label
+    stt.current.final('Merhaba.', 'tr', 0, 2000, '1');
+    expect(finalsOf(h)[0]).not.toHaveProperty('speakerId');
+    expect(h.session.speakers.list()).toEqual([]);
+    // only once: a second rejection is not retried
+    expect(h.session.state).toBe('active');
+    h.session.dispose();
+  });
+
+  it('does nothing special after a final was received', async () => {
+    const stt = new LateRejectStt();
+    const h = await diarized({ stt });
+    stt.current.final('Merhaba.', 'tr', 0, 2000, '1');
+    await wait(500);
+    expect(stt.openOptions).toHaveLength(1);
+    expect(h.session.config.diarization).toBe(true);
+    h.session.dispose();
   });
 });
 
