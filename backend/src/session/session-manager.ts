@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import type { LanguageCode, SessionConfigInput, SessionId, SpeechServices } from '@p01/shared';
+import type { ConsentRecord, LanguageCode, SessionConfigInput, SessionId, SpeechServices } from '@p01/shared';
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
@@ -154,13 +154,14 @@ export class SessionManager {
   }
 
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
-  async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null): Promise<Session> {
+  async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
     this.requireRunning();
     if (this.runningCount() >= MAX_CONCURRENT_SESSIONS) {
       throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
     }
     const session = new Session(input, sink, this.deps);
     session.ownerId = ownerId;
+    session.consent = consent;
     session.onTerminal = (s) => this.scheduleEviction(s);
     this.sessions.set(session.id, session);
     const opening = session.open();

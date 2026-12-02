@@ -9,6 +9,7 @@ import {
   type LanguageCode,
 } from '@p01/shared';
 import { errorInfo } from '../errors';
+import { isValidConsent } from '../consent/notices';
 import { resolveNotesLanguages } from '../session/notes-languages';
 
 export type ParseResult =
@@ -108,7 +109,7 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   if (!isRecord(config)) return fail('INVALID_MESSAGE', 'session.start.config must be an object.');
   if (!isRecord(raw.audio)) return fail('INVALID_MESSAGE', 'session.start.audio must be an object.');
 
-  const { sourceLanguage, targetLanguage, bidirectional, notesLanguages, audioSources } = config;
+  const { sourceLanguage, targetLanguage, bidirectional, notesLanguages, audioSources, consent } = config;
   if (typeof sourceLanguage !== 'string' || typeof targetLanguage !== 'string') {
     return fail('INVALID_MESSAGE', 'config.sourceLanguage and config.targetLanguage must be strings.');
   }
@@ -148,6 +149,8 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
         ...(bidirectional !== undefined ? { bidirectional } : {}),
         ...(notesLanguages !== undefined && (notesLanguages as string[]).length > 0 ? { notesLanguages: notes.languages } : {}),
         audioSources: [...new Set(audioSources as AudioSourceKind[])],
+        // An invalid consent is dropped here; the gateway rejects a missing one when REQUIRE_CONSENT=true (§16).
+        ...(isValidConsent(consent) ? { consent: { noticeVersion: consent.noticeVersion, method: consent.method, confirmedAt: consent.confirmedAt } } : {}),
       },
       audio: { ...AUDIO_FORMAT },
     },

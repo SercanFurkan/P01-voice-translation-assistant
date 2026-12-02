@@ -35,6 +35,7 @@ export function sessionInfo(view: SessionView): SessionInfoResponse {
     segmentCount: view.segments.length,
     notes: view.notes,
     downloads: downloadsFor(view.sessionId),
+    consent: view.consent ?? null,
   };
 }
 

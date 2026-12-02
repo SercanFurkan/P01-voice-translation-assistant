@@ -159,6 +159,8 @@ export const ERROR_CODES = [
   'RATE_LIMITED',
   'UNAUTHENTICATED',
   'TOKEN_EXPIRED',
+  // Recording notice / consent (ARCHITECTURE §16)
+  'CONSENT_REQUIRED',
   // Server
   'STORAGE_FAILED',
   'NOT_FOUND',
@@ -200,6 +202,37 @@ export interface SessionConfigInput {
   notesLanguages?: LanguageCode[];
   /** Informational: which sources the client mixed into the stream. */
   audioSources: AudioSourceKind[];
+  /**
+   * The user confirmed that participants were told about the recording (ARCHITECTURE §16). Required when the server
+   * runs with REQUIRE_CONSENT=true; otherwise optional and stored when valid.
+   */
+  consent?: SessionConsentInput;
+}
+
+export type ConsentMethod = 'user_confirmed' | 'bot_announced';
+
+export interface SessionConsentInput {
+  /** Version of the notice text shown to the user (GET /api/consent/notice). */
+  noticeVersion: string;
+  method: ConsentMethod;
+  /** When the user confirmed, client clock. */
+  confirmedAt: IsoDateString;
+}
+
+/** Stored consent record: who, when, which notice, how. */
+export interface ConsentRecord extends SessionConsentInput {
+  /** Account that confirmed; null in anonymous local mode. */
+  userId: string | null;
+  /** Server time the session started with this consent. */
+  recordedAt: IsoDateString;
+}
+
+/** GET /api/consent/notice?lang=<code> */
+export interface ConsentNoticeResponse {
+  version: string;
+  /** Language of `text` (falls back to "en"). */
+  language: LanguageCode;
+  text: string;
 }
 
 /** Effective config after defaults are applied by the backend. */
@@ -684,6 +717,8 @@ export interface SessionInfoResponse {
   segmentCount: number;
   notes: NotesInfo;
   downloads: TranscriptDownloads;
+  /** Recording consent recorded at start (ARCHITECTURE §16); null when none was given. */
+  consent?: ConsentRecord | null;
 }
 
 /** GET /api/sessions/:id/notes (JSON). Always HTTP 200 for an existing session. */
