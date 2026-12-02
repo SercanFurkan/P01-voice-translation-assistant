@@ -174,7 +174,7 @@ describe('rename', () => {
     expect(reg.rename('spk-9', 'x')).toMatchObject({ ok: false, code: 'not_found' });
     expect(reg.rename('spk-2', 'x')).toMatchObject({ ok: false, code: 'merged' });
     expect(reg.rename('spk-1', '  ')).toMatchObject({ ok: false, code: 'invalid_name' });
-    expect(reg.rename('spk-1', 'a‮b')).toMatchObject({ ok: false, code: 'invalid_name' });
+    expect(reg.rename('spk-1', 'a\u202Eb')).toMatchObject({ ok: false, code: 'invalid_name' });
     expect(reg.rename('spk-1', 5 as unknown as string)).toMatchObject({ ok: false, code: 'invalid_name' });
     expect(byId(reg, 'spk-1').displayName).toBeNull();
   });
