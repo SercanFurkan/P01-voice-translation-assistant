@@ -336,6 +336,7 @@ describe('STT_BAD_REQUEST fallback', () => {
     });
     await session.open();
     expect(sink.ofType('session.started')[0]!.config.diarization).toBe(false);
+    expect(sink.ofType('error')).toHaveLength(0);
     session.dispose();
     base.session.dispose();
   });
@@ -373,7 +374,7 @@ describe('STT_BAD_REQUEST after the stream was accepted (first stream, no final 
   }
   const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-  it('reopens once without diarization, sets config.diarization false and warns the client', async () => {
+  it('reopens once without diarization and sets config.diarization false, without telling the client', async () => {
     const stt = new LateRejectStt();
     const h = await diarized({ stt });
     expect(h.session.config.diarization).toBe(true);
@@ -383,13 +384,16 @@ describe('STT_BAD_REQUEST after the stream was accepted (first stream, no final 
     expect(stt.openOptions[0]).toMatchObject({ diarization: true });
     expect('diarization' in stt.openOptions[1]!).toBe(false);
     expect(h.session.config.diarization).toBe(false);
-    expect(h.sink.ofType('error').some((m) => m.error.code === 'STT_BAD_REQUEST' && !m.fatal)).toBe(true);
+    expect(h.sink.ofType('error')).toHaveLength(0); // nothing reaches the client, as on the early path
     // the session keeps working: finals on the new stream carry no speaker even with a label
     stt.current.final('Merhaba.', 'tr', 0, 2000, '1');
     expect(finalsOf(h)[0]).not.toHaveProperty('speakerId');
     expect(h.session.speakers.list()).toEqual([]);
-    // only once: a second rejection is not retried
-    expect(h.session.state).toBe('active');
+    // only once: a second rejection of the new stream is not retried with other options
+    stt.current.close({ reason: 'error', error: { code: 'STT_BAD_REQUEST', message: 'again', retryable: false } });
+    await wait(100);
+    expect(stt.openOptions).toHaveLength(2);
+    expect(h.sink.ofType('error').filter((m) => m.error.code === 'STT_BAD_REQUEST')).toHaveLength(1); // the give-up warning
     h.session.dispose();
   });
 

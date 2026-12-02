@@ -311,9 +311,10 @@ export class Session {
         ? {
             fallback: {
               streamOptions: baseOptions,
+              // Like the early path (openStream rejected): nothing is sent, the meeting simply runs without speakers.
               onFallback: (error: ErrorInfo) => {
                 this.config.diarization = false;
-                this.send({ type: 'error', fatal: false, error });
+                this.log.warn('speech service rejected speaker labels after connecting, continuing without diarization', { code: error.code });
               },
             },
           }
