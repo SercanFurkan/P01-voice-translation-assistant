@@ -4,6 +4,8 @@ import { registerHealthRoute } from './health';
 import { registerSessionRoutes } from './sessions';
 import { registerNotesRoutes } from './notes';
 import { registerExportRoute } from './export';
+import { registerAuthRoutes } from './auth';
+import { registerExtensionRoutes } from './extension';
 
 export function registerRoutes(router: Router): void {
   registerHealthRoute(router);
@@ -11,4 +13,6 @@ export function registerRoutes(router: Router): void {
   registerSessionRoutes(router);
   registerNotesRoutes(router);
   registerExportRoute(router);
+  registerAuthRoutes(router);
+  registerExtensionRoutes(router);
 }

@@ -153,6 +153,12 @@ export const ERROR_CODES = [
   'TRANSCRIPT_EMPTY',
   // Shared LLM
   'LLM_AUTH_FAILED',
+  // Accounts and extension credentials (ARCHITECTURE §14)
+  'EMAIL_TAKEN',
+  'INVALID_CREDENTIALS',
+  'RATE_LIMITED',
+  'UNAUTHENTICATED',
+  'TOKEN_EXPIRED',
   // Server
   'STORAGE_FAILED',
   'NOT_FOUND',
@@ -396,7 +402,18 @@ export interface PingMessage {
   t: number;
 }
 
+/**
+ * Extension credential (ARCHITECTURE §14.5). Sent as the first text frame by clients that cannot use the web
+ * session cookie (the Chrome extension). Version-independent like `ping`; tokens never go in the URL.
+ * No reply on success; failures are fatal UNAUTHENTICATED / TOKEN_EXPIRED errors.
+ */
+export interface AuthMessage {
+  type: 'auth';
+  token: string;
+}
+
 export type ClientMessage =
+  | AuthMessage
   | SessionStartMessage
   | SessionResumeMessage
   | SessionEndMessage
@@ -578,6 +595,58 @@ export type ServerMessageType = ServerMessage['type'];
 export interface ApiErrorResponse {
   error: ErrorInfo;
 }
+
+/* ---- Accounts (ARCHITECTURE §14) ---- */
+
+/** Public account data. The password and its hash are never returned. */
+export interface AuthUser {
+  id: string;
+  name: string;
+  email: string;
+}
+
+/** POST /api/auth/signup */
+export interface SignupRequest {
+  name: string;
+  email: string;
+  password: string;
+}
+
+/** POST /api/auth/login */
+export interface LoginRequest {
+  email: string;
+  password: string;
+}
+
+/** 201 signup, 200 login, 200 GET /api/auth/me */
+export interface AuthUserResponse {
+  user: AuthUser;
+}
+
+/** POST /api/extension/token, and an approved pairing poll. */
+export interface ExtensionTokenResponse {
+  token: string;
+  expiresAt: IsoDateString;
+}
+
+/** POST /api/extension/pair: the extension shows `code` (and a link with `pairingId`), then polls with `pollToken`. */
+export interface ExtensionPairStartResponse {
+  pairingId: string;
+  code: string;
+  pollToken: string;
+  expiresAt: IsoDateString;
+}
+
+/** POST /api/extension/pair/claim (web session cookie). */
+export interface ExtensionPairClaimRequest {
+  pairingId: string;
+  code: string;
+}
+
+/** GET /api/extension/pair/:id (Authorization: Bearer <pollToken>). */
+export type ExtensionPairPollResponse =
+  | { status: 'pending'; expiresAt: IsoDateString }
+  | ({ status: 'approved' } & ExtensionTokenResponse);
 
 /** GET /api/health */
 export interface HealthResponse {

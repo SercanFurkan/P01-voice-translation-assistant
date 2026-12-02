@@ -126,7 +126,7 @@ Estimated total running cost: **≈ $0.35 per meeting hour** (STT $0.12 + transl
 | Styling | Plain CSS (CSS modules optional), no UI kit | Minimal deps |
 | Tests | **Vitest** (one root `vitest.config.ts` with `test.projects`), so `npm test` runs everything | Native TS/ESM, same config style for Node and browser-ish code |
 | Lint/format | Optional; not required for the MVP | Keep deps minimal |
-| Storage | Local files under `DATA_DIR` (`./data`), no DB | MVP scope. Past-meetings list is post-MVP |
+| Storage | Local files under `DATA_DIR` (`./data`) for sessions; SQLite (`node:sqlite`, `DATA_DIR/minuvo.db`) for accounts since issue #5 | Meeting tables move to the same database in issue #6 |
 
 ---
 
@@ -158,6 +158,13 @@ without a line here.
 - playwright-core (backend, runtime): drives a system headless Chromium to render the export HTML to PDF (`page.pdf()`); no browser download, same minor as `playwright` in tests — backend, 2026-12-02
 - @fontsource/noto-sans, @fontsource/noto-naskh-arabic (backend, runtime): Noto fonts (OFL) read from disk and inlined as `data:` URIs so PDFs render Turkish, Cyrillic and Arabic offline — backend, 2026-12-02
 - pdfjs-dist (backend, dev): extracts text from the rendered PDF in the smoke test ("ığüşöç İ"); legacy build because the default build needs Node 22 `Iterator` — backend, 2026-12-02
+
+- node:sqlite (backend, built-in, no package): user store for accounts, login sessions and extension tokens (issue #5). Built into Node ≥ 22.13 without a flag, so `engines` drops Node 20 (now `^22.13.0 || >=24.0.0`). `better-sqlite3` was rejected because it needs a native build on every machine. `@types/node` stays at 20; `backend/src/db/node-sqlite.d.ts` declares the few members used until the typings are raised. Node still prints an ExperimentalWarning once at startup — backend, 2026-12-02
+
+**Accounts: SQLite, scrypt, opaque cookie, 2026-12-02 (issue #5).** One SQLite file next to the session folders keeps
+local setup at zero services; migrations are numbered SQL files run at startup (ARCHITECTURE §14.3). Passwords use
+`crypto.scrypt` (N=2^15, r=8, p=1) instead of argon2, so there is no native dependency. The session cookie and extension
+tokens are opaque random values stored only as SHA-256 hashes, so a database leak does not yield usable credentials.
 
 **PDF rendering: headless Chromium (option A), 2026-12-02 (issue #7).** PDFs are rendered from the same HTML the export
 doc model produces, through `playwright-core` driving a system Chromium. Rationale: Arabic shaping/RTL and print fidelity

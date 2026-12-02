@@ -24,4 +24,6 @@ export interface SessionView {
   liveNotes: MeetingNotes | null;
   /** Ready final variants, `notes.variants` order. */
   finalNotes: MeetingNotes[];
+  /** User who started the session (ARCHITECTURE §14.4). Absent/null: anonymous local mode or a legacy session. */
+  ownerId?: string | null;
 }

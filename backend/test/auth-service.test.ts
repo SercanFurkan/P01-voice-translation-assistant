@@ -1,0 +1,276 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import { AuthError, AuthService, PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_TTL_MS, type AuthSettings } from '../src/auth/service';
+import { SqliteUserStore } from '../src/auth/user-store';
+import { openDatabase, type Database } from '../src/db/database';
+import { silentLogger } from '../src/log';
+
+const HOUR = 3_600_000;
+const SETTINGS: AuthSettings = {
+  sessionTtlMs: 30 * 24 * HOUR,
+  sessionIdleTtlMs: 7 * 24 * HOUR,
+  extensionTokenTtlMs: 12 * HOUR,
+  rateLimitMax: 3,
+  rateLimitIpMax: 5,
+  rateLimitWindowMs: 60_000,
+};
+
+/** Fast, deterministic stand-in for scrypt (the real one is covered in auth-password.test.ts). */
+const fakeHasher = {
+  hash: async (p: string) => `fake$${p}`,
+  verify: async (p: string, stored: string) => stored === `fake$${p}`,
+};
+
+const dbs: Database[] = [];
+afterEach(() => {
+  for (const db of dbs.splice(0)) db.close();
+});
+
+function setup(settings: Partial<AuthSettings> = {}) {
+  const clock = { t: Date.UTC(2026, 11, 2, 12) };
+  const db = openDatabase(':memory:');
+  dbs.push(db);
+  const auth = new AuthService({
+    store: new SqliteUserStore(db),
+    settings: { ...SETTINGS, ...settings },
+    log: silentLogger,
+    now: () => clock.t,
+    hasher: fakeHasher,
+  });
+  return { auth, clock };
+}
+
+const ANA = { name: 'Ana', email: 'ana@example.com', password: 'password-1' };
+
+async function expectAuthError(p: Promise<unknown> | (() => unknown), status: number, code: string) {
+  let err: unknown;
+  try {
+    await (typeof p === 'function' ? p() : p);
+  } catch (e) {
+    err = e;
+  }
+  expect(err).toBeInstanceOf(AuthError);
+  expect((err as AuthError).status).toBe(status);
+  expect((err as AuthError).code).toBe(code);
+  return err as AuthError;
+}
+
+describe('accounts', () => {
+  it('signs up, logs in and resolves the session cookie', async () => {
+    const { auth } = setup();
+    const signed = await auth.signup(ANA, '1.1.1.1');
+    expect(signed.user).toEqual({ id: expect.any(String), name: 'Ana', email: 'ana@example.com' });
+    expect(auth.userFromSession(signed.sessionToken)).toEqual(signed.user);
+    const logged = await auth.login({ email: ANA.email, password: ANA.password }, '1.1.1.1');
+    expect(logged.user).toEqual(signed.user);
+    expect(logged.sessionToken).not.toBe(signed.sessionToken);
+  });
+
+  it('rejects a duplicate email with 409 EMAIL_TAKEN', async () => {
+    const { auth } = setup();
+    await auth.signup(ANA, '1.1.1.1');
+    await expectAuthError(auth.signup({ ...ANA, name: 'Other' }, '1.1.1.2'), 409, 'EMAIL_TAKEN');
+  });
+
+  it('answers an unknown email and a wrong password identically', async () => {
+    const { auth } = setup();
+    await auth.signup(ANA, '1.1.1.1');
+    const a = await expectAuthError(auth.login({ email: 'nobody@example.com', password: 'whatever1' }, '1.1.1.1'), 401, 'INVALID_CREDENTIALS');
+    const b = await expectAuthError(auth.login({ email: ANA.email, password: 'wrong-pass' }, '1.1.1.1'), 401, 'INVALID_CREDENTIALS');
+    expect(a.message).toBe(b.message);
+  });
+
+  it('runs the hasher on the unknown-email path too (no timing oracle)', async () => {
+    const calls: string[] = [];
+    const db = openDatabase(':memory:');
+    dbs.push(db);
+    const auth = new AuthService({
+      store: new SqliteUserStore(db),
+      settings: SETTINGS,
+      log: silentLogger,
+      hasher: {
+        hash: async (p) => (calls.push('hash'), `fake$${p}`),
+        verify: async (p, s) => (calls.push('verify'), s === `fake$${p}`),
+      },
+    });
+    await expectAuthError(auth.login({ email: 'nobody@example.com', password: 'whatever1' }, 'ip'), 401, 'INVALID_CREDENTIALS');
+    expect(calls).toContain('verify');
+  });
+
+  it('expires login sessions after the idle time and after the absolute lifetime', async () => {
+    const { auth, clock } = setup();
+    const { sessionToken } = await auth.signup(ANA, 'ip');
+    clock.t += SETTINGS.sessionIdleTtlMs - 1000;
+    expect(auth.userFromSession(sessionToken)).not.toBeNull(); // touches last_seen_at
+    clock.t += SETTINGS.sessionIdleTtlMs - 1000;
+    expect(auth.userFromSession(sessionToken)).not.toBeNull();
+    clock.t += SETTINGS.sessionIdleTtlMs;
+    expect(auth.userFromSession(sessionToken)).toBeNull();
+
+    const again = await auth.login({ email: ANA.email, password: ANA.password }, 'ip');
+    for (let i = 0; i < 6; i++) {
+      clock.t += 5 * 24 * HOUR;
+      auth.userFromSession(again.sessionToken);
+    }
+    expect(auth.userFromSession(again.sessionToken)).toBeNull(); // 30 days passed although never idle
+  });
+
+  it('logout invalidates the session server-side', async () => {
+    const { auth } = setup();
+    const { sessionToken } = await auth.signup(ANA, 'ip');
+    auth.logout(sessionToken);
+    expect(auth.userFromSession(sessionToken)).toBeNull();
+    expect(() => auth.logout(sessionToken)).not.toThrow();
+    expect(() => auth.logout(undefined)).not.toThrow();
+  });
+});
+
+describe('rate limits (fixed window, fake clock)', () => {
+  it('limits attempts per email and answers 429 RATE_LIMITED with a retry time', async () => {
+    const { auth, clock } = setup();
+    await auth.signup(ANA, 'ip-0'); // attempt 1 for this email
+    for (let i = 0; i < 2; i++) {
+      await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, `ip-${i}`), 401, 'INVALID_CREDENTIALS');
+    }
+    const limited = await expectAuthError(auth.login({ email: ANA.email, password: ANA.password }, 'ip-9'), 429, 'RATE_LIMITED');
+    expect(limited.retryable).toBe(true);
+    expect(limited.retryAfterMs).toBeGreaterThan(0);
+    expect(limited.retryAfterMs).toBeLessThanOrEqual(60_000);
+    clock.t += 60_000;
+    await expect(auth.login({ email: ANA.email, password: ANA.password }, 'ip-9')).resolves.toBeTruthy();
+  });
+
+  it('limits attempts per IP across emails', async () => {
+    const { auth } = setup();
+    for (let i = 0; i < 5; i++) {
+      await expectAuthError(auth.login({ email: `u${i}@example.com`, password: 'whatever1' }, 'same-ip'), 401, 'INVALID_CREDENTIALS');
+    }
+    await expectAuthError(auth.login({ email: 'u9@example.com', password: 'whatever1' }, 'same-ip'), 429, 'RATE_LIMITED');
+  });
+
+  it('a successful login resets the per-email counter', async () => {
+    const { auth } = setup({ rateLimitIpMax: 100 });
+    await auth.signup(ANA, 'ip');
+    await auth.login({ email: ANA.email, password: ANA.password }, 'ip'); // resets the email counter
+    for (let round = 0; round < 3; round++) {
+      await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, 'ip'), 401, 'INVALID_CREDENTIALS');
+      await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, 'ip'), 401, 'INVALID_CREDENTIALS');
+      await expect(auth.login({ email: ANA.email, password: ANA.password }, 'ip')).resolves.toBeTruthy();
+    }
+  });
+
+  it('also limits signup', async () => {
+    const { auth } = setup();
+    for (let i = 0; i < 5; i++) await auth.signup({ ...ANA, email: `a${i}@example.com` }, 'ip');
+    await expectAuthError(auth.signup({ ...ANA, email: 'z@example.com' }, 'ip'), 429, 'RATE_LIMITED');
+  });
+});
+
+describe('extension tokens', () => {
+  it('issues opaque tokens that resolve to their user', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const issued = auth.issueExtensionToken(user.id);
+    expect(issued.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(Date.parse(issued.expiresAt) - Date.UTC(2026, 11, 2, 12)).toBe(12 * HOUR);
+    expect(auth.verifyExtensionToken(issued.token)).toEqual(user);
+  });
+
+  it('expire after their TTL (TOKEN_EXPIRED) and are unknown afterwards', async () => {
+    const { auth, clock } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const { token } = auth.issueExtensionToken(user.id);
+    clock.t += 12 * HOUR - 1;
+    expect(auth.verifyExtensionToken(token).id).toBe(user.id);
+    clock.t += 1;
+    await expectAuthError(() => auth.verifyExtensionToken(token), 401, 'TOKEN_EXPIRED');
+    await expectAuthError(() => auth.verifyExtensionToken(token), 401, 'UNAUTHENTICATED');
+  });
+
+  it('can be revoked one by one', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const a = auth.issueExtensionToken(user.id);
+    const b = auth.issueExtensionToken(user.id);
+    auth.revokeExtensionToken(a.token);
+    await expectAuthError(() => auth.verifyExtensionToken(a.token), 401, 'UNAUTHENTICATED');
+    expect(auth.verifyExtensionToken(b.token).id).toBe(user.id);
+  });
+
+  it('web logout revokes every extension token of that user only', async () => {
+    const { auth } = setup();
+    const ana = await auth.signup(ANA, 'ip');
+    const ben = await auth.signup({ name: 'Ben', email: 'ben@example.com', password: 'password-2' }, 'ip');
+    const anaTokens = [auth.issueExtensionToken(ana.user.id), auth.issueExtensionToken(ana.user.id)];
+    const benToken = auth.issueExtensionToken(ben.user.id);
+    auth.logout(ana.sessionToken);
+    for (const t of anaTokens) await expectAuthError(() => auth.verifyExtensionToken(t.token), 401, 'UNAUTHENTICATED');
+    expect(auth.verifyExtensionToken(benToken.token).id).toBe(ben.user.id);
+  });
+
+  it('rejects unknown tokens', () => {
+    const { auth } = setup();
+    expect(() => auth.verifyExtensionToken('made-up')).toThrow(AuthError);
+  });
+});
+
+describe('pairing', () => {
+  it('pending → claimed with the right code → one token for the extension', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const p = auth.startPairing();
+    expect(p.code).toMatch(/^[A-HJ-NP-Z2-9]{6}$/);
+    expect(auth.pollPairing(p.pairingId, p.pollToken)).toEqual({ status: 'pending', expiresAt: p.expiresAt });
+    auth.claimPairing(user.id, p.pairingId, ` ${p.code.toLowerCase()} `);
+    const approved = auth.pollPairing(p.pairingId, p.pollToken);
+    expect(approved.status).toBe('approved');
+    if (approved.status !== 'approved') return;
+    expect(auth.verifyExtensionToken(approved.token).id).toBe(user.id);
+    // Single delivery: the pairing is gone after the token was handed out.
+    await expectAuthError(() => auth.pollPairing(p.pairingId, p.pollToken), 404, 'NOT_FOUND');
+  });
+
+  it('polling needs the poll token', async () => {
+    const { auth } = setup();
+    const p = auth.startPairing();
+    await expectAuthError(() => auth.pollPairing(p.pairingId, undefined), 404, 'NOT_FOUND');
+    await expectAuthError(() => auth.pollPairing(p.pairingId, 'wrong'), 404, 'NOT_FOUND');
+  });
+
+  it('rejects a wrong code with 400 INVALID_CREDENTIALS', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const p = auth.startPairing();
+    const wrong = p.code === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+    await expectAuthError(() => auth.claimPairing(user.id, p.pairingId, wrong), 400, 'INVALID_CREDENTIALS');
+    auth.claimPairing(user.id, p.pairingId, p.code); // still usable after one mistake
+  });
+
+  it('rejects a reused code with 409 INVALID_STATE', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const p = auth.startPairing();
+    auth.claimPairing(user.id, p.pairingId, p.code);
+    await expectAuthError(() => auth.claimPairing(user.id, p.pairingId, p.code), 409, 'INVALID_STATE');
+  });
+
+  it('expires after 5 minutes', async () => {
+    const { auth, clock } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const p = auth.startPairing();
+    expect(PAIRING_TTL_MS).toBe(5 * 60_000);
+    clock.t += PAIRING_TTL_MS;
+    await expectAuthError(() => auth.claimPairing(user.id, p.pairingId, p.code), 404, 'NOT_FOUND');
+    await expectAuthError(() => auth.pollPairing(p.pairingId, p.pollToken), 404, 'NOT_FOUND');
+  });
+
+  it('locks after 5 wrong codes, even for the right code afterwards', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, 'ip');
+    const p = auth.startPairing();
+    const wrong = p.code === 'AAAAAA' ? 'BBBBBB' : 'AAAAAA';
+    expect(PAIRING_MAX_FAILED_ATTEMPTS).toBe(5);
+    for (let i = 0; i < 5; i++) await expectAuthError(() => auth.claimPairing(user.id, p.pairingId, wrong), 400, 'INVALID_CREDENTIALS');
+    await expectAuthError(() => auth.claimPairing(user.id, p.pairingId, p.code), 404, 'NOT_FOUND');
+    await expectAuthError(() => auth.pollPairing(p.pairingId, p.pollToken), 404, 'NOT_FOUND');
+  });
+});

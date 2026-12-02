@@ -51,9 +51,11 @@ export class SessionManager {
    * SESSION_NOT_FOUND for unknown ids or a wrong token for a missing session, RESUME_REJECTED for a wrong token,
    * SESSION_ENDED if the session is over.
    */
-  resume(sessionId: SessionId, resumeToken: string, sink: ClientSink): Session {
+  resume(sessionId: SessionId, resumeToken: string, sink: ClientSink, canAccess: (ownerId: string | null) => boolean = () => true): Session {
     this.requireRunning();
-    const session = this.sessions.get(sessionId);
+    const found = this.sessions.get(sessionId);
+    // Another user's session is reported exactly like an unknown one (§14.4).
+    const session = found && canAccess(found.ownerId) ? found : undefined;
     if (!session) throw new AppError('SESSION_NOT_FOUND', 'Session not found. It may have been lost when the server restarted.');
     const a = Buffer.from(resumeToken);
     const b = Buffer.from(session.resumeToken);
@@ -152,12 +154,13 @@ export class SessionManager {
   }
 
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
-  async start(input: SessionConfigInput, sink: ClientSink): Promise<Session> {
+  async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null): Promise<Session> {
     this.requireRunning();
     if (this.runningCount() >= MAX_CONCURRENT_SESSIONS) {
       throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
     }
     const session = new Session(input, sink, this.deps);
+    session.ownerId = ownerId;
     session.onTerminal = (s) => this.scheduleEviction(s);
     this.sessions.set(session.id, session);
     const opening = session.open();
