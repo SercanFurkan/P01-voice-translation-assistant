@@ -3,7 +3,7 @@
 Owner: **architect**. Status: v1 (MVP, implemented) 2026-11-20 · **v2 "Smart meeting notes" (§12) approved by the user
 2026-11-23; contract applied to `protocol.ts` (task C0), implementation in progress on branch `feat/notes-redesign`.**
 Where §1–§11 and §12 disagree, **§12 wins**. Sections that v2 replaces are marked "→ v2: §12…".
-**v3 "Speakers" (§15): proposed 2026-12-02 for issue #4.** Additive; the server speaks v2 and v3, v2 clients are unchanged.
+**v3 "Speakers" (§15): implemented 2026-12-02, real-service eval pending, for issue #4.** Additive; the server speaks v2 and v3, v2 clients are unchanged.
 Shared contract (source of truth for every interface): **`shared/src/protocol.ts`** (package `@p01/shared`).
 Decisions and their rationale: `docs/DECISIONS.md`. Env template: `docs/env.example` (to be copied to `/.env.example`).
 
@@ -1546,8 +1546,9 @@ needs them, and the eval measures the cost in accuracy.
   are unchanged. **Without speaker labels the event stream is deep-equal to today's** (no `speaker` key at all).
 - `SonioxProviderOptions.onRawResponse?: (r: SonioxResponse) => void`: debug tap used only by the eval script
   (never wired by `createSpeechServices`, never logs).
-- Fallback: if the session's first stream closes with `STT_BAD_REQUEST` before any final arrived while diarization is
-  on, the backend retries once without it (§15.5) so a model without diarization support never blocks a meeting.
+- Fallback: if the session's first stream fails with `STT_BAD_REQUEST` before any final arrived while diarization is
+  on, the backend retries once without it (§15.5), silently for clients, so a model without diarization support never
+  blocks a meeting.
 
 **Mock (`speech/src/stt/mock/*`), only when `options.diarization` is true:**
 - True speaker per script sentence `i`: `A` for `floor(i/2) % 2 === 0`, else `B` (alternates every 2 sentences).
@@ -1612,8 +1613,11 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
   stream sum to at least `MIN_SPEAKER_AUDIO_MS` = **1500 ms** of audio (`endMs - startMs`). Earlier finals of that label
   have no `speakerId` and partials never show it. On the final that crosses the threshold the speaker is allocated,
   `speakers.update` is sent before that final, and the id is attached from that final on. Earlier finals are never
-  rewritten. The accumulation is per stream and label and is not persisted (in memory in the registry; at most 1000
-  pending labels are tracked, further ones never get a speaker).
+  rewritten. The accumulation is per stream and label and is not persisted (in memory in the registry). The registry
+  tracks at most 1000 pending labels. While that map is full, a new label that is not tracked yet is not stored, so its
+  finals below 1500 ms never add up and it gets no speaker from them. A single final of at least 1500 ms still
+  allocates the speaker, because the check uses that final's own audio before the map is consulted. Labels already
+  tracked keep accumulating.
 - Cap: 200 speakers per session (further new labels → no `speakerId`, one warn log).
 - A new stream therefore gives new speakers even for the same people. That is correct (Soniox numbering is per stream)
   and the user merges them. Known limitation; the eval reports reconnects so we can see how often it happens.
@@ -1626,7 +1630,9 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
   order). Exporters, notes wiring and #7's doc model use these, never their own logic.
 - Name rules (`backend/src/speakers/names.ts`): NFC; bidi controls (U+202A–U+202E, U+2066–U+2069) are rejected;
   other format characters (`\p{Cf}`: zero-width, LRM/RLM, U+061C, …) are stripped, as are a few blank filler glyphs
-  (Hangul fillers, U+2800); whitespace runs collapse to one space and the name is trimmed; control characters
+  (Hangul fillers, U+2800). The joiners ZWNJ (U+200C) and ZWJ (U+200D) are the exception: kept when they sit directly
+  between two visible characters (letters, numbers, punctuation, symbols, marks; e.g. emoji sequences, Persian names),
+  stripped when a neighbour is not visible (start, end, whitespace, another invisible character); whitespace runs collapse to one space and the name is trimmed; control characters
   (`\p{Cc}`, other than the collapsed whitespace) are rejected; a name needs at least one letter, number, punctuation
   or symbol, so a name made only of invisible characters is rejected; length 1–60 code points.
 
@@ -1639,11 +1645,14 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
   (ordering rule 1). `onSttPartial`: `speakerId = lookup(...)` or absent.
 - Snapshot: `speakers: registry.list()`. `SessionView` gains **required** `speakers: Speaker[]` and
   `speakersRevision: number` (all existing constructions updated).
-- **`STT_BAD_REQUEST` fallback.** If diarization is on and the session's first stream closes with `STT_BAD_REQUEST`
-  before any final arrived (whether `openStream` rejected or the error came after it resolved), the supervisor reopens
-  once with diarization off: `config.diarization` becomes `false`, the stream index and resume point reset to 0, the
-  buffered audio is replayed, and all clients get a non-fatal `error` message with code `STT_BAD_REQUEST`. The session
-  runs without diarization (visible in `session.started`) and logs a warning. No fallback after the first final.
+- **`STT_BAD_REQUEST` fallback (silent).** If diarization is on and the session's first stream fails with
+  `STT_BAD_REQUEST` before any final arrived, the meeting continues without speakers. Clients receive no error message
+  for this, and the backend logs a warning and sets `config.diarization = false` internally. Two paths:
+  (a) `openStream` rejects: `session.open()` switches to a new supervisor without diarization before `session.started`
+  is sent, so `session.started` shows `diarization: false`. (b) The error comes after `openStream` resolved: the
+  supervisor reopens once with diarization off (`config.diarization` becomes `false`, the stream index and resume point
+  reset to 0, the buffered audio is replayed). `session.started` has already gone out with `diarization: true` and no
+  message corrects it. No fallback after the first final.
 - `MAX_SESSION_MINUTES` (240) is below the 280-min rotation, so rotation only happens if an operator raises the cap;
   it is still built and tested with a small `rotateAfterMs`.
 - Notes wiring: `NotesCoordinator` and `LiveNotesScheduler` pass `speakers = activeSpeakers(...)` (roots), segments

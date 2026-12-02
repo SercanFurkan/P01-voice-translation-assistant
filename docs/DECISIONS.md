@@ -289,7 +289,7 @@ Whole meeting, 60 min: STT $0.12 + translation ≈ $0.03 + notes $0.22 ≈ **$0.
 
 ---
 
-## 6. Speakers (protocol v3, issue #4) — status: **proposed 2026-12-02**
+## 6. Speakers (protocol v3, issue #4) — status: **implemented 2026-12-02, real-service eval pending**
 
 Contract and plan: `ARCHITECTURE.md` §15. **No new dependencies** (the eval script reuses `ws` and the existing
 script helpers; the assignment solver is ~40 lines of our own code).
@@ -357,6 +357,6 @@ With diarization off, every notes request is byte-identical to today, so the cos
 |---|---|
 | Real-time labels are wrong or unstable; endpointing lowers accuracy | Eval before the default changes; short-flip rule; majority speaker per segment; rename and merge; notes prompt says labels can be wrong and forbids guessing owners |
 | Every reconnect / client resume / rotation restarts Soniox numbering, so one person becomes several speakers | Expected and namespaced (`s<n>:<label>`); merge is cheap and pushes to every view; #3 later names speakers from the meeting page |
-| A model rejects the flag | If the session's first stream closes with `STT_BAD_REQUEST` before any final, it reopens once without diarization (clients get a non-fatal error); the meeting continues unattributed |
+| A model rejects the flag | If the session's first stream fails with `STT_BAD_REQUEST` before any final, it reopens once without diarization, silently for clients; the meeting continues unattributed |
 | Personal data: display names of people who did not install the app | Names stay in `speakers.json` with the session, never logged at `info`, deleted with the session (#6); consent flow is #3 |
 | Unchanged web app and future v3 changes | It stays on v2 (D1); the server strips by whitelist |
