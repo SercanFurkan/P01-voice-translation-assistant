@@ -208,3 +208,54 @@ describe('secrets never reach the logs', () => {
     for (const k of ['password', 'passwordHash', 'sessionToken', 'pairingCode', 'cookie', 'salt']) expect(entry[k]).toBe('[REDACTED]');
   });
 });
+
+describe('oversized bodies close the connection (auth and extension routes)', () => {
+  /** Raw-socket POST that never finishes its body; resolves with the response head and whether the server closed the socket. */
+  async function oversized(url: string, path: string, mode: 'declared' | 'chunked', extraHeaders = ''): Promise<{ head: string; closed: boolean }> {
+    const { connect } = await import('node:net');
+    const u = new URL(url);
+    return new Promise((resolve, reject) => {
+      const socket = connect(Number(u.port), u.hostname);
+      let received = '';
+      let sawHead = false;
+      const timer = setTimeout(() => reject(new Error('timed out waiting for the server to close the connection')), 15_000);
+      const done = (): void => {
+        clearTimeout(timer);
+        resolve({ head: received, closed: true });
+      };
+      socket.on('data', (d) => {
+        received += d.toString('latin1');
+        sawHead = true;
+      });
+      socket.on('close', () => (sawHead ? done() : reject(new Error('closed without a response'))));
+      socket.on('error', () => undefined); // a reset after the 413 is the intended behaviour
+      const base = `POST ${path} HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\n${extraHeaders}`;
+      if (mode === 'declared') {
+        socket.write(`${base}Content-Length: 10000000\r\n\r\n{"x":"`);
+      } else {
+        const chunk = 'a'.repeat(8192);
+        socket.write(`${base}Transfer-Encoding: chunked\r\n\r\n`);
+        for (let i = 0; i < 4; i++) socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`);
+        // the body is never terminated: only a server-side close ends this socket
+      }
+    });
+  }
+
+  it.each(['declared', 'chunked'] as const)('POST /api/auth/login with a %s oversized body answers 413 and closes the socket', async (mode) => {
+    const app = await boot();
+    const { head, closed } = await oversized(app.url, '/api/auth/login', mode);
+    expect(head).toMatch(/^HTTP\/1\.1 413 /);
+    expect(head.toLowerCase()).toContain('connection: close');
+    expect(head).toContain('INVALID_MESSAGE');
+    expect(closed).toBe(true);
+  });
+
+  it.each(['declared', 'chunked'] as const)('POST /api/extension/pair/claim with a %s oversized body answers 413 and closes the socket', async (mode) => {
+    const app = await boot();
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const { head, closed } = await oversized(app.url, '/api/extension/pair/claim', mode, `Cookie: ${ana.cookie}\r\n`);
+    expect(head).toMatch(/^HTTP\/1\.1 413 /);
+    expect(head.toLowerCase()).toContain('connection: close');
+    expect(closed).toBe(true);
+  });
+});

@@ -1,4 +1,4 @@
-import { readJsonBody } from '../body';
+import { readJsonBody, sendBodyError } from '../body';
 import { bearerToken, requireUser } from '../auth';
 import { sendApiError, sendJson } from '../respond';
 import type { Router } from '../router';
@@ -36,7 +36,7 @@ export function registerExtensionRoutes(router: Router): void {
     if (!user) return;
     const parsed = await readJsonBody(ctx.req);
     if (!parsed.ok) {
-      sendApiError(ctx.res, parsed.status, 'INVALID_MESSAGE', parsed.message);
+      sendBodyError(ctx.req, ctx.res, parsed);
       return;
     }
     const b = parsed.value as { pairingId?: unknown; code?: unknown } | null;
