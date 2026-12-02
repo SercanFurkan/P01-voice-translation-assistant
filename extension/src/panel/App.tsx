@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
-import { LANGUAGES, type ConfigResponse, type LanguageCode, type MeetingNotes } from '@p01/shared';
+import { LANGUAGES, type ConfigResponse, type ConsentNoticeResponse, type LanguageCode, type MeetingNotes } from '@p01/shared';
 import { BACKEND_URL } from '../config';
 import { PANEL_PORT, type AuthStatus, type CaptureOptions, type PanelPortMessage, type StartResult } from '../messages';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from './reducer';
@@ -43,6 +43,9 @@ export function App() {
   const [langs, setLangs] = useState<{ source: LanguageCode; target: LanguageCode }>({ source: 'tr', target: 'en' });
   const [mic, setMic] = useState(true);
   const [startError, setStartError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<ConsentNoticeResponse | null>(null);
+  const [informed, setInformed] = useState(false);
+  const [copied, setCopied] = useState(false);
   const portRef = useRef<chrome.runtime.Port | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -65,6 +68,10 @@ export function App() {
     connect();
     void chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => setTabId(t?.id ?? null));
     void chrome.runtime.sendMessage({ type: 'auth.status' }).then((s) => setAuth(s as AuthStatus));
+    void fetch(`${BACKEND_URL}/api/consent/notice?lang=tr`)
+      .then((r) => r.json() as Promise<ConsentNoticeResponse>)
+      .then(setNotice)
+      .catch(() => undefined);
     void fetch(`${BACKEND_URL}/api/config`)
       .then((r) => r.json() as Promise<ConfigResponse>)
       .then((c) => setLangs({ source: c.defaults.sourceLanguage, target: c.defaults.targetLanguage }))
@@ -81,7 +88,13 @@ export function App() {
   const start = async () => {
     if (tabId === null) return;
     setStartError(null);
-    const options: CaptureOptions = { mic, sourceLanguage: langs.source, targetLanguage: langs.target };
+    if (!informed || !notice) return;
+    const options: CaptureOptions = {
+      mic,
+      sourceLanguage: langs.source,
+      targetLanguage: langs.target,
+      consent: { noticeVersion: notice.version, method: 'user_confirmed', confirmedAt: new Date().toISOString() },
+    };
     const res = (await chrome.runtime.sendMessage({ type: 'capture.start', tabId, options })) as StartResult;
     if (!res.ok) {
       setStartError(res.message);
@@ -143,7 +156,24 @@ export function App() {
           <label>
             <input type="checkbox" checked={mic} onChange={(e) => setMic(e.target.checked)} /> Mikrofonumu da ekle (kulaklık önerilir)
           </label>
-          <button className="primary" disabled={tabId === null || langs.source === langs.target} onClick={() => void start()}>
+          <fieldset className="consent">
+            <legend>Katılımcıları bilgilendirin</legend>
+            <p className="notice">{notice?.text ?? 'Bildirim metni yükleniyor…'}</p>
+            <button
+              disabled={!notice}
+              onClick={() => {
+                if (!notice) return;
+                void navigator.clipboard.writeText(notice.text).then(() => setCopied(true));
+              }}
+            >
+              {copied ? 'Panoya kopyalandı' : 'Bildirimi panoya kopyala'}
+            </button>
+            <small>Toplantı sohbetine kendiniz yapıştırın.</small>
+            <label>
+              <input type="checkbox" checked={informed} onChange={(e) => setInformed(e.target.checked)} /> Katılımcıları bilgilendirdim
+            </label>
+          </fieldset>
+          <button className="primary" disabled={tabId === null || langs.source === langs.target || !informed || !notice} onClick={() => void start()}>
             Başlat
           </button>
           <a href={chrome.runtime.getURL('permissions.html')} target="_blank" rel="noreferrer">Mikrofon izni ver</a>

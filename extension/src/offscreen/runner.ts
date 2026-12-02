@@ -50,6 +50,7 @@ export class MeetingRunner {
         sourceLanguage: options.sourceLanguage,
         targetLanguage: options.targetLanguage,
         ...(options.notesLanguages?.length ? { notesLanguages: options.notesLanguages } : {}),
+        ...(options.consent ? { consent: options.consent } : {}),
         audioSources: this.capture.micActive ? ['tab', 'mic'] : ['tab'],
       },
       createSocket: this.deps.createSocket,

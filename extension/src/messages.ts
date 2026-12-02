@@ -1,4 +1,4 @@
-import type { LanguageCode, ServerMessage } from '@p01/shared';
+import type { LanguageCode, ServerMessage, SessionConsentInput } from '@p01/shared';
 
 /** Options chosen in the side panel before starting. */
 export interface CaptureOptions {
@@ -6,6 +6,8 @@ export interface CaptureOptions {
   sourceLanguage: LanguageCode;
   targetLanguage: LanguageCode;
   notesLanguages?: LanguageCode[];
+  /** The user confirmed that participants were informed (§16). Capture never starts without it. */
+  consent?: SessionConsentInput;
 }
 
 /* ---- side panel → service worker (chrome.runtime.sendMessage) ---- */
@@ -17,7 +19,7 @@ export type PanelRequest =
   | { type: 'auth.status' }
   | { type: 'auth.logout' };
 
-export type StartFailure = 'NOT_MEETING_TAB' | 'ALREADY_RUNNING' | 'TAB_CAPTURE_FAILED' | 'NO_TOKEN';
+export type StartFailure = 'CONSENT_MISSING' | 'NOT_MEETING_TAB' | 'ALREADY_RUNNING' | 'TAB_CAPTURE_FAILED' | 'NO_TOKEN';
 
 export type StartResult = { ok: true } | { ok: false; error: StartFailure; message: string };
 

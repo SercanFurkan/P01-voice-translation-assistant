@@ -29,6 +29,10 @@ export class BackgroundController {
   /** Must run from a user gesture (side-panel Start button or action click). */
   async start(tabId: number, options: CaptureOptions): Promise<StartResult> {
     if (this.captureTabId !== null) return { ok: false, error: 'ALREADY_RUNNING', message: 'Minuvo is already capturing a meeting tab.' };
+    // Recording notice first (§16): no tab capture before the user confirmed that participants were informed.
+    if (!options.consent) {
+      return { ok: false, error: 'CONSENT_MISSING', message: 'Confirm that you informed the participants before starting.' };
+    }
     const tab = await this.deps.tabs.get(tabId).catch(() => null);
     if (!tab || !meetingPlatform(tab.url)) {
       return { ok: false, error: 'NOT_MEETING_TAB', message: 'Open a Google Meet, Teams or Zoom web meeting in this tab first.' };
