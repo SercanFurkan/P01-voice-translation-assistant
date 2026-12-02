@@ -1,7 +1,7 @@
 ---
 name: frontend-developer
 description: Frontend geliştirici. Toplantı arayüzü, ses izinleri, canlı altyazı ve çeviri ekranı.
-tools: Read, Write, Edit, Bash, Grep, Glob
+tools: Read, Write, Edit, Bash, Grep, Glob, WebSearch, WebFetch, mcp__playwright
 model: sonnet
 effort: medium
 ---
