@@ -4,7 +4,7 @@ A local-first meeting assistant that captures microphone and Chrome tab audio, s
 
 ## Requirements
 
-- Node.js 20.19+ (20.x), 22.12+ (22.x), or 24+
+- Node.js 22.13+ (22.x) or 24+ (the account store uses the built-in `node:sqlite`)
 - npm (included with Node.js)
 - Chrome or Edge desktop for tab audio. Other browsers can be used in microphone-only mode.
 
@@ -29,7 +29,11 @@ Build the frontend and start the backend, which serves the built UI:
 MOCK_MODE=true npm start
 ```
 
-Open [http://127.0.0.1:8787](http://127.0.0.1:8787). The default bind address is loopback (`127.0.0.1`) and the default backend port is 8787. Keep it local; the MVP does not include authentication.
+Open [http://127.0.0.1:8787](http://127.0.0.1:8787). The default bind address is loopback (`127.0.0.1`) and the default backend port is 8787. Keep it local until hosting is set up (issue #11).
+
+## Accounts
+
+The backend has accounts (`/api/auth/signup`, `/login`, `/logout`, `/me`) with an HttpOnly session cookie, and short-lived tokens for the Chrome extension. Users live in a SQLite file, `./data/minuvo.db` by default (`DATABASE_PATH`). With `AUTH_REQUIRED=false` (default) the app still works without logging in; with `AUTH_REQUIRED=true` every meeting needs a logged-in user and each user sees only their own meetings. To keep meetings recorded before accounts visible, stop the server and run `npm run sessions:claim -w backend -- you@example.com`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §14.
 
 ## Audio capture
 

@@ -1325,3 +1325,107 @@ no longer matches are also evicted.
 ### 13.8 Logging
 One `info` line per export: `sessionId`, `format`, `lang`, `include`, `bytes`, `durationMs`, `cacheHit`. Transcript or notes text, titles
 and file contents are never logged, also not in error logs (only error code/name).
+
+## 14. Accounts, session ownership and extension credentials (issue #5)
+
+Status: **implemented 2026-12-02** (branch `feat/5-accounts-auth`). Replaces the planned "§13 Accounts" section of
+branch `yeni-tasarim` (on `main`, §13 is the server-side export). The endpoint table below is that contract, unchanged,
+plus the answers to its open points. Code: `backend/src/auth/` (service, store, hashing, cookies, rate limits),
+`backend/src/db/` (SQLite and migrations), `backend/src/http/routes/{auth,extension}.ts`. Owner: backend.
+
+### 14.1 Endpoints
+
+| Method + path | Request | Success | Errors |
+|---|---|---|---|
+| `POST /api/auth/signup` | `{name, email, password}` | 201 `{user}` + session cookie | 400 `INVALID_MESSAGE`, 409 `EMAIL_TAKEN`, 415, 429 `RATE_LIMITED` |
+| `POST /api/auth/login` | `{email, password}` | 200 `{user}` + session cookie | 400 `INVALID_MESSAGE` (malformed body), 401 `INVALID_CREDENTIALS`, 429 `RATE_LIMITED` |
+| `POST /api/auth/logout` | none (cookie) | 204, clears the cookie | none |
+| `GET /api/auth/me` | none (cookie) | 200 `{user}` | 401 `UNAUTHENTICATED` |
+
+- `User` is `{id, name, email}` (`AuthUser` in `shared/src/protocol.ts`). The password and its hash are never returned or logged.
+- Signup validation: name required (trimmed, ≤ 100 characters), valid email (≤ 254), password 8–1024 characters.
+  Email is trimmed and lower-cased before storage and lookup.
+- An unknown email and a wrong password give the same 401 body. The unknown-email path verifies against a dummy hash,
+  so response time does not reveal which emails exist.
+- 429 bodies are retryable, carry `retryAfterMs`, and the response has `Retry-After` (seconds).
+
+### 14.2 Passwords, login sessions and the cookie
+
+- Passwords: `crypto.scrypt`, N = 2^15, r = 8, p = 1, 64-byte key, 16-byte random salt per user, constant-time compare.
+  Stored as `scrypt$N$r$p$salt$key`, so the cost can be raised later without breaking old hashes. No new dependency.
+- Login session: 32 random bytes (base64url). Only the SHA-256 of the value is stored (`auth_sessions`).
+  Expiry: absolute `SESSION_COOKIE_TTL_MS` (default 30 days) and idle `SESSION_IDLE_TTL_MS` (default 7 days).
+  Logout deletes the row (server-side invalidation).
+- Cookie: `minuvo_session=<value>; HttpOnly; SameSite=Lax; Path=/; Max-Age=<absolute TTL>`. `Secure` is added when
+  `PUBLIC_BASE_URL` starts with `https://` (issue #11).
+- Rate limits: fixed window `LOGIN_RATE_LIMIT_WINDOW_MS` (default 15 min) shared by login and signup,
+  `LOGIN_RATE_LIMIT_MAX` per email (default 10) and `LOGIN_RATE_LIMIT_IP_MAX` per client IP (default 50).
+  A successful login resets the email counter. Counters live in memory (one process; issue #11 revisits this).
+  The IP is the TCP peer address; no proxy header is trusted yet.
+
+### 14.3 Storage
+
+- SQLite through Node's built-in `node:sqlite` (DECISIONS §4). File `DATABASE_PATH`, default `<DATA_DIR>/minuvo.db`
+  (`./data/minuvo.db`, gitignored). `:memory:` is accepted (tests).
+- Migrations: numbered files `backend/src/db/migrations/NNN_name.sql`, applied at startup in order, each in a
+  transaction, recorded in `schema_migrations`. Idempotent on restart. `001_auth.sql`: `users`, `auth_sessions`,
+  `extension_tokens`. Issue #6 adds the meeting tables on the same runner.
+- Pairings (§14.5) are short-lived and kept in memory only.
+
+### 14.4 Session ownership
+
+- A session belongs to the user who started it: the cookie user at the `/ws` upgrade, or the token user after `auth`.
+  `ownerId` is written to `session.json` (absent for anonymous sessions) and survives restarts.
+- Access rule (`canAccessSession`, used by REST and `/ws`): a session with an owner is visible only to that user. A
+  session without an owner is visible only while `AUTH_REQUIRED=false`.
+- REST (`/api/sessions/:id`, `/transcript`, `/notes*`, `/export`): another user's session answers **404 `NOT_FOUND`**,
+  the same as an unknown id. With `AUTH_REQUIRED=true` an anonymous caller gets **401 `UNAUTHENTICATED`** before any lookup.
+- `/ws`: `session.resume` of another user's session fails with fatal `SESSION_NOT_FOUND`. The origin check (§6.1) is
+  unchanged.
+- `AUTH_REQUIRED=false` (default) keeps the anonymous local mode: anonymous sessions work as before. Sessions started by
+  a logged-in user are still owned by them.
+- `AUTH_REQUIRED=true`: browser upgrades from an `http(s)` origin without a valid cookie are refused with HTTP 401.
+  Other clients may connect, but `session.start` / `session.resume` without a user is fatal `UNAUTHENTICATED`.
+- Legacy sessions (no owner) are hidden when `AUTH_REQUIRED=true` until claimed:
+  `npm run sessions:claim -w backend -- <email>` assigns every ownerless session under `DATA_DIR` to that account.
+  Stop the server first.
+
+### 14.5 Extension credentials
+
+Cookies from an extension's offscreen document are fragile (SameSite and third-party cookie rules). The extension
+therefore uses an opaque bearer token, sent in the first WS message. Tokens never go in a URL.
+
+| Method + path | Auth | Success | Errors |
+|---|---|---|---|
+| `POST /api/extension/token` | cookie | 201 `{token, expiresAt}` | 401 `UNAUTHENTICATED` |
+| `DELETE /api/extension/token` | `Authorization: Bearer <token>` | 204 (idempotent) | 401 without a bearer |
+| `POST /api/extension/pair` | none | 201 `{pairingId, code, pollToken, expiresAt}` | |
+| `POST /api/extension/pair/claim` | cookie, body `{pairingId, code}` | 204 | 401, 400 `INVALID_CREDENTIALS` (wrong code), 404 `NOT_FOUND` (unknown, expired or locked), 409 `INVALID_STATE` (already used) |
+| `GET /api/extension/pair/:id` | `Authorization: Bearer <pollToken>` | 200 `{status:'pending', expiresAt}` or `{status:'approved', token, expiresAt}` | 404 `NOT_FOUND` |
+
+- Token: 32 random bytes, default TTL `EXTENSION_TOKEN_TTL_MS` = 12 h; only its SHA-256 is stored.
+  Web logout revokes every extension token of that user.
+- Pairing fallback, for when the extension cannot get a token from the logged-in web app: the extension calls
+  `/pair` and shows the 6-character code (alphabet without 0/O/1/I/L), with a link to `/app/pair?id=<pairingId>`
+  (frontend issue #13). The logged-in user enters the code there, and the extension polls until it gets its token.
+  Codes expire after 5 minutes and are single use. A token is handed out once, then the pairing is gone. The 5th wrong
+  code locks (deletes) the pairing.
+- WS: the client sends `{"type":"auth","token":"…"}` as its first text frame (version-independent, like `ping`). No reply
+  on success. An unknown or revoked token is fatal `UNAUTHENTICATED`; an expired one is fatal `TOKEN_EXPIRED`
+  (close code 1008). A `chrome-extension://` origin must send `auth` before `session.start` / `session.resume`, even with
+  `AUTH_REQUIRED=false`, so the extension never streams as nobody. The extension origin must be listed in `ALLOWED_ORIGINS`.
+
+### 14.6 Answers to the open points of the planned §13
+
+1. Cookie name `minuvo_session`; `Secure` added when `PUBLIC_BASE_URL` is https.
+2. `GET /api/auth/me` 401 uses `UNAUTHENTICATED`.
+3. Other users' sessions: 404 `NOT_FOUND` on REST, fatal `SESSION_NOT_FOUND` on `session.resume`.
+4. New `ErrorCode`s: `EMAIL_TAKEN`, `INVALID_CREDENTIALS`, `RATE_LIMITED`, `UNAUTHENTICATED`, `TOKEN_EXPIRED`.
+   `ClientMessage` gains `AuthMessage`. `PROTOCOL_VERSION` stays 2 (additive).
+5. Users are stored in SQLite (`node:sqlite`), see §14.3 and DECISIONS §4.
+
+### 14.7 Logging
+
+Passwords, hashes, salts, cookie values, tokens and pairing codes are never logged. Request bodies are not logged.
+`log.ts` redacts fields whose names contain password, token, cookie, secret, salt or pairingCode, and a test captures
+the logs of a full signup/login/token/pairing/logout run and checks that none of these values appear.
