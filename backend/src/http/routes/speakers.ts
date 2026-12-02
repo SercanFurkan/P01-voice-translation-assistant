@@ -1,11 +1,10 @@
 import type { SpeakerMergeRequest, SpeakerRenameRequest, SpeakersChangedResponse, SpeakersResponse } from '@p01/shared';
 import type { SpeakerChangeResult } from '../../session/session';
 import { SPEAKER_ID_RE } from '../../speakers/registry';
-import { isValidSessionId } from '../../storage/session-store';
-import { canAccessSession } from '../access';
 import { readJsonBody, requireAllowedOrigin, sendBodyError } from '../body';
 import { sendApiError, sendJson } from '../respond';
 import type { RouteContext, Router } from '../router';
+import { accessibleSessionId } from '../session-access';
 
 /*
  * Speaker routes (ARCHITECTURE §15.5). Every route validates the session id format, then asks the owner hook
@@ -14,16 +13,6 @@ import type { RouteContext, Router } from '../router';
  */
 
 const notFound = (ctx: RouteContext): void => sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
-
-/** The session id of the route if it is well-formed and the caller may reach it; otherwise answers 404 and returns null. */
-async function accessibleSessionId(ctx: RouteContext): Promise<string | null> {
-  const id = ctx.params.id ?? '';
-  if (!isValidSessionId(id) || !(await canAccessSession(ctx, id))) {
-    notFound(ctx);
-    return null;
-  }
-  return id;
-}
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 

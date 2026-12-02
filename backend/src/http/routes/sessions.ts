@@ -4,14 +4,15 @@ import { renderTranscriptText } from '../../export/transcript-txt';
 import { transcriptFilename } from '../../export/format';
 import { downloadsFor } from '../../session/session';
 import type { SessionView } from '../../session/view';
-import { isValidSessionId } from '../../storage/session-store';
 import { sendApiError, sendJson, sendText } from '../respond';
 import type { Router, RouteContext } from '../router';
+import { accessibleSessionId } from '../session-access';
 
-/** Looks the session up (memory, then disk) or answers 404. */
+/** Owner hook, then the session lookup (memory, then disk), or answers 404. */
 export async function findSessionOr404(ctx: RouteContext): Promise<SessionView | null> {
-  const id = ctx.params.id ?? '';
-  const view = isValidSessionId(id) ? await ctx.app.sessions.find(id) : null;
+  const id = await accessibleSessionId(ctx);
+  if (id === null) return null;
+  const view = await ctx.app.sessions.find(id);
   if (!view) sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
   return view;
 }
