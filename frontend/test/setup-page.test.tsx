@@ -39,6 +39,14 @@ const source = () => screen.getByLabelText('Spoken language') as HTMLSelectEleme
 const target = () => screen.getByLabelText('Translate into') as HTMLSelectElement;
 const startButton = () => screen.getByRole('button', { name: /Start meeting/ });
 
+// Start is enabled in the same render that delivers the server config, but the effect that applies the
+// server defaults (SetupPage) is passive and flushes a moment later. Under load a test could edit the form
+// inside that gap and have the edit overwritten, so wait for the form and then flush pending effects.
+async function formReady() {
+  await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+  await act(async () => {});
+}
+
 beforeEach(() => {
   FakeWebSocket.reset();
   localStorage.clear();
@@ -47,7 +55,7 @@ beforeEach(() => {
 describe('SetupPage', () => {
   it('defaults to Turkish and English, bidirectional, microphone on', async () => {
     renderSetup(harness());
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     expect(source().value).toBe('tr');
     expect(target().value).toBe('en');
     expect((screen.getByRole('checkbox', { name: /Two-way translation/ }) as HTMLInputElement).checked).toBe(true);
@@ -64,7 +72,7 @@ describe('SetupPage', () => {
 
   it('swaps the two languages', async () => {
     renderSetup(harness());
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.click(screen.getByRole('button', { name: 'Swap languages' }));
     expect(source().value).toBe('en');
     expect(target().value).toBe('tr');
@@ -72,7 +80,7 @@ describe('SetupPage', () => {
 
   it('blocks starting with the same language on both sides and says why', async () => {
     renderSetup(harness());
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.change(target(), { target: { value: 'tr' } });
     expect((startButton() as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('Pick two different languages.')).toBeTruthy();
@@ -80,7 +88,7 @@ describe('SetupPage', () => {
 
   it('offers the notes language choices for the pair', async () => {
     renderSetup(harness());
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     const group = screen.getByRole('radiogroup', { name: 'Notes language' });
     const turkish = within(group).getByRole('radio', { name: 'Turkish' }) as HTMLInputElement;
     expect(turkish.checked).toBe(true);
@@ -91,7 +99,7 @@ describe('SetupPage', () => {
   it('Start calls the engine once with the chosen values and keeps the URL until the session is live', async () => {
     const h = harness();
     const router = renderSetup(h);
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.change(target(), { target: { value: 'de' } });
     const button = startButton();
     fireEvent.click(button);
@@ -116,7 +124,7 @@ describe('SetupPage', () => {
   it('remembers the last choices', async () => {
     const h = harness();
     renderSetup(h);
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.change(target(), { target: { value: 'fr' } });
     fireEvent.click(startButton());
     await waitFor(() => expect(h.capture.start).toHaveBeenCalled());
@@ -130,7 +138,7 @@ describe('SetupPage', () => {
       },
     });
     const router = renderSetup(h);
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.click(startButton());
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('Microphone access was blocked');
@@ -153,7 +161,7 @@ describe('SetupPage', () => {
       },
     });
     renderSetup(h);
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.click(startButton());
     fireEvent.click(await screen.findByRole('button', { name: 'Use tab audio only' }));
     await waitFor(() => expect(h.capture.start).toHaveBeenCalledTimes(2));
@@ -168,13 +176,13 @@ describe('SetupPage', () => {
     expect(alert.textContent).toContain('Could not reach the server');
     fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(h.api.getConfig).toHaveBeenCalledTimes(2));
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
   it('explains the browser prompts for the sources that are on', async () => {
     renderSetup(harness());
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     expect(screen.getByText(/Microphone access: choose/)).toBeTruthy();
     expect(screen.queryByText(/pick the meeting tab/i)).toBeNull();
     fireEvent.click(screen.getByRole('checkbox', { name: /Meeting tab/ }));
@@ -184,7 +192,7 @@ describe('SetupPage', () => {
 
   it('browser without tab audio: the tab option is disabled and explained', async () => {
     renderSetup(harness({ browser: { ...chromium, chromium: false, canCaptureTab: false } }));
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     expect((screen.getByRole('checkbox', { name: /Meeting tab/ }) as HTMLInputElement).disabled).toBe(true);
     expect(screen.getByText('Tab audio needs Chrome or Edge on a computer.')).toBeTruthy();
   });
@@ -199,7 +207,7 @@ describe('SetupPage', () => {
 
   it('needs at least one audio source', async () => {
     renderSetup(harness());
-    await waitFor(() => expect((startButton() as HTMLButtonElement).disabled).toBe(false));
+    await formReady();
     fireEvent.click(screen.getByRole('checkbox', { name: /Microphone/ }));
     expect((startButton() as HTMLButtonElement).disabled).toBe(true);
     expect(screen.getByText('Turn on at least one audio source.')).toBeTruthy();

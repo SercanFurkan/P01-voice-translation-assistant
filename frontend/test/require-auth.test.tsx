@@ -20,7 +20,7 @@ describe('route guard', () => {
     const router = await renderAt('/app/meeting/abc?x=1', false);
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
     expect(router.state.location.search).toBe('?next=%2Fapp%2Fmeeting%2Fabc%3Fx%3D1');
-    expect(screen.getByRole('heading', { level: 1 })).toBeTruthy();
+    expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
   });
 
   it('lets a logged-in user into /app', async () => {
