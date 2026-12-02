@@ -24,6 +24,7 @@ describe('parseConfig', () => {
     expect(c.liveNotesTimeoutMs).toBe(30_000);
     expect(c.logLevel).toBe('info');
     expect(c.mockMode).toBe(false);
+    expect(c.diarization).toBe(false);
     expect(c.allowedOrigins).toContain('http://localhost:5173');
   });
 
@@ -65,6 +66,15 @@ describe('parseConfig', () => {
     for (const bad of [{ LIVE_NOTES_INTERVAL_MS: '999' }, { LIVE_NOTES_INTERVAL_MS: '1800001' }, { LIVE_NOTES_MIN_NEW_SEGMENTS: '0' }, { LIVE_NOTES_MIN_NEW_SEGMENTS: '501' }, { LIVE_NOTES: 'maybe' }]) {
       expect(() => parseConfig(bad)).toThrow(ConfigError);
     }
+  });
+
+  it('parses DIARIZATION (default false, empty = unset, invalid values are reported)', () => {
+    expect(parseConfig({}).diarization).toBe(false);
+    expect(parseConfig({ DIARIZATION: '' }).diarization).toBe(false);
+    expect(parseConfig({ DIARIZATION: 'true' }).diarization).toBe(true);
+    expect(parseConfig({ DIARIZATION: '1' }).diarization).toBe(true);
+    expect(parseConfig({ DIARIZATION: 'FALSE' }).diarization).toBe(false);
+    expect(() => parseConfig({ DIARIZATION: 'yes' })).toThrow(ConfigError);
   });
 
   it('reports every invalid value without echoing it', () => {

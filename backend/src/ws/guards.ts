@@ -2,11 +2,12 @@ import {
   AUDIO_FORMAT,
   LANGUAGE_CODES,
   MAX_TEXT_MESSAGE_BYTES,
-  PROTOCOL_VERSION,
+  SUPPORTED_PROTOCOL_VERSIONS,
   type AudioSourceKind,
   type ClientMessage,
   type ErrorInfo,
   type LanguageCode,
+  type ProtocolVersion,
 } from '@p01/shared';
 import { errorInfo } from '../errors';
 import { resolveNotesLanguages } from '../session/notes-languages';
@@ -29,6 +30,12 @@ function isLanguage(v: unknown): v is LanguageCode {
   return typeof v === 'string' && (LANGUAGE_CODES as readonly string[]).includes(v);
 }
 
+const UNSUPPORTED_VERSION_MESSAGE = 'Unsupported protocol version; server speaks 2 and 3.';
+
+function isProtocolVersion(v: unknown): v is ProtocolVersion {
+  return (SUPPORTED_PROTOCOL_VERSIONS as readonly unknown[]).includes(v);
+}
+
 function isShortString(v: unknown): v is string {
   return typeof v === 'string' && v.length > 0 && v.length <= MAX_ID_LENGTH;
 }
@@ -39,7 +46,8 @@ function isShortString(v: unknown): v is string {
  * Failure classes:
  *  - unparseable JSON / oversized frame                 -> fatal INVALID_MESSAGE
  *  - well-formed JSON with a wrong shape                -> non-fatal INVALID_MESSAGE
- *  - session.start/resume with another protocolVersion  -> fatal UNSUPPORTED_PROTOCOL_VERSION
+ *  - session.start/resume with a protocolVersion other than 2 or 3 -> fatal UNSUPPORTED_PROTOCOL_VERSION
+ *  - session.start config.diarization that is not a boolean (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE
  *  - session.start with unknown/identical languages     -> fatal UNSUPPORTED_LANGUAGE
  *  - session.start with invalid notesLanguages          -> fatal UNSUPPORTED_LANGUAGE (§12.3)
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
@@ -71,15 +79,15 @@ export function parseClientMessage(text: string): ParseResult {
       return { ok: true, message: { type: 'translation.retry', segmentId: raw.segmentId } };
 
     case 'session.resume': {
-      if (raw.protocolVersion !== PROTOCOL_VERSION) {
-        return fail('UNSUPPORTED_PROTOCOL_VERSION', `Unsupported protocol version; server speaks ${PROTOCOL_VERSION}.`, true);
+      if (!isProtocolVersion(raw.protocolVersion)) {
+        return fail('UNSUPPORTED_PROTOCOL_VERSION', UNSUPPORTED_VERSION_MESSAGE, true);
       }
       if (!isShortString(raw.sessionId) || !isShortString(raw.resumeToken)) {
         return fail('INVALID_MESSAGE', 'session.resume needs sessionId and resumeToken strings.');
       }
       return {
         ok: true,
-        message: { type: 'session.resume', protocolVersion: PROTOCOL_VERSION, sessionId: raw.sessionId, resumeToken: raw.resumeToken },
+        message: { type: 'session.resume', protocolVersion: raw.protocolVersion, sessionId: raw.sessionId, resumeToken: raw.resumeToken },
       };
     }
 
@@ -92,9 +100,10 @@ export function parseClientMessage(text: string): ParseResult {
 }
 
 function parseStart(raw: Record<string, unknown>): ParseResult {
-  if (raw.protocolVersion !== PROTOCOL_VERSION) {
-    return fail('UNSUPPORTED_PROTOCOL_VERSION', `Unsupported protocol version; server speaks ${PROTOCOL_VERSION}.`, true);
+  if (!isProtocolVersion(raw.protocolVersion)) {
+    return fail('UNSUPPORTED_PROTOCOL_VERSION', UNSUPPORTED_VERSION_MESSAGE, true);
   }
+  const version = raw.protocolVersion;
   const config = raw.config;
   if (!isRecord(config)) return fail('INVALID_MESSAGE', 'session.start.config must be an object.');
   if (!isRecord(raw.audio)) return fail('INVALID_MESSAGE', 'session.start.audio must be an object.');
@@ -108,6 +117,11 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   }
   if (notesLanguages !== undefined && (!Array.isArray(notesLanguages) || !notesLanguages.every((l) => typeof l === 'string'))) {
     return fail('INVALID_MESSAGE', 'config.notesLanguages must be an array of language codes.');
+  }
+  // v3 only. A v2 client cannot send it, so on a v2 start the key is ignored whatever it holds.
+  const diarization = version === 3 ? config.diarization : undefined;
+  if (diarization !== undefined && typeof diarization !== 'boolean') {
+    return fail('INVALID_MESSAGE', 'config.diarization must be a boolean.');
   }
   if (!Array.isArray(audioSources) || audioSources.length > 2 || !audioSources.every((s) => s === 'mic' || s === 'tab')) {
     return fail('INVALID_MESSAGE', 'config.audioSources must be an array of "mic" | "tab".');
@@ -132,13 +146,14 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
     ok: true,
     message: {
       type: 'session.start',
-      protocolVersion: PROTOCOL_VERSION,
+      protocolVersion: version,
       config: {
         sourceLanguage,
         targetLanguage,
         ...(bidirectional !== undefined ? { bidirectional } : {}),
         ...(notesLanguages !== undefined && (notesLanguages as string[]).length > 0 ? { notesLanguages: notes.languages } : {}),
         audioSources: [...new Set(audioSources as AudioSourceKind[])],
+        ...(diarization !== undefined ? { diarization } : {}),
       },
       audio: { ...AUDIO_FORMAT },
     },

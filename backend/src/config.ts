@@ -32,6 +32,8 @@ export interface AppConfig {
   liveNotesIntervalMs: number;
   liveNotesMinNewSegments: number;
   liveNotesTimeoutMs: number;
+  /** DIARIZATION: server default for speaker labels (v3 sessions may override it per session). */
+  diarization: boolean;
   logLevel: LogLevel;
   mockMode: boolean;
 }
@@ -135,6 +137,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     liveNotesIntervalMs: int('LIVE_NOTES_INTERVAL_MS', 180_000, 1000, 1_800_000),
     liveNotesMinNewSegments: int('LIVE_NOTES_MIN_NEW_SEGMENTS', 8, 1, 500),
     liveNotesTimeoutMs: int('LIVE_NOTES_TIMEOUT_MS', 30_000, 1000, 300_000),
+    diarization: bool('DIARIZATION', false),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
   };

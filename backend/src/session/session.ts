@@ -8,6 +8,7 @@ import {
   type NotesInfo,
   type LanguageCode,
   type ServerMessage,
+  type ServerMessageV3,
   type ServiceHealth,
   type SessionConfig,
   type SessionConfigInput,
@@ -386,7 +387,7 @@ export class Session {
     this.send(this.statusMessage());
   }
 
-  send(message: ServerMessage): void {
+  send(message: ServerMessageV3): void {
     this.sink?.send(message);
   }
 

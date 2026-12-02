@@ -7,7 +7,8 @@ import {
   WS_PATH,
   type ErrorCode,
   type ErrorInfo,
-  type ServerMessage,
+  type ProtocolVersion,
+  type ServerMessageV3,
 } from '@p01/shared';
 import type { AppContext } from '../context';
 import { errorInfo, toErrorInfo } from '../errors';
@@ -15,6 +16,7 @@ import type { Session } from '../session/session';
 import type { ClientSink } from '../session/types';
 import { parseClientMessage } from './guards';
 import { DEFAULT_HEARTBEAT, startHeartbeat, type HeartbeatOptions } from './heartbeat';
+import { toV2 } from './v2-projection';
 
 export interface GatewayOptions {
   heartbeat?: HeartbeatOptions;
@@ -101,6 +103,8 @@ function reject(socket: Duplex, status: number, text: string): void {
 class Connection implements ClientSink {
   private session: Session | null = null;
   private starting = false;
+  /** Protocol version of this socket: set by the first successful session.start/resume. Until then it is v2. */
+  private version: ProtocolVersion = 2;
   private readonly stopHeartbeat: () => void;
 
   constructor(
@@ -122,9 +126,12 @@ class Connection implements ClientSink {
 
   /* ---- ClientSink ---- */
 
-  send(message: ServerMessage): void {
+  send(message: ServerMessageV3): void {
     if (this.ws.readyState !== this.ws.OPEN) return;
-    this.ws.send(JSON.stringify(message));
+    // v2 sockets get the whitelist projection (ARCHITECTURE §15.1); v3 sockets get the message unchanged.
+    const out = this.version === 3 ? message : toV2(message);
+    if (out === null) return;
+    this.ws.send(JSON.stringify(out));
   }
 
   close(code: number, reason: string): void {
@@ -163,11 +170,14 @@ class Connection implements ClientSink {
           return;
         }
         this.starting = true;
+        // The session announces itself through this sink while it opens, so the version must be known by then.
+        this.version = msg.protocolVersion;
         try {
           const session = await this.app.sessions.start(msg.config, this);
           if (this.ws.readyState === this.ws.OPEN) this.session = session;
           else session.detach(this);
         } catch (err) {
+          this.version = 2;
           this.app.log.warn('session start failed', { err });
           this.sendError(toErrorInfo(err), true);
         } finally {
@@ -181,9 +191,11 @@ class Connection implements ClientSink {
           this.sendError(errorInfo('INVALID_STATE', 'A session is already running on this connection.'), false);
           return;
         }
+        this.version = msg.protocolVersion;
         try {
           this.session = this.app.sessions.resume(msg.sessionId, msg.resumeToken, this);
         } catch (err) {
+          this.version = 2;
           this.sendError(toErrorInfo(err), true);
         }
         return;
