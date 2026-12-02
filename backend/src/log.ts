@@ -5,7 +5,7 @@ const ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 
 export const REDACTED = '[REDACTED]';
 
 /** Field names whose values are never logged. */
-const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|bearer|cookie)/i;
+const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|bearer|cookie|salt|pairing[_-]?code)/i;
 
 /** Plain usage counters (numbers only) that merely contain the word "token". */
 const TOKEN_COUNT_KEY_RE = /^(input|output)Tokens$/;
