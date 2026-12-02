@@ -1,5 +1,5 @@
 import { LANGUAGE_CODES, type ExportFormat, type ExportInclude, type ExportPreset, type LanguageCode } from '@p01/shared';
-import { AppError } from '../../errors';
+import { PdfQueueFullError, PdfTimeoutError, PdfUnavailableError } from '../../export/pdf-renderer';
 import { exportFilename } from '../../export/format';
 import { selectNotes } from '../../export/notes-md';
 import type { ExportRequest } from '../../export/service';
@@ -82,13 +82,16 @@ export function registerExportRoute(router: Router): void {
         'Content-Disposition': `attachment; filename="${exportFilename(view, format, lang)}"`,
       });
     } catch (err) {
-      // Never log err.message or any content: only the code / name.
-      const code = err instanceof AppError ? err.code : undefined;
-      ctx.app.log.warn('export failed', { sessionId: view.sessionId, format, errorName: err instanceof Error ? err.name : 'unknown', code });
-      if (err instanceof AppError) {
-        sendApiError(ctx.res, 503, err.code, err.message, err.retryable, err.retryable ? { 'Retry-After': '5' } : {});
+      // Never log err.message (it may hold paths or content): only the error name / code.
+      const errorName = err instanceof Error ? err.name : 'unknown';
+      ctx.app.log.warn('export failed', { sessionId: view.sessionId, format, errorName });
+      if (err instanceof PdfUnavailableError) {
+        // No Chromium, or one that cannot start: the same public message, not retryable.
+        sendApiError(ctx.res, 503, 'INTERNAL_ERROR', err.message, false);
+      } else if (err instanceof PdfTimeoutError || err instanceof PdfQueueFullError) {
+        sendApiError(ctx.res, 503, 'INTERNAL_ERROR', err.message, true, { 'Retry-After': '5' });
       } else {
-        sendApiError(ctx.res, 500, 'INTERNAL_ERROR', 'Internal server error.', true);
+        sendApiError(ctx.res, 500, 'INTERNAL_ERROR', 'Internal server error.', false);
       }
     }
   });

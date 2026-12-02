@@ -1,9 +1,17 @@
-/** Runs async tasks with bounded concurrency. A task still waiting for a slot is dropped when its signal aborts. */
+import { PdfQueueFullError } from '../pdf-renderer';
+
+/**
+ * Runs async tasks with bounded concurrency and a bounded waiting list: when all slots are busy and `maxWaiting`
+ * jobs already wait, `run` rejects at once with PdfQueueFullError. A job still waiting is dropped when its signal aborts.
+ */
 export class RenderQueue {
   private running = 0;
   private readonly waiting: Array<() => void> = [];
 
-  constructor(private readonly concurrency: number) {}
+  constructor(
+    private readonly concurrency: number,
+    private readonly maxWaiting = Number.POSITIVE_INFINITY,
+  ) {}
 
   get active(): number {
     return this.running;
@@ -28,6 +36,7 @@ export class RenderQueue {
       this.running++;
       return Promise.resolve();
     }
+    if (this.waiting.length >= this.maxWaiting) return Promise.reject(new PdfQueueFullError());
     return new Promise<void>((resolve, reject) => {
       const grant = (): void => {
         signal.removeEventListener('abort', onAbort);

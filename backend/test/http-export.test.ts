@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, SpeechServices } from '@p01/shared';
 import type { RunningApp } from '../src/app';
 import type { ExportDocument } from '../src/export/doc-model';
-import { UnavailablePdfRenderer, type PdfRenderer } from '../src/export/pdf-renderer';
+import { PdfLaunchError, UnavailablePdfRenderer, type PdfRenderer } from '../src/export/pdf-renderer';
 import { createLogger } from '../src/log';
 import { startTestApp } from './helpers/app';
 import { FakeNotesGenerator, FakeNotesTranslator, createFakeServices, fakeNotes } from './helpers/fake-services';
@@ -261,6 +261,47 @@ describe('GET /export: PDF failures', () => {
     expect(JSON.stringify(await res.json())).not.toContain(SECRET_TEXT);
     expect(b.logLines.join('\n')).not.toContain(SECRET_TEXT);
   });
+});
+
+describe('GET /export: error mapping by type', () => {
+  it('Chromium found but cannot launch: 503 non-retryable with the same public message, no Retry-After', async () => {
+    const b = await boot({ renderer: { render: () => Promise.reject(new PdfLaunchError()) } });
+    const { id } = await meeting(b);
+    const res = await get(b, id, '?format=pdf');
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBeNull();
+    expect(await errorOf(res)).toEqual({ code: 'INTERNAL_ERROR', retryable: false, message: 'PDF export is not available on this server' });
+  });
+
+  it('an unexpected error is 500 non-retryable and never leaks its message', async () => {
+    const b = await boot({ renderer: { render: () => Promise.reject(new Error('/secret/path/chrome failed')) } });
+    const { id } = await meeting(b);
+    const res = await get(b, id, '?format=pdf');
+    expect(res.status).toBe(500);
+    expect(await errorOf(res)).toMatchObject({ code: 'INTERNAL_ERROR', retryable: false, message: 'Internal server error.' });
+    expect(b.logLines.join('\n')).not.toContain('/secret/path');
+  });
+
+  it('queue full: concurrency 2 + 8 waiting, the 11th request is answered at once with retryable 503', async () => {
+    let started = 0;
+    const never: PdfRenderer = { render: () => new Promise<Buffer>(() => { started++; }) };
+    const b = await boot({ renderer: never, env: { PDF_RENDER_TIMEOUT_MS: '3000' } });
+    const { id } = await meeting(b, false); // active session: no cache, no in-flight sharing
+    const pending = Array.from({ length: 10 }, () => get(b, id, '?format=pdf'));
+    await tick();
+    await new Promise((r) => setTimeout(r, 200));
+    const t0 = Date.now();
+    const extra = await get(b, id, '?format=pdf');
+    expect(Date.now() - t0).toBeLessThan(1500);
+    expect(extra.status).toBe(503);
+    expect(extra.headers.get('retry-after')).toBe('5');
+    expect(await errorOf(extra)).toMatchObject({ code: 'INTERNAL_ERROR', retryable: true });
+    expect(started).toBe(2); // only the two jobs holding a slot ever reached the renderer
+    for (const res of await Promise.all(pending)) {
+      expect(res.status).toBe(503);
+      expect(res.headers.get('retry-after')).toBe('5');
+    }
+  }, 15_000);
 });
 
 describe('GET /export: logging', () => {

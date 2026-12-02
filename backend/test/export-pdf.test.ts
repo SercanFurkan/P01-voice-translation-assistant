@@ -8,7 +8,7 @@ import { ChromiumPdfRenderer } from '../src/export/pdf/chromium-renderer';
 import { resolveChromiumPath } from '../src/export/pdf/chromium-path';
 import { loadFontCss } from '../src/export/pdf/fonts';
 import { RenderQueue } from '../src/export/pdf/queue';
-import { PdfUnavailableError } from '../src/export/pdf-renderer';
+import { PdfLaunchError, PdfQueueFullError, PdfUnavailableError } from '../src/export/pdf-renderer';
 import { SAMPLE_NOTES_TR, sampleView } from './helpers/sample';
 
 const probe = new ChromiumPdfRenderer({ executablePath: process.env.PDF_CHROMIUM_PATH ?? null });
@@ -164,9 +164,81 @@ describe('RenderQueue', () => {
     expect(ran).toBe(false);
   });
 
+  it('rejects at once when all slots are busy and the waiting list is full', async () => {
+    const q = new RenderQueue(2, 8);
+    const g = gate();
+    const live = Array.from({ length: 10 }, () => q.run(() => g.p, new AbortController().signal));
+    await tick();
+    expect(q.active).toBe(2);
+    expect(q.queued).toBe(8);
+    await expect(q.run(async () => 'x', new AbortController().signal)).rejects.toBeInstanceOf(PdfQueueFullError);
+    expect(q.queued).toBe(8);
+    g.open();
+    await Promise.all(live);
+    expect(await q.run(async () => 'ok', new AbortController().signal)).toBe('ok');
+  });
+
   it('releases the slot when a task throws', async () => {
     const q = new RenderQueue(1);
     await expect(q.run(() => Promise.reject(new Error('x')), new AbortController().signal)).rejects.toThrow('x');
     expect(await q.run(async () => 'ok', new AbortController().signal)).toBe('ok');
+  });
+});
+
+describe('ChromiumPdfRenderer with an injected launcher', () => {
+  /** A fake Playwright browser that records close() and (optionally) resolves its pdf. */
+  function fakeBrowser(pdf: Buffer = Buffer.from('%PDF-fake')) {
+    const state = { closed: 0 };
+    const page = { setContent: async () => {}, pdf: async () => pdf };
+    const context = { route: async () => {}, newPage: async () => page };
+    const browser = { close: async () => void state.closed++, newContext: async () => context };
+    return { state, browser: browser as never };
+  }
+  const exe = process.execPath; // any existing file
+  const sig = () => new AbortController().signal;
+
+  it('passes the remaining budget as launch timeout and closes the browser after a successful render', async () => {
+    const f = fakeBrowser();
+    let seen: { timeout: number; chromiumSandbox: boolean } | null = null;
+    const r = new ChromiumPdfRenderer({ executablePath: exe, sandbox: false, launcher: async (o) => ((seen = o), f.browser) });
+    expect((await r.render('<p/>', sig(), { timeoutMs: 4321 })).toString()).toBe('%PDF-fake');
+    expect(seen).toMatchObject({ timeout: 4321, chromiumSandbox: false });
+    expect(f.state.closed).toBe(1);
+  });
+
+  it('a failing launch becomes PdfLaunchError without the original message', async () => {
+    const r = new ChromiumPdfRenderer({ executablePath: exe, launcher: async () => { throw new Error('/home/x/chrome: error while loading shared libraries'); } });
+    const err = await r.render('<p/>', sig()).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(PdfLaunchError);
+    expect((err as Error).message).toBe('PDF export is not available on this server');
+  });
+
+  it('abort during launch: the browser is closed as soon as the launch resolves', async () => {
+    const f = fakeBrowser();
+    let finishLaunch!: () => void;
+    const r = new ChromiumPdfRenderer({ executablePath: exe, launcher: () => new Promise((res) => (finishLaunch = () => res(f.browser))) });
+    const c = new AbortController();
+    const p = r.render('<p/>', c.signal);
+    p.catch(() => {});
+    await new Promise((x) => setTimeout(x, 10));
+    c.abort();
+    expect(f.state.closed).toBe(0);
+    finishLaunch();
+    await expect(p).rejects.toThrow('aborted');
+    expect(f.state.closed).toBe(1);
+  });
+
+  it('abort during the render closes the browser', async () => {
+    const f = fakeBrowser();
+    const c = new AbortController();
+    const hang = { setContent: () => new Promise<void>(() => {}) };
+    const browser = { close: async () => void f.state.closed++, newContext: async () => ({ route: async () => {}, newPage: async () => hang }) } as never;
+    const r = new ChromiumPdfRenderer({ executablePath: exe, launcher: async () => browser });
+    const p = r.render('<p/>', c.signal);
+    p.catch(() => {});
+    await new Promise((x) => setTimeout(x, 10));
+    c.abort();
+    await new Promise((x) => setTimeout(x, 10));
+    expect(f.state.closed).toBeGreaterThanOrEqual(1);
   });
 });

@@ -165,7 +165,7 @@ doc model produces, through `playwright-core` driving a system Chromium. Rationa
 Install weight for #11: Chromium or the headless shell takes ~100–300 MB on disk and ~100 MB RAM per render; the image must
 install Chromium and its system libs (e.g. `npx playwright install --with-deps chromium-headless-shell`, or the distro
 package with `PDF_CHROMIUM_PATH`). Without Chromium, PDF answers 503 and DOCX/ZIP still work. Render queue concurrency 2
-bounds memory. The sandbox stays on (`PDF_CHROMIUM_SANDBOX=true`); root-in-container setups may need `false`.
+plus a waiting list of 8 (further requests get a retryable 503 at once) bounds memory. The sandbox stays on (`PDF_CHROMIUM_SANDBOX=true`); root-in-container setups may need `false`.
 
 ---
 

@@ -1259,6 +1259,9 @@ Success: 200 with `Cache-Control: no-store` and `Content-Disposition: attachment
 | `include` has `notes` but no notes variant or draft exists | 409 `INVALID_STATE` | no |
 | PDF render exceeded `PDF_RENDER_TIMEOUT_MS` (from queue entry); response has `Retry-After: 5` | 503 `INTERNAL_ERROR` | yes |
 | No Chromium found ("PDF export is not available on this server"); DOCX and ZIP still work | 503 `INTERNAL_ERROR` | no |
+| Chromium found but cannot start (sandbox/root, missing libs); same public message, details never logged | 503 `INTERNAL_ERROR` | no |
+| PDF queue full: all render slots busy and 8 jobs already waiting; answered at once, `Retry-After: 5` | 503 `INTERNAL_ERROR` | yes |
+| Any other failure while building | 500 `INTERNAL_ERROR` | no |
 
 ### 13.3 Content rules
 - `lang=all`: every selected notes variant + bilingual transcript (each segment: original line + its translation line, as `transcript.md`).
@@ -1305,8 +1308,11 @@ and 50 MB of UTF-8, split only between segment lines, never inside one.
 - One browser launch per render, closed in `finally`; temp files this code creates are deleted in `finally`. `page.pdf()` without `path`.
 - Chromium sandbox is ON (`PDF_CHROMIUM_SANDBOX`, default true). Root-in-container setups may need `false` (issue #11).
 - Chromium path: `PDF_CHROMIUM_PATH` → `playwright-core` `chromium.executablePath()` if the file exists → common system paths.
-- Queue concurrency 2; `PDF_RENDER_TIMEOUT_MS` (default 20000, range 1000–120000) counts from queue entry. On timeout the job leaves
-  the queue or its browser is closed through the `AbortSignal`.
+- The `ExportService` owns the render queue: concurrency 2, at most 8 jobs waiting (more are rejected at once, §13.2). The HTML
+  with its inlined fonts is built only once a job owns a slot. `PDF_RENDER_TIMEOUT_MS` (default 20000, range 1000–120000) counts
+  from queue entry; the remaining budget is also the browser launch timeout. On timeout the job leaves the queue or its browser is
+  closed through the `AbortSignal` (also when the signal fires during launch). `render(html, signal, { timeoutMs })`.
+- Identical concurrent requests for an `ended`/`failed` session share one build (in-flight map keyed like the cache; failures are not cached).
 
 ### 13.7 Cache
 In-memory LRU: max 32 entries and 64 MB. Only for sessions in state `ended` or `failed`.

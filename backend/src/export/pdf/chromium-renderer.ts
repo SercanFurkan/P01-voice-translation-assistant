@@ -1,29 +1,36 @@
-import { chromium } from 'playwright-core';
-import type { PdfRenderer } from '../pdf-renderer';
-import { PdfUnavailableError } from '../pdf-renderer';
+import { chromium, type Browser } from 'playwright-core';
+import { PdfLaunchError, PdfUnavailableError, type PdfRenderer, type RenderOptions } from '../pdf-renderer';
 import { resolveChromiumPath } from './chromium-path';
-import { RenderQueue } from './queue';
 
 export interface ChromiumRendererOptions {
   /** PDF_CHROMIUM_PATH. */
   executablePath?: string | null;
   /** PDF_CHROMIUM_SANDBOX (default true). */
   sandbox?: boolean;
-  /** Parallel renders, each one a separate browser (~100 MB RAM). */
-  concurrency?: number;
+  /** Replaces `chromium.launch` (tests). */
+  launcher?: Launcher;
 }
+
+export interface LaunchOptions {
+  executablePath: string;
+  headless: true;
+  chromiumSandbox: boolean;
+  /** Launch timeout in ms (Playwright's default would be 180 s). */
+  timeout: number;
+}
+export type Launcher = (options: LaunchOptions) => Promise<Browser>;
+
+/** Launch timeout when the caller gives no budget. */
+const DEFAULT_LAUNCH_TIMEOUT_MS = 20_000;
 
 /**
  * Headless Chromium renderer (ARCHITECTURE §13.6). Fully offline: JavaScript off, network off, every request aborted.
- * One browser per render, always closed in `finally` (which also removes Playwright's temporary profile).
+ * Concurrency and queueing belong to the ExportService. One browser per render, always closed in `finally` (which also removes Playwright's temporary profile).
  */
 export class ChromiumPdfRenderer implements PdfRenderer {
-  private readonly queue: RenderQueue;
   private resolved: { path: string | null } | null = null;
 
-  constructor(private readonly options: ChromiumRendererOptions = {}) {
-    this.queue = new RenderQueue(options.concurrency ?? 2);
-  }
+  constructor(private readonly options: ChromiumRendererOptions = {}) {}
 
   /** Path of the Chromium binary, or null when none is installed (resolved once, lazily). */
   get executablePath(): string | null {
@@ -33,15 +40,23 @@ export class ChromiumPdfRenderer implements PdfRenderer {
     return this.resolved.path;
   }
 
-  render(html: string, signal: AbortSignal): Promise<Buffer> {
+  async render(html: string, signal: AbortSignal, options: RenderOptions = {}): Promise<Buffer> {
     const executablePath = this.executablePath;
-    if (executablePath === null) return Promise.reject(new PdfUnavailableError());
-    return this.queue.run(() => this.renderNow(executablePath, html, signal), signal);
-  }
-
-  private async renderNow(executablePath: string, html: string, signal: AbortSignal): Promise<Buffer> {
+    if (executablePath === null) throw new PdfUnavailableError();
     if (signal.aborted) throw new Error('Render aborted');
-    const browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: this.options.sandbox ?? true });
+    const launch = this.options.launcher ?? ((o) => chromium.launch(o));
+    let browser: Browser;
+    try {
+      browser = await launch({
+        executablePath,
+        headless: true,
+        chromiumSandbox: this.options.sandbox ?? true,
+        timeout: Math.max(1, options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS),
+      });
+    } catch {
+      // The Playwright message can contain paths and system details: it is dropped here, only the type survives.
+      throw new PdfLaunchError();
+    }
     const onAbort = (): void => void browser.close().catch(() => {});
     signal.addEventListener('abort', onAbort, { once: true });
     try {
