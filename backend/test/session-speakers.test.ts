@@ -244,16 +244,24 @@ describe('stream index: new streams give new speakers (Soniox restarts its numbe
     h.session.dispose();
   });
 
-  it('after the planned rotation (small rotateAfterMs) the new stream gets new speakers', async () => {
-    const h = await diarized({ supervisor: { rotateAfterMs: 30 } });
-    h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
-    await vi.waitFor(() => expect(h.stt.streams.length).toBeGreaterThanOrEqual(2), { timeout: 2000 });
-    h.stt.current.final('Iki.', 'tr', 600, 2100, '1');
-    const ids = finalsOf(h).map((s) => s.speakerId);
-    expect(ids[0]).toBe('spk-1');
-    expect(ids[1]).toBeDefined();
-    expect(ids[1]).not.toBe('spk-1');
-    h.session.dispose();
+  it('after the planned rotation (rotateAfterMs elapsed on fake timers) the new stream gets new speakers', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const h = await diarized({ supervisor: { rotateAfterMs: 10_000 } });
+      h.stt.current.final('Bir.', 'tr', 0, 1500, '1');
+      expect(h.stt.streams).toHaveLength(1);
+      // The rotation timer fires only when the fake clock is advanced: no wall-clock race with the test body.
+      await vi.advanceTimersByTimeAsync(10_000);
+      await vi.waitFor(() => expect(h.stt.streams.length).toBeGreaterThanOrEqual(2));
+      h.stt.current.final('Iki.', 'tr', 600, 2100, '1');
+      const ids = finalsOf(h).map((s) => s.speakerId);
+      expect(ids[0]).toBe('spk-1');
+      expect(ids[1]).toBeDefined();
+      expect(ids[1]).not.toBe('spk-1');
+      h.session.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a late final of the old stream (draining on detach) still maps through the old stream', async () => {
