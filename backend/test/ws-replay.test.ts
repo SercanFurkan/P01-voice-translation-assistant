@@ -1,9 +1,10 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SttStreamHandlers, SttStreamOptions, SttStream } from '@p01/shared';
 import type { RunningApp } from '../src/app';
 import {
+  DEFAULT_OUT_DIR,
   USAGE,
   describePlan,
   estimateCostUsd,
@@ -18,7 +19,7 @@ import {
   type ReplayArgs,
 } from '../scripts/ws-replay';
 import { startTestApp } from './helpers/app';
-import { createFakeServices } from './helpers/fake-services';
+import { createFakeServices, FakeNotesGenerator } from './helpers/fake-services';
 import { FakeStt } from './helpers/fakes';
 import { makeTmpDir } from './helpers/tmp';
 
@@ -48,8 +49,15 @@ function wav(opts: { rate?: number; channels?: number; bits?: number; tag?: numb
 const baseArgs = (over: Partial<ReplayArgs> = {}): ReplayArgs => {
   const parsed = parseArgs(['meeting.wav', '--yes']);
   if (!parsed.ok) throw new Error(parsed.error);
-  return { ...parsed.args, ...over };
+  // Tests never write into the repository's data/ directory.
+  return { ...parsed.args, out: null, ...over };
 };
+
+describe('default output directory', () => {
+  it('lives under data/ of the project (git ignores it): saved transcripts come from real recordings', () => {
+    expect(DEFAULT_OUT_DIR).toBe(resolve(__dirname, '..', '..', 'data', 'replay-out'));
+  });
+});
 
 describe('parseArgs', () => {
   it('defaults: real-time, v3 diarization on, local backend, edits on, not confirmed', () => {
@@ -66,7 +74,7 @@ describe('parseArgs', () => {
         rename: 'Replay Anna',
         edit: true,
         notesTimeoutMs: 300_000,
-        out: null,
+        out: DEFAULT_OUT_DIR,
         yes: false,
         help: false,
       },
@@ -285,6 +293,18 @@ describe('runReplay against a running backend (mock services, offline)', () => {
     const result = await runReplay(baseArgs({ url: app.url, speed: 0, edit: false, notesTimeoutMs: 10_000 }), parseWav(wav({ seconds: 7 })), () => {});
     expect(result.transcriptMd).toContain('Speaker 1');
     expect(result.speakers.every((s) => s.displayName === null && s.mergedInto === null)).toBe(true);
+  }, 20_000);
+
+  it('closes the WebSocket when the run fails half way (notes never arrive: timeout)', async () => {
+    const notes = new FakeNotesGenerator();
+    notes.impl = () => new Promise(() => {}); // never resolves
+    app = await startTestApp({}, createFakeServices({ stt: new TalkingStt(), notes }));
+    await expect(
+      runReplay(baseArgs({ url: app.url, speed: 0, notesTimeoutMs: 1000 }), parseWav(wav({ seconds: 7 })), () => {}),
+    ).rejects.toThrow(/Timed out waiting for the notes/);
+    // the client closed its socket: the backend sees no connection left
+    for (let i = 0; i < 50 && app.gateway.connectionCount > 0; i++) await new Promise((r) => setTimeout(r, 20));
+    expect(app.gateway.connectionCount).toBe(0);
   }, 20_000);
 
   it('fails clearly when the backend is not reachable or does not speak v3', async () => {

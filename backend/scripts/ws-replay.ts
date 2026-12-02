@@ -17,6 +17,7 @@
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { PROJECT_ROOT } from '../src/config';
 import { WebSocket } from 'ws';
 import {
   AUDIO_FORMAT,
@@ -54,7 +55,8 @@ Options
   --rename <name>      Name given to the first speaker (default "Replay Anna").
   --no-edit            Skip the PATCH / merge steps.
   --notes-timeout <s>  How long to wait for the notes after the end (default 300).
-  --out <dir>          Also save transcript.md, transcript.txt and notes.md (before and after the edits) there.
+  --out <dir>          Save transcript.md, transcript.txt and notes.md (before and after the edits) there
+                       (default <project>/data/replay-out, which git ignores; real meeting text may be in it).
   --help               This text.
 
 Audio: 16 kHz, mono, 16-bit PCM WAV. Convert with:
@@ -62,6 +64,9 @@ Audio: 16 kHz, mono, 16-bit PCM WAV. Convert with:
 
 Cost: about $0.002 per audio minute for STT plus about $0.006 per minute for translation and notes
 (5 minutes: about $0.01 + $0.03), only when the backend uses real services.`;
+
+/** Under data/ (git-ignored): the saved transcripts come from real recordings and must never be committed. */
+export const DEFAULT_OUT_DIR = resolve(PROJECT_ROOT, 'data', 'replay-out');
 
 export interface ReplayArgs {
   file: string;
@@ -73,6 +78,7 @@ export interface ReplayArgs {
   rename: string;
   edit: boolean;
   notesTimeoutMs: number;
+  /** Directory the transcripts and notes are saved to; null saves nothing. */
   out: string | null;
   yes: boolean;
   help: boolean;
@@ -94,7 +100,7 @@ export function parseArgs(argv: readonly string[]): ParsedArgs {
     rename: 'Replay Anna',
     edit: true,
     notesTimeoutMs: 300_000,
-    out: null,
+    out: DEFAULT_OUT_DIR,
     yes: false,
     help: false,
   };
@@ -337,186 +343,192 @@ export async function runReplay(args: ReplayArgs, audio: WavAudio, out: Out): Pr
   };
 
   const ws = new WebSocket(`${base.replace(/^http/, 'ws')}/ws`);
-  const waiters: Array<() => void> = [];
-  const wake = (): void => waiters.splice(0).forEach((w) => w());
-  const waitUntil = async (cond: () => boolean, timeoutMs: number, what: string): Promise<void> => {
-    const deadline = Date.now() + timeoutMs;
-    while (!cond()) {
+  // Every path out of here (timeout, fatal error, a failed REST call) must close the socket: a left-open
+  // connection keeps the backend session alive (and, with real services, keeps billing).
+  try {
+    const waiters: Array<() => void> = [];
+    const wake = (): void => waiters.splice(0).forEach((w) => w());
+    const waitUntil = async (cond: () => boolean, timeoutMs: number, what: string): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (!cond()) {
+        if (fatal) throw new Error(fatal);
+        const left = deadline - Date.now();
+        if (left <= 0) throw new Error(`Timed out waiting for ${what}.`);
+        await new Promise<void>((resolve) => {
+          const t = setTimeout(resolve, Math.min(left, 500));
+          waiters.push(() => (clearTimeout(t), resolve()));
+        });
+      }
+    };
+
+    const started = new Date();
+    const handle = (m: ServerMessageV3): void => {
+      switch (m.type) {
+        case 'session.started':
+          sessionId = m.sessionId;
+          out(`session ${m.sessionId} started, diarization=${m.config.diarization === true ? 'on' : 'off'}`);
+          break;
+        case 'speakers.update':
+          speakers = m.speakers;
+          speakersUpdates++;
+          out(`speakers.update #${speakersUpdates}: ${m.speakers.map((s) => `${s.id}${s.mergedInto ? `->${s.mergedInto}` : ''}${s.displayName ? ` "${s.displayName}"` : ''}`).join(', ')}`);
+          break;
+        case 'transcript.final':
+          finals.push(m.segment);
+          out(`[${mmss(m.segment.startMs)}] ${nameOf(m.segment.speakerId)} (${m.segment.language ?? '??'}) ${m.segment.text}`);
+          break;
+        case 'translation.final':
+          pipeline.push(m.pipelineMs);
+          out(`      -> (${m.language}) ${m.text}   [${m.pipelineMs} ms]`);
+          break;
+        case 'translation.failed':
+          out(`      -> translation failed: ${m.error.code}`);
+          break;
+        case 'status':
+          out(`status: stt=${m.stt} translation=${m.translation} state=${m.state}`);
+          break;
+        case 'error':
+          out(`${m.fatal ? 'FATAL ' : ''}error ${m.error.code}: ${m.error.message}`);
+          if (m.fatal) fatal = `${m.error.code}: ${m.error.message}`;
+          break;
+        case 'session.ended':
+          ended = true;
+          out(`session ended (${m.reason}), ${m.segmentCount} segments`);
+          for (const v of m.notes.variants) notesVariants.set(v.language, v.status);
+          break;
+        case 'notes.status':
+          for (const v of m.notes.variants) notesVariants.set(v.language, v.status);
+          out(`notes: ${m.notes.variants.map((v) => `${v.language}=${v.status}`).join(' ')}`);
+          break;
+        case 'notes.ready':
+          out(`notes ready (${m.notes.language}): ${m.notes.title}`);
+          break;
+        default:
+          break;
+      }
+      if ([...notesVariants.values()].length > 0 && [...notesVariants.values()].every((s) => s === 'ready' || s === 'failed')) notesDone = true;
+      wake();
+    };
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return;
+      try {
+        handle(JSON.parse(data.toString()) as ServerMessageV3);
+      } catch {
+        /* ignore a malformed frame: the next one carries on */
+      }
+    });
+    ws.on('close', (code) => {
+      if (!ended) fatal ??= `The connection closed early (code ${code}).`;
+      wake();
+    });
+    ws.on('error', (err) => {
+      fatal ??= `WebSocket error: ${(err as Error).message}`;
+      wake();
+    });
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+
+    ws.send(
+      JSON.stringify({
+        type: 'session.start',
+        protocolVersion: LATEST_PROTOCOL_VERSION,
+        config: { sourceLanguage: args.source, targetLanguage: args.target, audioSources: ['mic'], ...(args.diarization ? { diarization: true } : {}) },
+        audio: { ...AUDIO_FORMAT },
+      }),
+    );
+    await waitUntil(() => sessionId !== '', 30_000, 'session.started');
+
+    // Stream at real-time speed: frame i is due i * 100 ms / speed after the start (no drift).
+    const all = frames(audio.pcm);
+    out(`streaming ${all.length} frames (${mmss(audio.durationMs)}) at ${args.speed === 0 ? 'full' : `${args.speed}x`} speed`);
+    const t0 = Date.now();
+    for (const [i, frame] of all.entries()) {
       if (fatal) throw new Error(fatal);
-      const left = deadline - Date.now();
-      if (left <= 0) throw new Error(`Timed out waiting for ${what}.`);
-      await new Promise<void>((resolve) => {
-        const t = setTimeout(resolve, Math.min(left, 500));
-        waiters.push(() => (clearTimeout(t), resolve()));
-      });
+      if (args.speed > 0) {
+        const due = t0 + (i * AUDIO_FRAME_DURATION_MS) / args.speed;
+        const wait = due - Date.now();
+        if (wait > 0) await sleep(wait);
+      } else if (i % 50 === 0) await sleep(0);
+      ws.send(frame);
     }
-  };
+    // Give the last speech time to be finalized, then end the meeting.
+    await sleep(args.speed === 0 ? 300 : 2500);
+    ws.send(JSON.stringify({ type: 'session.end' }));
+    await waitUntil(() => ended, 60_000, 'session.ended');
+    await waitUntil(() => notesDone, args.notesTimeoutMs, 'the notes');
+    ws.close();
 
-  const started = new Date();
-  const handle = (m: ServerMessageV3): void => {
-    switch (m.type) {
-      case 'session.started':
-        sessionId = m.sessionId;
-        out(`session ${m.sessionId} started, diarization=${m.config.diarization === true ? 'on' : 'off'}`);
-        break;
-      case 'speakers.update':
-        speakers = m.speakers;
-        speakersUpdates++;
-        out(`speakers.update #${speakersUpdates}: ${m.speakers.map((s) => `${s.id}${s.mergedInto ? `->${s.mergedInto}` : ''}${s.displayName ? ` "${s.displayName}"` : ''}`).join(', ')}`);
-        break;
-      case 'transcript.final':
-        finals.push(m.segment);
-        out(`[${mmss(m.segment.startMs)}] ${nameOf(m.segment.speakerId)} (${m.segment.language ?? '??'}) ${m.segment.text}`);
-        break;
-      case 'translation.final':
-        pipeline.push(m.pipelineMs);
-        out(`      -> (${m.language}) ${m.text}   [${m.pipelineMs} ms]`);
-        break;
-      case 'translation.failed':
-        out(`      -> translation failed: ${m.error.code}`);
-        break;
-      case 'status':
-        out(`status: stt=${m.stt} translation=${m.translation} state=${m.state}`);
-        break;
-      case 'error':
-        out(`${m.fatal ? 'FATAL ' : ''}error ${m.error.code}: ${m.error.message}`);
-        if (m.fatal) fatal = `${m.error.code}: ${m.error.message}`;
-        break;
-      case 'session.ended':
-        ended = true;
-        out(`session ended (${m.reason}), ${m.segmentCount} segments`);
-        for (const v of m.notes.variants) notesVariants.set(v.language, v.status);
-        break;
-      case 'notes.status':
-        for (const v of m.notes.variants) notesVariants.set(v.language, v.status);
-        out(`notes: ${m.notes.variants.map((v) => `${v.language}=${v.status}`).join(' ')}`);
-        break;
-      case 'notes.ready':
-        out(`notes ready (${m.notes.language}): ${m.notes.title}`);
-        break;
-      default:
-        break;
-    }
-    if ([...notesVariants.values()].length > 0 && [...notesVariants.values()].every((s) => s === 'ready' || s === 'failed')) notesDone = true;
-    wake();
-  };
-  ws.on('message', (data, isBinary) => {
-    if (isBinary) return;
-    try {
-      handle(JSON.parse(data.toString()) as ServerMessageV3);
-    } catch {
-      /* ignore a malformed frame: the next one carries on */
-    }
-  });
-  ws.on('close', (code) => {
-    if (!ended) fatal ??= `The connection closed early (code ${code}).`;
-    wake();
-  });
-  ws.on('error', (err) => {
-    fatal ??= `WebSocket error: ${(err as Error).message}`;
-    wake();
-  });
-  await new Promise<void>((resolve, reject) => {
-    ws.once('open', () => resolve());
-    ws.once('error', reject);
-  });
+    const downloads = {
+      md: `${base}/api/sessions/${sessionId}/transcript?format=md`,
+      txt: `${base}/api/sessions/${sessionId}/transcript?format=txt`,
+      notes: `${base}/api/sessions/${sessionId}/notes?format=md`,
+    };
+    const saveOut = (name: string, text: string): void => {
+      if (args.out === null) return;
+      mkdirSync(resolve(args.out), { recursive: true });
+      writeFileSync(join(resolve(args.out), name), text, 'utf8');
+    };
 
-  ws.send(
-    JSON.stringify({
-      type: 'session.start',
-      protocolVersion: LATEST_PROTOCOL_VERSION,
-      config: { sourceLanguage: args.source, targetLanguage: args.target, audioSources: ['mic'], ...(args.diarization ? { diarization: true } : {}) },
-      audio: { ...AUDIO_FORMAT },
-    }),
-  );
-  await waitUntil(() => sessionId !== '', 30_000, 'session.started');
+    const before = await getText(downloads.md);
+    saveOut('transcript.before.md', before.text);
+    out('--- transcript.md before the edits ---');
+    for (const l of speakerLines(before.text, 6)) out(l);
 
-  // Stream at real-time speed: frame i is due i * 100 ms / speed after the start (no drift).
-  const all = frames(audio.pcm);
-  out(`streaming ${all.length} frames (${mmss(audio.durationMs)}) at ${args.speed === 0 ? 'full' : `${args.speed}x`} speed`);
-  const t0 = Date.now();
-  for (const [i, frame] of all.entries()) {
-    if (fatal) throw new Error(fatal);
-    if (args.speed > 0) {
-      const due = t0 + (i * AUDIO_FRAME_DURATION_MS) / args.speed;
-      const wait = due - Date.now();
-      if (wait > 0) await sleep(wait);
-    } else if (i % 50 === 0) await sleep(0);
-    ws.send(frame);
+    const listed = await getJson<SpeakersResponse>(`${base}/api/sessions/${sessionId}/speakers`);
+    speakers = listed.speakers;
+    const roots = rootSpeakers(speakers);
+    out(`speakers over REST: ${speakers.length} (${roots.length} after merges)`);
+
+    if (args.edit && roots.length > 0) {
+      const first = roots[0]!;
+      const renamed = await send<SpeakersChangedResponse>('PATCH', `${base}/api/sessions/${sessionId}/speakers/${first.id}`, { displayName: args.rename });
+      out(`PATCH ${first.id} -> "${args.rename}"  notesStale=${renamed.notesStale}`);
+      speakers = renamed.speakers;
+      if (roots.length >= 2) {
+        const last = roots[roots.length - 1]!;
+        const merged = await send<SpeakersChangedResponse>('POST', `${base}/api/sessions/${sessionId}/speakers/merge`, { from: [last.id], into: first.id });
+        out(`POST merge ${last.id} -> ${first.id}  notesStale=${merged.notesStale}`);
+        speakers = merged.speakers;
+      } else out('only one speaker was found: no merge to try');
+    } else if (args.edit) out('no speakers were found (does the backend run with DIARIZATION and real services?): skipping the edits');
+
+    const after = await getText(downloads.md);
+    const afterTxt = await getText(downloads.txt);
+    const notes = await getText(downloads.notes);
+    saveOut('transcript.md', after.text);
+    saveOut('transcript.txt', afterTxt.text);
+    if (notes.status === 200) saveOut('notes.md', notes.text);
+    out('--- transcript.md after the edits ---');
+    for (const l of speakerLines(after.text, 8)) out(l);
+    out('--- transcript.txt after the edits ---');
+    for (const l of speakerLines(afterTxt.text, 4)) out(l);
+    if (notes.status === 200) {
+      out('--- notes.md (action items and speakers) ---');
+      for (const l of notes.text.split('\n').filter((x) => /^\|[^-]/.test(x) || /_\(.+\)_/.test(x)).slice(0, 10)) out(l);
+    } else out(`notes.md is not available (HTTP ${notes.status})`);
+
+    const notesJson = await getJson<NotesResponse>(`${base}/api/sessions/${sessionId}/notes`);
+    const owners = notesJson.finalNotes.flatMap((n: MeetingNotes) => n.actionItems.map((a) => a.ownerSpeakerId).filter((x): x is string => x !== undefined));
+    out(`summary: ${finals.length} finals, ${finals.filter((s) => s.speakerId !== undefined).length} with a speaker, ${roots.length} speaker(s), ${speakersUpdates} speakers.update, ${owners.length} action item owner(s) with a speaker id, wall time ${Math.round((Date.now() - started.getTime()) / 1000)} s`);
+    const p50 = percentile(pipeline, 0.5);
+    const p95 = percentile(pipeline, 0.95);
+    out(`translation pipeline latency p50/p95: ${p50 ?? '-'} / ${p95 ?? '-'} ms`);
+
+    return {
+      sessionId,
+      finals,
+      speakers,
+      speakersUpdates,
+      notesReady: notesDone,
+      transcriptMd: after.text,
+      notesMd: notes.status === 200 ? notes.text : null,
+      pipelineMs: { p50, p95 },
+    };
+  } finally {
+    if (ws.readyState !== WebSocket.CLOSED) ws.terminate();
   }
-  // Give the last speech time to be finalized, then end the meeting.
-  await sleep(args.speed === 0 ? 300 : 2500);
-  ws.send(JSON.stringify({ type: 'session.end' }));
-  await waitUntil(() => ended, 60_000, 'session.ended');
-  await waitUntil(() => notesDone, args.notesTimeoutMs, 'the notes');
-  ws.close();
-
-  const downloads = {
-    md: `${base}/api/sessions/${sessionId}/transcript?format=md`,
-    txt: `${base}/api/sessions/${sessionId}/transcript?format=txt`,
-    notes: `${base}/api/sessions/${sessionId}/notes?format=md`,
-  };
-  const saveOut = (name: string, text: string): void => {
-    if (args.out === null) return;
-    mkdirSync(resolve(args.out), { recursive: true });
-    writeFileSync(join(resolve(args.out), name), text, 'utf8');
-  };
-
-  const before = await getText(downloads.md);
-  saveOut('transcript.before.md', before.text);
-  out('--- transcript.md before the edits ---');
-  for (const l of speakerLines(before.text, 6)) out(l);
-
-  const listed = await getJson<SpeakersResponse>(`${base}/api/sessions/${sessionId}/speakers`);
-  speakers = listed.speakers;
-  const roots = rootSpeakers(speakers);
-  out(`speakers over REST: ${speakers.length} (${roots.length} after merges)`);
-
-  if (args.edit && roots.length > 0) {
-    const first = roots[0]!;
-    const renamed = await send<SpeakersChangedResponse>('PATCH', `${base}/api/sessions/${sessionId}/speakers/${first.id}`, { displayName: args.rename });
-    out(`PATCH ${first.id} -> "${args.rename}"  notesStale=${renamed.notesStale}`);
-    speakers = renamed.speakers;
-    if (roots.length >= 2) {
-      const last = roots[roots.length - 1]!;
-      const merged = await send<SpeakersChangedResponse>('POST', `${base}/api/sessions/${sessionId}/speakers/merge`, { from: [last.id], into: first.id });
-      out(`POST merge ${last.id} -> ${first.id}  notesStale=${merged.notesStale}`);
-      speakers = merged.speakers;
-    } else out('only one speaker was found: no merge to try');
-  } else if (args.edit) out('no speakers were found (does the backend run with DIARIZATION and real services?): skipping the edits');
-
-  const after = await getText(downloads.md);
-  const afterTxt = await getText(downloads.txt);
-  const notes = await getText(downloads.notes);
-  saveOut('transcript.md', after.text);
-  saveOut('transcript.txt', afterTxt.text);
-  if (notes.status === 200) saveOut('notes.md', notes.text);
-  out('--- transcript.md after the edits ---');
-  for (const l of speakerLines(after.text, 8)) out(l);
-  out('--- transcript.txt after the edits ---');
-  for (const l of speakerLines(afterTxt.text, 4)) out(l);
-  if (notes.status === 200) {
-    out('--- notes.md (action items and speakers) ---');
-    for (const l of notes.text.split('\n').filter((x) => /^\|[^-]/.test(x) || /_\(.+\)_/.test(x)).slice(0, 10)) out(l);
-  } else out(`notes.md is not available (HTTP ${notes.status})`);
-
-  const notesJson = await getJson<NotesResponse>(`${base}/api/sessions/${sessionId}/notes`);
-  const owners = notesJson.finalNotes.flatMap((n: MeetingNotes) => n.actionItems.map((a) => a.ownerSpeakerId).filter((x): x is string => x !== undefined));
-  out(`summary: ${finals.length} finals, ${finals.filter((s) => s.speakerId !== undefined).length} with a speaker, ${roots.length} speaker(s), ${speakersUpdates} speakers.update, ${owners.length} action item owner(s) with a speaker id, wall time ${Math.round((Date.now() - started.getTime()) / 1000)} s`);
-  const p50 = percentile(pipeline, 0.5);
-  const p95 = percentile(pipeline, 0.95);
-  out(`translation pipeline latency p50/p95: ${p50 ?? '-'} / ${p95 ?? '-'} ms`);
-
-  return {
-    sessionId,
-    finals,
-    speakers,
-    speakersUpdates,
-    notesReady: notesDone,
-    transcriptMd: after.text,
-    notesMd: notes.status === 200 ? notes.text : null,
-    pipelineMs: { p50, p95 },
-  };
 }
 
 /* ------------------------------------------------------------------ */

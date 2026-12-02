@@ -14,3 +14,12 @@ test-results/
 playwright-report/
 .npm-install.lock/
 .playwright-mcp/
+
+# Audio and speaker-diarization eval artefacts (recordings, labels, token dumps): never commit
+*.wav
+*.labels.txt
+*.tokens.json
+*.tokens.jsonl
+*-tokens.json
+tokens-*.json
+replay-out/
