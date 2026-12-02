@@ -28,6 +28,8 @@ export interface NotesHost {
   segments(): TranscriptSegment[];
   /** All speakers of the session (merged ones included). Read at call time: names and merges apply to regenerations. */
   speakers(): Speaker[];
+  /** Changes on every effective speaker change; recorded at generation start to tell whether notes are stale. */
+  speakersRevision(): number;
   send(message: ServerMessage): void;
   /** Persist notes.json, notes.md, transcripts and session.json. Resolves after the disk write. */
   persist(): Promise<void>;
@@ -71,6 +73,8 @@ export class NotesCoordinator {
   private disposed = false;
   /** Languages whose ready state is already on disk; only these are exposed as `ready` (REST/WS). */
   private published = new Set<LanguageCode>();
+  /** `speakersRevision` the current final notes were (or are being) generated from; null = unknown (old sessions). */
+  private genRevision: number | null = null;
 
   constructor(private readonly deps: NotesCoordinatorDeps) {
     this.variants = deps.host.config.notesLanguages.map((language, i) => ({
@@ -84,7 +88,8 @@ export class NotesCoordinator {
   /* ---- state ---- */
 
   /** Rebuild from a stored session (no calls, no messages). */
-  restore(info: NotesInfo, finals: MeetingNotes[], live: MeetingNotes | null): void {
+  restore(info: NotesInfo, finals: MeetingNotes[], live: MeetingNotes | null, speakersRevision: number | null = null): void {
+    this.genRevision = speakersRevision;
     this.variants = structuredClone(info.variants);
     this.final = new Map(finals.map((n) => [n.language, structuredClone(n)]));
     this.live = live ? structuredClone(live) : null;
@@ -101,6 +106,20 @@ export class NotesCoordinator {
       for (const v of variants) if (v.status === 'ready' && !this.published.has(v.language)) v.status = 'pending';
     }
     return { variants };
+  }
+
+  /** The speakers revision the final notes come from (persisted in notes.json), or null when unknown. */
+  get generatedRevision(): number | null {
+    return this.genRevision;
+  }
+
+  /**
+   * True when some final variant is `ready` or `pending` and was generated from an older speakers revision than
+   * `current` (a rename or merge happened after generation started). Unknown revision counts as -1.
+   */
+  isStale(current: number): boolean {
+    if (!this.variants.some((v) => v.status === 'ready' || v.status === 'pending')) return false;
+    return (this.genRevision ?? -1) < current;
   }
 
   /** Ready final variants in variants order. */
@@ -162,6 +181,7 @@ export class NotesCoordinator {
       return false;
     }
     this.setAll('pending');
+    this.genRevision = this.deps.host.speakersRevision();
     return true;
   }
 
@@ -222,6 +242,7 @@ export class NotesCoordinator {
   }
 
   private launchPrimary(): void {
+    this.genRevision = this.deps.host.speakersRevision(); // same tick as the attributeSegments() snapshot in runPrimary
     this.track(this.runPrimary(this.epoch));
   }
 

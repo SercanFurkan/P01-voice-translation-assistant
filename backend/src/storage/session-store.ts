@@ -41,6 +41,8 @@ export interface NotesFile {
   version: 1;
   live: MeetingNotes | null;
   final: MeetingNotes[];
+  /** Speakers revision the final notes were generated from; absent in older folders. */
+  speakersRevision?: number;
 }
 
 type SegmentEvent = { kind: 'segment' } & TranscriptSegment;
@@ -150,11 +152,16 @@ export class SessionStore {
   }
 
   /** `notes.json` (atomic) plus `notes.md`. `markdown` null leaves an existing notes.md untouched. */
-  writeNotes(id: SessionId, file: { live: MeetingNotes | null; final: MeetingNotes[] }, markdown: string | null = null): Promise<boolean> {
+  writeNotes(id: SessionId, file: { live: MeetingNotes | null; final: MeetingNotes[]; speakersRevision?: number }, markdown: string | null = null): Promise<boolean> {
     return this.enqueue(id, async () => {
       const dir = this.sessionDir(id);
       await mkdir(dir, { recursive: true });
-      const body: NotesFile = { version: 1, live: file.live, final: file.final };
+      const body: NotesFile = {
+        version: 1,
+        live: file.live,
+        final: file.final,
+        ...(file.speakersRevision !== undefined ? { speakersRevision: file.speakersRevision } : {}),
+      };
       await this.writeAtomic(join(dir, 'notes.json'), JSON.stringify(body, null, 2));
       if (markdown !== null) await this.writeAtomic(join(dir, 'notes.md'), markdown);
     });
@@ -178,6 +185,7 @@ export class SessionStore {
     let notes: NotesInfo;
     let finalNotes: MeetingNotes[];
     let liveNotes: MeetingNotes | null = null;
+    let notesSpeakersRevision: number | undefined;
     const record = raw as unknown as SessionRecord;
     let meta: Pick<SessionRecord, 'state' | 'startedAt' | 'endedAt' | 'endReason' | 'durationMs'> = record;
 
@@ -199,6 +207,7 @@ export class SessionStore {
       config = record.config;
       const file = await readJson<NotesFile>(join(dir, 'notes.json'));
       liveNotes = file?.live ?? null;
+      if (typeof file?.speakersRevision === 'number' && Number.isInteger(file.speakersRevision)) notesSpeakersRevision = file.speakersRevision;
       const stored = Array.isArray(file?.final) ? file!.final.filter((n) => n && typeof n === 'object') : [];
       notes = {
         variants: record.notes.variants.map((v) => {
@@ -239,6 +248,7 @@ export class SessionStore {
       finalNotes,
       speakers: registry.list(),
       speakersRevision: registry.revision,
+      ...(notesSpeakersRevision !== undefined ? { notesSpeakersRevision } : {}),
       speakerState: registry.toFile(),
     };
   }

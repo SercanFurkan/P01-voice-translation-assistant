@@ -201,6 +201,7 @@ export class Session {
         endedAt: () => this.endedAt,
         segments: () => this.segments,
         speakers: () => this.speakers.list(),
+        speakersRevision: () => this.speakers.revision,
         send: (m) => this.send(m),
         persist: () => this.persistNotes(),
         persistLive: () => this.persistLiveNotes(),
@@ -241,7 +242,7 @@ export class Session {
       this.state = restore.state;
       this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
       this.endReason = restore.endReason;
-      this.notes.restore(restore.notes, restore.finalNotes, restore.liveNotes);
+      this.notes.restore(restore.notes, restore.finalNotes, restore.liveNotes, restore.notesSpeakersRevision ?? null);
       this.liveNotesHealth = 'off'; // a restored session never produces live drafts
       for (const seg of restore.segments) {
         this.segments.push(seg);
@@ -708,6 +709,7 @@ export class Session {
       finalNotes: this.notes.finalNotes(forDisk),
       speakers: this.speakers.list(),
       speakersRevision: this.speakers.revision,
+      ...(this.notes.generatedRevision !== null ? { notesSpeakersRevision: this.notes.generatedRevision } : {}),
     };
   }
 
@@ -861,7 +863,7 @@ export class Session {
     // Everything is rendered and enqueued in one synchronous block (write race fix).
     const view = this.view(true);
     const selection = selectNotes(view, 'all');
-    void store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes }, selection ? renderNotesDocument(view, selection) : null);
+    void store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes, ...notesRev(view) }, selection ? renderNotesDocument(view, selection) : null);
     void store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view));
     void store.writeRecord(view);
     await store.flush(this.id);
@@ -870,7 +872,7 @@ export class Session {
   /** notes.json only (a live draft changed). */
   private async persistLiveNotes(): Promise<void> {
     const view = this.view(true);
-    void this.deps.store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes });
+    void this.deps.store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes, ...notesRev(view) });
     await this.deps.store.flush(this.id);
   }
 
@@ -888,9 +890,9 @@ export class Session {
     this.send({ type: 'speakers.update', sessionId: this.id, speakers: this.speakers.list() });
   }
 
-  /** True when a final notes variant is ready: it was generated with the names of that time. */
+  /** True when a ready or pending final variant was generated from an older speakers revision (ARCHITECTURE §15). */
   private get notesStale(): boolean {
-    return this.notes.info().variants.some((v) => v.status === 'ready');
+    return this.notes.isStale(this.speakers.revision);
   }
 
   /**
@@ -907,7 +909,7 @@ export class Session {
     const selection = selectNotes(view, 'all');
     const writes = [store.writeTranscripts(this.id, renderTranscriptMarkdown(view), renderTranscriptText(view))];
     if (selection) {
-      writes.push(store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes }, renderNotesDocument(view, selection)));
+      writes.push(store.writeNotes(this.id, { live: view.liveNotes, final: view.finalNotes, ...notesRev(view) }, renderNotesDocument(view, selection)));
     }
     await Promise.all(writes);
   }
@@ -952,6 +954,11 @@ export class Session {
   get pipelineLatencies(): readonly number[] {
     return this.pipelineSamples;
   }
+}
+
+/** The optional notes.json field carrying the speakers revision of the final notes. */
+function notesRev(view: SessionView): { speakersRevision?: number } {
+  return view.notesSpeakersRevision !== undefined ? { speakersRevision: view.notesSpeakersRevision } : {};
 }
 
 /** The registry of a session rebuilt from disk (the store hands over the full state; a bare view gets a best-effort one). */

@@ -33,6 +33,8 @@ export interface SessionView {
   speakers: Speaker[];
   /** Changes on every effective speaker change (rename, merge, new speaker): the cache key of rendered exports. */
   speakersRevision: number;
+  /** The speakers revision the final notes were generated from (persisted in notes.json); absent when unknown. */
+  notesSpeakersRevision?: number;
   /** Only set by `SessionStore.load`: the full registry state (bindings, base origins) a restored session resumes from. */
   speakerState?: SpeakersFile;
 }

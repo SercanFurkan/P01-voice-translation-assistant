@@ -170,6 +170,22 @@ describe('SessionStore.load with speakers', () => {
   });
 });
 
+describe('notes.json speakersRevision', () => {
+  it('is written when given, loaded as notesSpeakersRevision, and absent otherwise', async () => {
+    const store = newStore();
+    const id = SAMPLE_ID;
+    await writeFolder(store, id);
+    await store.writeNotes(id, { live: null, final: [] });
+    await store.flush(id);
+    expect(JSON.parse(readFileSync(join(store.sessionDir(id), 'notes.json'), 'utf8'))).not.toHaveProperty('speakersRevision');
+    expect((await store.load(id))!.notesSpeakersRevision).toBeUndefined();
+    await store.writeNotes(id, { live: null, final: [], speakersRevision: 4 });
+    await store.flush(id);
+    expect(JSON.parse(readFileSync(join(store.sessionDir(id), 'notes.json'), 'utf8')).speakersRevision).toBe(4);
+    expect((await store.load(id))!.notesSpeakersRevision).toBe(4);
+  });
+});
+
 describe('v2 folders stay byte-identical when written again', () => {
   it('the session record and segment lines of a session without speakers have no speaker keys', async () => {
     const h = await openHarness({ translator: instantTranslator });

@@ -425,6 +425,38 @@ describe('renameSpeaker / mergeSpeakers side effects', () => {
     h.session.dispose();
   });
 
+  it('notesStale: a rename while the notes are being generated is stale, and stays stale once they are ready', async () => {
+    const h = await meeting();
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const original = h.notes.impl;
+    h.notes.impl = async (req, options) => {
+      await gate;
+      return original(req, options);
+    };
+    await h.session.end('user');
+    for (let i = 0; i < 20 && h.notes.calls.length === 0; i++) await tick();
+    expect(h.session.notes.info().variants[0]!.status).toBe('pending');
+    expect(await h.session.renameSpeaker('spk-1', 'During')).toMatchObject({ notesStale: true });
+    release();
+    await h.session.settled();
+    expect(h.session.notes.info().variants[0]!.status).toBe('ready');
+    expect(await h.session.renameSpeaker('spk-1', 'During')).toMatchObject({ changed: false, notesStale: true });
+    h.session.dispose();
+  });
+
+  it('notesStale: regenerating after the rename makes the notes current again; a no-op rename never makes them stale', async () => {
+    const h = await meeting();
+    await h.session.end('user');
+    await h.session.settled();
+    expect(await h.session.renameSpeaker('spk-1', 'Late')).toMatchObject({ notesStale: true });
+    expect(h.session.regenerateNotes()).toBe('started');
+    await h.session.settled();
+    expect(await h.session.renameSpeaker('spk-1', 'Late')).toMatchObject({ changed: false, notesStale: false });
+    expect(await h.session.renameSpeaker('spk-1', 'Later')).toMatchObject({ changed: true, notesStale: true });
+    h.session.dispose();
+  });
+
   it('notesStale is false when the notes failed', async () => {
     const h = await meeting();
     h.notes.impl = async () => {
