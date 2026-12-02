@@ -5,7 +5,12 @@ import { CaptureError, startCapture } from '../src/offscreen/capture';
 import { MeetingRunner } from '../src/offscreen/runner';
 import { CallLog, FakeSocket, FakeTimers, fakeAudio, fakeBackground } from './fakes';
 
-const OPTS: CaptureOptions = { mic: true, sourceLanguage: 'tr', targetLanguage: 'en' };
+const OPTS: CaptureOptions = {
+  mic: true,
+  sourceLanguage: 'tr',
+  targetLanguage: 'en',
+  consent: { noticeVersion: '2026-12-02.1', method: 'user_confirmed', confirmedAt: '2026-12-02T10:00:00.000Z' },
+};
 const STARTED = { type: 'session.started', sessionId: 's1', resumeToken: 'r', config: {}, startedAt: '', services: {}, downloads: {} };
 
 describe('startCapture', () => {

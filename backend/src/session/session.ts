@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AUDIO_FORMAT,
   DEFAULT_BIDIRECTIONAL,
+  type ConsentRecord,
   type ErrorInfo,
   type LiveNotesHealth,
   type MeetingNotes,
@@ -112,6 +113,8 @@ export class Session {
   readonly resumeToken: string = randomBytes(32).toString('base64url');
   /** Owner (§14.4); set by the manager before open(), restored from disk otherwise. */
   ownerId: string | null = null;
+  /** Recording consent given at start (§16), or null. */
+  consent: ConsentRecord | null = null;
   readonly config: SessionConfig;
   readonly startedAt: Date;
   readonly log: Logger;
@@ -220,6 +223,7 @@ export class Session {
         : null;
     if (restore) {
       this.ownerId = restore.ownerId ?? null;
+      this.consent = restore.consent ?? null;
       this.state = restore.state;
       this.endedAt = restore.endedAt ? new Date(restore.endedAt) : null;
       this.endReason = restore.endReason;
@@ -653,6 +657,7 @@ export class Session {
       liveNotes: this.notes.liveNotes(),
       finalNotes: this.notes.finalNotes(forDisk),
       ...(this.ownerId ? { ownerId: this.ownerId } : {}),
+      ...(this.consent ? { consent: this.consent } : {}),
     };
   }
 

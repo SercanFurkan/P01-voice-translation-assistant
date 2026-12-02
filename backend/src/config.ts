@@ -58,7 +58,17 @@ export interface AppConfig {
   loginRateLimitWindowMs: number;
   /** PUBLIC_BASE_URL: when it starts with https://, the session cookie gets `Secure`. */
   publicBaseUrl: string | null;
+  /** REQUIRE_CONSENT: session.start needs a valid consent (§16). Default: false on a loopback HOST, true otherwise. */
+  requireConsent: boolean;
+  /** SPEAKER_NAME_MIN_SHARE: share (0..1) of a speaker's overlap one platform name needs (§16.3). */
+  speakerNameMinShare: number;
+  /** SPEAKER_NAME_MIN_OVERLAP_MS: minimum total overlap before a name is proposed. */
+  speakerNameMinOverlapMs: number;
+  /** SPEAKER_NAME_OFFSET_MS: the page's speaking indicator lags the audio by about this much. */
+  speakerNameOffsetMs: number;
 }
+
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 /** Thrown for invalid environment values. Messages name the variable, never its value. */
 export class ConfigError extends Error {
@@ -114,6 +124,16 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     const n = Number(raw);
     if (!Number.isInteger(n) || n < min || n > max) {
       problems.push(`${name} must be an integer between ${min} and ${max}`);
+      return def;
+    }
+    return n;
+  };
+  const fraction = (name: string, def: number): number => {
+    const raw = env[name];
+    if (blank(raw)) return def;
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0 || n > 1) {
+      problems.push(`${name} must be a number greater than 0 and at most 1`);
       return def;
     }
     return n;
@@ -183,6 +203,10 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     loginRateLimitIpMax: int('LOGIN_RATE_LIMIT_IP_MAX', 50, 1, 100_000),
     loginRateLimitWindowMs: int('LOGIN_RATE_LIMIT_WINDOW_MS', 15 * 60_000, 1000, 24 * 3_600_000),
     publicBaseUrl: blank(env.PUBLIC_BASE_URL) ? null : env.PUBLIC_BASE_URL!.trim().replace(/\/+$/, ''),
+    requireConsent: bool('REQUIRE_CONSENT', !LOOPBACK_HOSTS.has(host)),
+    speakerNameMinShare: fraction('SPEAKER_NAME_MIN_SHARE', 0.6),
+    speakerNameMinOverlapMs: int('SPEAKER_NAME_MIN_OVERLAP_MS', 20_000, 0, 3_600_000),
+    speakerNameOffsetMs: int('SPEAKER_NAME_OFFSET_MS', 500, -5000, 5000),
   };
 
   if (problems.length > 0) throw new ConfigError(problems);

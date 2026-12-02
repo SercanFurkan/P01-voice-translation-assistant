@@ -1508,3 +1508,44 @@ Desktop Zoom/Teams/Meet apps (§4.3). Zoom desktop is the reason for RTMS as the
   Extension pages with host permissions are not subject to CORS, so the backend needs no CORS headers.
 - **Not yet:** `audio.levels` (needs protocol v3, issue #4), speaker labels (#4), platform detection beyond URLs,
   participant names and the consent step (#3).
+
+## 16. Meeting awareness: consent, named speakers, timeline (issue #3, partial)
+
+Status: **phase C implemented, phase B module and phase A timeline ready, the rest waits for issue #4** (2026-12-02).
+Phase A (content scripts, `meeting.info` / `meeting.participants` / `meeting.speaking`) builds on protocol v3 and its
+negotiation from issue #4, which does not exist yet. Phase D (calendar) is split into its own issue, as suggested on #3.
+
+### 16.1 Recording notice and consent (phase C, done)
+
+- Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-02.1`), Turkish and English; other
+  languages fall back to English. `GET /api/consent/notice?lang=<code>` → `{version, language, text}`. A text change is
+  a new version; `ACCEPTED_NOTICE_VERSIONS` lists the versions still accepted. Legal review of the wording is pending.
+- Extension: before Start, the side panel shows the notice, a **"Bildirimi panoya kopyala"** button (clipboard only, no
+  typing into the meeting) and a required **"Katılımcıları bilgilendirdim"** checkbox. Without it the service worker
+  refuses to capture (`CONSENT_MISSING`, before any `tabCapture` call).
+- Protocol (additive, still v2): `session.start.config.consent?: {noticeVersion, method: 'user_confirmed' |
+  'bot_announced', confirmedAt}`. The guard keeps a valid consent (accepted version, known method, `confirmedAt` within
+  24 h of server time) and drops an invalid one.
+- `REQUIRE_CONSENT=true`: `session.start` without a valid consent → fatal **`CONSENT_REQUIRED`** (new `ErrorCode`), no
+  session. Default: **false when `HOST` is loopback** (local dev), **true otherwise**.
+- Stored record `ConsentRecord` = consent + `userId` (account or null) + `recordedAt`, in `session.json` (`consent`) and
+  returned as `consent` by `GET /api/sessions/:id` (`null` when none).
+
+### 16.2 Session timeline (phase A part, done)
+
+`extension/src/offscreen/timeline.ts` maps wall-clock times to the session audio timeline (frames × 100 ms + time since
+the last frame); within ±500 ms under worklet jitter. It will stamp `meeting.speaking` once v3 exists.
+
+### 16.3 Named speakers (phase B module, done; wiring waits for #4)
+
+`backend/src/speakers/name-mapper.ts` (`proposeSpeakerNames`, pure): per speaker, sum overlap with each name's speaking
+intervals (shifted back by `SPEAKER_NAME_OFFSET_MS`, default 500 ms); propose a name with ≥ `SPEAKER_NAME_MIN_SHARE`
+(default 0.6) of the overlapped time and ≥ `SPEAKER_NAME_MIN_OVERLAP_MS` (default 20 s); one name per speaker, highest
+share wins; manual names never change; the "You" tile and the mic-dominant speaker get the account user's name.
+Calling it every 10 finals and at the end, and emitting `speakers.update`, comes with #4's speaker model.
+
+### 16.4 Still open on #3
+
+Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
+`meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
+participant names with the session (#6).

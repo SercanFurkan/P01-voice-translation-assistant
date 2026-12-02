@@ -20,3 +20,5 @@ button.stop { background: #dc2626; color: #fff; border-color: #dc2626; }
 .row.partial { opacity: .6; }
 .tr.failed { color: #b45309; }
 .notes h3 { margin: 4px 0; }
+.consent { border: 1px solid #8884; border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
+.consent .notice { margin: 0; font-size: 13px; }

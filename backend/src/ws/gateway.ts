@@ -13,6 +13,7 @@ import {
 import { AuthError } from '../auth/service';
 import type { AppContext } from '../context';
 import { errorInfo, toErrorInfo } from '../errors';
+import { consentRecord } from '../consent/notices';
 import { canAccessSession } from '../http/access';
 import { userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
@@ -203,9 +204,15 @@ class Connection implements ClientSink {
           return;
         }
         if (!this.authenticatedEnough()) return;
+        if (this.app.config.requireConsent && !msg.config.consent) {
+          this.sendError(errorInfo('CONSENT_REQUIRED', 'Confirm that the participants were informed before starting.'), true);
+          return;
+        }
         this.starting = true;
         try {
-          const session = await this.app.sessions.start(msg.config, this, this.auth.user?.id ?? null);
+          const userId = this.auth.user?.id ?? null;
+          const consent = msg.config.consent ? consentRecord(msg.config.consent, userId) : null;
+          const session = await this.app.sessions.start(msg.config, this, userId, consent);
           if (this.ws.readyState === this.ws.OPEN) this.session = session;
           else session.detach(this);
         } catch (err) {

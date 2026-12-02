@@ -3,7 +3,12 @@ import { BackgroundController } from '../src/background/controller';
 import type { CaptureOptions } from '../src/messages';
 import { CallLog, fakeBackground } from './fakes';
 
-const OPTS: CaptureOptions = { mic: true, sourceLanguage: 'tr', targetLanguage: 'en' };
+const OPTS: CaptureOptions = {
+  mic: true,
+  sourceLanguage: 'tr',
+  targetLanguage: 'en',
+  consent: { noticeVersion: '2026-12-02.1', method: 'user_confirmed', confirmedAt: '2026-12-02T10:00:00.000Z' },
+};
 
 describe('BackgroundController', () => {
   it('gesture → stream id → offscreen document → offscreen.start with the token', async () => {

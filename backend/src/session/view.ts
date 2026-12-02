@@ -1,4 +1,5 @@
 import type {
+  ConsentRecord,
   IsoDateString,
   MeetingNotes,
   NotesInfo,
@@ -26,4 +27,6 @@ export interface SessionView {
   finalNotes: MeetingNotes[];
   /** User who started the session (ARCHITECTURE §14.4). Absent/null: anonymous local mode or a legacy session. */
   ownerId?: string | null;
+  /** Recording consent (§16). */
+  consent?: ConsentRecord | null;
 }
