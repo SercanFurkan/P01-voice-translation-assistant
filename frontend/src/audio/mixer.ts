@@ -14,6 +14,7 @@
  * The silent output gain keeps the graph pulled without ever playing the mic back.
  */
 import type { AudioSourceKind } from '@p01/shared';
+import type { FrameLevels } from '../net/ws-client';
 import { PCM_WORKLET_NAME } from './dsp';
 
 /* Structural subsets of the Web Audio API, so tests can inject fakes. */
@@ -46,11 +47,7 @@ export interface MixerLike {
   dispose(): void;
 }
 
-/** Level of one frame per source, integer dBFS. */
-export interface FrameLevels {
-  mic: number;
-  tab: number;
-}
+export type { FrameLevels };
 
 export type FrameHandler = (frame: ArrayBuffer, levels?: FrameLevels) => void;
 

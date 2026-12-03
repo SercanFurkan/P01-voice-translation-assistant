@@ -13,6 +13,8 @@ export class FakeWebSocket implements WebSocketLike {
   }
 
   readyState = 0;
+  /** Tests set this to simulate bytes still queued when the socket dies. */
+  bufferedAmount = 0;
   binaryType = 'blob';
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;

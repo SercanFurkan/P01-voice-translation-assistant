@@ -489,6 +489,23 @@ describe('SessionClient: protocol v3 negotiation', () => {
     expect(ctx.connection.map((c) => c.state)).not.toContain('closed');
   });
 
+  it('audio buffered before the session was ready reaches the v2 socket after the fallback', () => {
+    const ctx = make();
+    ctx.client.start(startConfig as never);
+    const first = FakeWebSocket.last;
+    for (let i = 0; i < 4; i++) ctx.client.sendAudio(FRAME); // not ready yet: buffered
+    first.open();
+    first.receive(unsupported);
+    const second = FakeWebSocket.last;
+    expect(second).not.toBe(first);
+    second.open();
+    second.receive(startedMessage);
+    expect(first.binarySent).toHaveLength(0);
+    expect(second.binarySent).toHaveLength(4); // nothing lost
+    ctx.client.sendAudio(FRAME);
+    expect(second.binarySent).toHaveLength(5);
+  });
+
   it('tries v2 only once: a refusal of v2 is a normal fatal error', () => {
     const ctx = make();
     ctx.client.start(startConfig as never);
@@ -616,6 +633,51 @@ describe('SessionClient: audio.levels', () => {
     FakeWebSocket.last.receive(startedMessage);
     for (let i = 0; i < 20; i++) ctx.client.sendAudio(FRAME, levels(-30));
     expect(levelMessages(FakeWebSocket.last)).toHaveLength(0);
+  });
+
+  it('a frame without levels resets the open batch, so a batch never spans a gap', () => {
+    const { client } = ready();
+    const ws = FakeWebSocket.last;
+    for (let i = 0; i < 5; i++) client.sendAudio(FRAME, levels(-20));
+    client.sendAudio(FRAME); // no levels: the run of consecutive frames is broken
+    for (let i = 0; i < 9; i++) client.sendAudio(FRAME, levels(-20));
+    expect(levelMessages(ws)).toHaveLength(0);
+    client.sendAudio(FRAME, levels(-20));
+    const messages = levelMessages(ws);
+    expect(messages).toHaveLength(1);
+    expect(messages[0]?.fromMs).toBe(600); // starts after the frame without levels
+    expect((messages[0]?.mic as number[]).length).toBe(10);
+  });
+
+  it('audio still queued in a dying socket is not counted: fromMs follows what the server received', () => {
+    const { client } = ready();
+    const first = FakeWebSocket.last;
+    for (let i = 0; i < 12; i++) client.sendAudio(FRAME, levels(-20)); // 1 batch sent, 2 frames in the open batch
+    // the last 3 frames (9600 bytes) never left the machine
+    first.bufferedAmount = 3 * FRAME.byteLength;
+    first.drop();
+    vi.advanceTimersByTime(500);
+    const resumed = FakeWebSocket.last;
+    resumed.open();
+    resumed.receive({
+      type: 'session.snapshot',
+      sessionId: 's1',
+      state: 'active',
+      config: sessionConfig,
+      startedAt: startedMessage.startedAt,
+      services,
+      downloads,
+      segments: [],
+      partial: null,
+      notes: { variants: [] },
+      liveNotes: null,
+      finalNotes: [],
+    } as never);
+    for (let i = 0; i < 10; i++) client.sendAudio(FRAME, levels(-25));
+    const messages = levelMessages(resumed);
+    expect(messages).toHaveLength(1);
+    const receivedByServer = (12 - 3) * FRAME.byteLength;
+    expect(messages[0]?.fromMs).toBe(receivedByServer / 32); // 900, not 1200
   });
 
   it('frames without levels (or buffered ones) never produce a message, and the timeline only counts sent audio', () => {

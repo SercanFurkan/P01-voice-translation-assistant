@@ -233,7 +233,11 @@ export class PcmEncoder {
 /* Per-source levels (audio.levels hint, ARCHITECTURE §17.7)           */
 /* ------------------------------------------------------------------ */
 
-/** Integer dBFS range of an audio.levels value; the floor also means "no signal / not captured". */
+/**
+ * Integer dBFS range of an audio.levels value; the floor also means "no signal / not captured".
+ * Mirrors AUDIO_LEVEL_MIN/MAX_DBFS from @p01/shared on purpose: this module is bundled into the
+ * AudioWorklet, which must stay dependency-free. dsp.test.ts asserts the values stay equal.
+ */
 export const LEVEL_MIN_DBFS = -100;
 export const LEVEL_MAX_DBFS = 0;
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AUDIO_LEVEL_MAX_DBFS, AUDIO_LEVEL_MIN_DBFS } from '@p01/shared';
 import {
   FRAME_SAMPLES,
   Framer,
@@ -7,6 +8,7 @@ import {
   downmixToMono,
   floatToInt16,
   int16ToLittleEndianBuffer,
+  LEVEL_MAX_DBFS,
   LEVEL_MIN_DBFS,
   LevelMeter,
   mixSourceInputs,
@@ -275,6 +277,35 @@ describe('per-source levels (audio.levels)', () => {
     expect(none.mixed).toHaveLength(128);
     expect(none.mic).toBeNull();
     expect(none.tab).toBeNull();
+  });
+
+  it('the worklet mix path gives the same bytes as the old single-input path for one source', () => {
+    const left = sine(440, 48_000, 1.2, 0.6);
+    const right = sine(660, 48_000, 1.2, 0.3);
+    for (const channels of [[left], [left, right]]) {
+      const oldPath = new PcmEncoder(48_000);
+      const newPath = new PcmEncoder(48_000);
+      const oldFrames: Int16Array[] = [];
+      const newFrames: Int16Array[] = [];
+      for (let at = 0; at + 128 <= left.length; at += 128) {
+        const block = channels.map((channel) => channel.subarray(at, at + 128));
+        oldFrames.push(...oldPath.push(block, 128));
+        // what the worklet does now: mixSourceInputs([mic, tab]) then push([mixed])
+        newFrames.push(...newPath.push([mixSourceInputs([block, []], 128).mixed], 128));
+      }
+      expect(newFrames.length).toBeGreaterThan(5);
+      expect(newFrames.length).toBe(oldFrames.length);
+      newFrames.forEach((frame, i) => {
+        expect(Array.from(new Uint8Array(int16ToLittleEndianBuffer(frame)))).toEqual(
+          Array.from(new Uint8Array(int16ToLittleEndianBuffer(oldFrames[i] as Int16Array))),
+        );
+      });
+    }
+  });
+
+  it('the level range mirrors the shared protocol constants', () => {
+    expect(LEVEL_MIN_DBFS).toBe(AUDIO_LEVEL_MIN_DBFS);
+    expect(LEVEL_MAX_DBFS).toBe(AUDIO_LEVEL_MAX_DBFS);
   });
 
   it('a stereo source is reduced to mono before it is measured', () => {

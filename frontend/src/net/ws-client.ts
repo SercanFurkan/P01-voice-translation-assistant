@@ -33,7 +33,7 @@ import {
 export type ServerEvent = ServerMessage | SpeakersUpdateMessage;
 export type ServerEventType = ServerEvent['type'];
 
-/** mic / tab level of one 100 ms frame, integer dBFS (ARCHITECTURE §17.7). Same shape as the mixer's. */
+/** mic / tab level of one 100 ms frame, integer dBFS (ARCHITECTURE §17.7). Re-exported by audio/mixer. */
 export interface FrameLevels {
   mic: number;
   tab: number;
@@ -45,6 +45,8 @@ export interface FrameLevels {
 
 export interface WebSocketLike {
   readonly readyState: number;
+  /** Bytes queued but not yet flushed to the network (browsers keep reporting it after a close). */
+  readonly bufferedAmount?: number;
   binaryType: string;
   send(data: string | ArrayBufferLike | ArrayBufferView): void;
   close(code?: number, reason?: string): void;
@@ -170,6 +172,8 @@ export class SessionClient {
   private audioBuffer: Uint8Array[] = [];
   /** Audio actually written to a socket in this session (dropped frames do not count): the audio.levels timeline. */
   private sentAudioBytes = 0;
+  /** Audio bytes written to the current socket (an upper bound of what its bufferedAmount can hold of audio). */
+  private socketAudioBytes = 0;
   private levelBatch: { fromMs: number; mic: number[]; tab: number[] } | null = null;
   /** An audio.levels message went out on the current socket (so an "unknown message" answer can be about it). */
   private levelsSentOnSocket = false;
@@ -284,7 +288,9 @@ export class SessionClient {
       const fromMs = Math.floor(this.sentAudioBytes / BYTES_PER_MS);
       this.socket.send(bytes);
       this.sentAudioBytes += bytes.byteLength;
+      this.socketAudioBytes += bytes.byteLength;
       if (levels) this.collectLevels(fromMs, levels);
+      else this.levelBatch = null; // a frame without levels breaks the consecutive run
       return;
     }
     // Not sent now: a level batch must cover consecutive frames, so the open one is dropped (it is only a hint).
@@ -341,6 +347,7 @@ export class SessionClient {
     this.socket = socket;
     this.ready = false;
     this.levelsSentOnSocket = false;
+    this.socketAudioBytes = 0;
 
     socket.onopen = () => {
       if (this.socket !== socket) return;
@@ -478,6 +485,7 @@ export class SessionClient {
     for (const frame of frames) {
       socket.send(frame);
       this.sentAudioBytes += frame.byteLength;
+      this.socketAudioBytes += frame.byteLength;
     }
   }
 
@@ -500,8 +508,24 @@ export class SessionClient {
     });
   }
 
+  /**
+   * The server's audio clock counts bytes it received. Audio still queued in the dead socket never
+   * arrives, so take it back out of the sent count (audio.levels fromMs would drift ahead otherwise).
+   * Text frames may share the queue: never subtract more than the audio written to this socket.
+   */
+  private discardUnflushedAudio(socket: WebSocketLike | null): void {
+    this.levelBatch = null;
+    const queued = socket?.bufferedAmount;
+    if (!queued || queued <= 0) return;
+    const lost = Math.min(queued, this.socketAudioBytes, this.sentAudioBytes);
+    const even = lost - (lost % 2);
+    this.sentAudioBytes -= even;
+    this.socketAudioBytes -= even;
+  }
+
   private handleSocketClosed(): void {
     this.stopHeartbeat();
+    this.discardUnflushedAudio(this.socket);
     this.socket = null;
     this.ready = false;
 
