@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
+import { useAuth } from '../auth/auth-context';
 import { Button } from '../components/Button';
 import { GlassPanel } from '../components/GlassPanel';
 import { Icon } from '../components/Icon';
@@ -26,6 +27,7 @@ const TERMINAL = {
 
 /** /app/pair?id=<pairingId>: the signed-in user types the code the extension shows. */
 export default function PairPage({ api }: { api: PairingApi }) {
+  const { mode } = useAuth();
   const [params] = useSearchParams();
   const pairingId = params.get('id')?.trim() ?? '';
   const [code, setCode] = useState('');
@@ -38,8 +40,8 @@ export default function PairPage({ api }: { api: PairingApi }) {
 
   // Errors send focus back to the field; a final state moves it to its heading.
   useEffect(() => {
-    if (outcome || !pairingId) headingRef.current?.focus();
-  }, [outcome, pairingId]);
+    if (outcome || !pairingId || mode !== 'api') headingRef.current?.focus();
+  }, [outcome, pairingId, mode]);
 
   const fail = (message: string) => {
     setError(message);
@@ -59,23 +61,24 @@ export default function PairPage({ api }: { api: PairingApi }) {
       if (result.ok) return setOutcome('success');
       switch (result.reason) {
         case 'wrong-code': {
+          // Local hint only: the backend decides (its next answer is 404 once the pairing is gone).
           wrongCount.current += 1;
           if (wrongCount.current >= PAIRING_MAX_FAILED_ATTEMPTS) return setOutcome('locked');
           setCode('');
-          return fail(copy.pair.wrongCode(PAIRING_MAX_FAILED_ATTEMPTS - wrongCount.current));
+          return fail(copy.pair.wrongCode);
         }
         case 'not-found':
           return setOutcome('expired');
         case 'already-used':
           return setOutcome('used');
         case 'rate-limited':
-          return fail(copy.pair.rateLimited(result.retryAfterSec));
+          return fail(copy.authErrors.rateLimited(result.retryAfterSec));
         case 'unauthenticated':
           return fail(copy.authErrors.unauthenticated);
         case 'invalid':
           return fail(copy.pair.invalid);
         case 'network':
-          return fail(copy.pair.network);
+          return fail(copy.authErrors.network);
         default:
           return fail(copy.pair.failed);
       }
@@ -84,7 +87,14 @@ export default function PairPage({ api }: { api: PairingApi }) {
     }
   };
 
-  const final = outcome ? TERMINAL[outcome] : !pairingId ? { icon: 'info', title: copy.pair.missingTitle, body: copy.pair.missingBody } as const : null;
+  const demo = mode !== 'api';
+  const final = demo
+    ? ({ icon: 'info', title: copy.pair.demoTitle, body: copy.pair.demoBody } as const)
+    : outcome
+      ? TERMINAL[outcome]
+      : !pairingId
+        ? ({ icon: 'info', title: copy.pair.missingTitle, body: copy.pair.missingBody } as const)
+        : null;
 
   return (
     <div className="pair">

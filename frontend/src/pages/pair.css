@@ -18,8 +18,11 @@
   font-size: 1.75rem;
   line-height: 1.2;
 }
-.pair__title:focus {
+.pair__title:focus,
+.pair__title:focus-visible {
+  /* Programmatic focus target only (tabindex=-1): not a control, so no ring. */
   outline: none;
+  box-shadow: none;
 }
 .pair__intro {
   margin: 0;

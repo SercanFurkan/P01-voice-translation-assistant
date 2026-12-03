@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MockAuthService } from '../src/auth/mock-auth';
+import { apiFetch } from '../src/net/http';
 import { createPairingApi, normalizeCodeInput, type ClaimResult, type PairingApi } from '../src/net/pairing';
 import { createAppRouter } from '../src/router';
 import { fakeServices } from './meeting-harness';
@@ -17,7 +18,7 @@ function fakePairing(...results: ClaimResult[]) {
 async function renderPair(api: PairingApi, path = '/app/pair?id=pair-1') {
   const auth = new MockAuthService({ storage: memoryStorage() });
   await auth.signup({ name: 'Ana Kaya', email: 'ana@example.com', password: 'correct horse' });
-  const router = createAppRouter({ services: fakeServices(), auth, pairing: api, initialEntries: [path] });
+  const router = createAppRouter({ services: fakeServices(), auth, authMode: 'api', pairing: api, initialEntries: [path] });
   render(<RouterProvider router={router} />);
   const input = (await screen.findByLabelText('Pairing code').catch(() => null)) as HTMLInputElement | null;
   return { router, input };
@@ -73,17 +74,19 @@ describe('PairPage states', () => {
     expect(screen.getByRole('link', { name: 'Back to Minuvo' }).getAttribute('href')).toBe('/app');
   });
 
-  it('wrong code: inline error with tries left, field cleared and focused', async () => {
+  it('wrong code: inline error without a number, field cleared and focused', async () => {
     const { api } = fakePairing({ ok: false, reason: 'wrong-code' });
     const { input } = await renderPair(api);
     type(input!, CODE);
     submit();
-    expect((await screen.findByRole('alert')).textContent).toContain('4 tries left');
+    const text = (await screen.findByRole('alert')).textContent ?? '';
+    expect(text).toContain('The code locks after 5 wrong tries');
+    expect(text).not.toMatch(/\d+ tr(y|ies) left/);
     expect(input!.value).toBe('');
     expect(document.activeElement).toBe(input);
   });
 
-  it('locks after 5 wrong codes and removes the form', async () => {
+  it('after 5 local wrong codes shows a hedged locked state and removes the form', async () => {
     const wrong: ClaimResult = { ok: false, reason: 'wrong-code' };
     const { api, claim } = fakePairing(wrong, wrong, wrong, wrong, wrong);
     const { input } = await renderPair(api);
@@ -91,12 +94,13 @@ describe('PairPage states', () => {
       type(input!, CODE);
       submit();
       await waitFor(() => expect(claim).toHaveBeenCalledTimes(i + 1));
-      await screen.findByText(new RegExp(`${4 - i} tr(y|ies) left`));
+      await screen.findByRole('alert');
     }
     type(input!, CODE);
     submit();
-    const heading = await screen.findByRole('heading', { name: 'Too many wrong codes' });
+    const heading = await screen.findByRole('heading', { name: 'This code may be locked' });
     expect(claim).toHaveBeenCalledTimes(5);
+    expect(screen.getByText(/If you've entered 5 wrong codes, this code is locked/)).toBeTruthy();
     expect(screen.queryByLabelText('Pairing code')).toBeNull();
     expect(document.activeElement).toBe(heading);
   });
@@ -147,19 +151,29 @@ describe('PairPage states', () => {
     expect(claim).not.toHaveBeenCalled();
   });
 
-  it('never writes the code or pairing id to localStorage or sessionStorage', async () => {
-    const { api } = fakePairing({ ok: false, reason: 'wrong-code' }, { ok: true });
-    const { input } = await renderPair(api);
-    type(input!, CODE);
-    submit();
-    await screen.findByRole('alert');
-    type(input!, CODE);
-    submit();
-    await screen.findByRole('heading', { name: 'Extension connected' });
-    for (const store of [localStorage, sessionStorage]) {
-      const all = JSON.stringify(Object.fromEntries(Object.keys(store).map((k) => [k, store.getItem(k)])));
-      expect(all).not.toContain(CODE);
-      expect(all).not.toContain('pair-1');
+  it('never writes the code or pairing id to storage or the console (real pairing api)', async () => {
+    const answers = [
+      () => new Response(JSON.stringify({ error: { code: 'INVALID_CREDENTIALS', message: 'x', retryable: false } }), { status: 400 }),
+      () => new Response(null, { status: 204 }),
+    ];
+    vi.stubGlobal('fetch', vi.fn(async () => answers.shift()!()));
+    const spies = (['log', 'info', 'warn', 'error', 'debug'] as const).map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    try {
+      const { input } = await renderPair(createPairingApi());
+      type(input!, CODE);
+      submit();
+      await screen.findByRole('alert');
+      type(input!, CODE);
+      submit();
+      await screen.findByRole('heading', { name: 'Extension connected' });
+      for (const store of [localStorage, sessionStorage]) {
+        const all = JSON.stringify(Object.fromEntries(Object.keys(store).map((k) => [k, store.getItem(k)])));
+        expect(all).not.toContain(CODE);
+        expect(all).not.toContain('pair-1');
+      }
+      for (const spy of spies) expect(JSON.stringify(spy.mock.calls)).not.toMatch(new RegExp(`${CODE}|pair-1`));
+    } finally {
+      spies.forEach((spy) => spy.mockRestore());
     }
   });
 });
@@ -170,6 +184,39 @@ describe('PairPage entry point', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Ana Kaya/ }));
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Connect the extension' }));
     await waitFor(() => expect(router.state.location.pathname).toBe('/app/pair'));
+  });
+});
+
+describe('PairPage in mock (demo) auth mode', () => {
+  async function renderDemo(path: string) {
+    const auth = new MockAuthService({ storage: memoryStorage() });
+    await auth.signup({ name: 'Ana Kaya', email: 'ana@example.com', password: 'correct horse' });
+    const { api, claim } = fakePairing();
+    const router = createAppRouter({ services: fakeServices(), auth, pairing: api, initialEntries: [path] });
+    render(<RouterProvider router={router} />);
+    return { router, claim };
+  }
+
+  it('shows a calm not-available state with no form', async () => {
+    const { claim } = await renderDemo('/app/pair?id=pair-1');
+    expect(await screen.findByRole('heading', { name: 'Not available in demo mode' })).toBeTruthy();
+    expect(screen.queryByLabelText('Pairing code')).toBeNull();
+    expect(claim).not.toHaveBeenCalled();
+  });
+
+  it('hides the Connect the extension menu entry', async () => {
+    await renderDemo('/app');
+    fireEvent.click(await screen.findByRole('button', { name: /Ana Kaya/ }));
+    await screen.findByRole('menuitem', { name: 'Log out' });
+    expect(screen.queryByRole('menuitem', { name: 'Connect the extension' })).toBeNull();
+  });
+
+  it('a 401 does not log the demo user out', async () => {
+    const { router } = await renderDemo('/app');
+    await screen.findByRole('button', { name: /Ana Kaya/ });
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
+    await apiFetch('/api/sessions/s1');
+    expect(router.state.location.pathname).toBe('/app');
   });
 });
 
