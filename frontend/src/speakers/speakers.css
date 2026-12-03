@@ -1,0 +1,208 @@
+/*
+ * Speaker colours: eight fixed hues drawn from the Ember palette (warm brown, teal accent, plus cool
+ * counterweights). Each is used as label text, so each must stay >= 4.5:1 (WCAG AA) on the transcript
+ * surface (#FFF9F5 readable glass, #F4EBE5 surface). Measured: light 5.2 to 7.0; dark 7.7 to 11.3 on #181A15.
+ */
+:root {
+  --speaker-1: #9a4a12;
+  --speaker-2: #0f6e5e;
+  --speaker-3: #5648a8;
+  --speaker-4: #a3304f;
+  --speaker-5: #47661a;
+  --speaker-6: #1f639a;
+  --speaker-7: #b0361c;
+  --speaker-8: #5a6370;
+}
+:root[data-theme='dark'] {
+  --speaker-1: #e8a66b;
+  --speaker-2: #5fd0ba;
+  --speaker-3: #b2a8f5;
+  --speaker-4: #f08fa8;
+  --speaker-5: #b5d36b;
+  --speaker-6: #7fbceb;
+  --speaker-7: #f59a84;
+  --speaker-8: #b4bcc8;
+}
+
+.spk-label {
+  --spk: var(--speaker-1);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  min-width: 0;
+  color: var(--spk);
+  font-size: 0.875rem;
+  font-weight: 700;
+  line-height: 1.3;
+}
+.spk-label[data-color='1'] { --spk: var(--speaker-1); }
+.spk-label[data-color='2'] { --spk: var(--speaker-2); }
+.spk-label[data-color='3'] { --spk: var(--speaker-3); }
+.spk-label[data-color='4'] { --spk: var(--speaker-4); }
+.spk-label[data-color='5'] { --spk: var(--speaker-5); }
+.spk-label[data-color='6'] { --spk: var(--speaker-6); }
+.spk-label[data-color='7'] { --spk: var(--speaker-7); }
+.spk-label[data-color='8'] { --spk: var(--speaker-8); }
+.spk-dot {
+  flex: none;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 50%;
+  background: var(--spk);
+}
+.spk-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+/* A draft line may still change speaker: keep the label quieter until the sentence is final. */
+.ts-row[data-state='partial'] .spk-label {
+  opacity: 0.7;
+}
+
+/* ---------- speakers bar ---------- */
+.spkbar {
+  display: grid;
+  gap: var(--space-2);
+  margin-block-end: var(--space-3);
+}
+.spkbar__title {
+  margin: 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.75;
+}
+.spkbar__list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.spkbar__item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 100%;
+  padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  background: var(--glass-readable-bg);
+}
+.spkbar__you {
+  padding: 0 var(--space-2);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-sm);
+  font-size: 0.6875rem;
+}
+.spkbar__action {
+  min-height: 32px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.spkbar__action:hover {
+  background: var(--color-secondary);
+}
+.spkbar__action:focus-visible,
+.spkedit__input:focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+.spkbar__status {
+  margin: 0;
+  font-size: 0.875rem;
+}
+
+/* ---------- inline rename ---------- */
+.spkedit {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-1) var(--space-1) 0;
+}
+.spkedit__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.spkedit__label {
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.spkedit__input {
+  flex: 1 1 10rem;
+  min-width: 0;
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-text);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+}
+.spkedit__error {
+  margin: 0;
+  color: var(--color-text);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.spkedit__hint {
+  margin: 0;
+  font-size: 0.75rem;
+  opacity: 0.75;
+}
+
+/* ---------- merge dialog ---------- */
+.spkmerge {
+  display: grid;
+  gap: var(--space-4);
+}
+.spkmerge__select {
+  min-height: 44px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--color-text);
+  border-radius: var(--radius-sm);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: inherit;
+}
+.spkmerge__warning {
+  margin: 0;
+  padding: var(--space-3);
+  border-inline-start: 3px solid var(--color-primary);
+  background: var(--color-secondary);
+  border-radius: var(--radius-sm);
+  font-weight: 600;
+}
+.spkmerge__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
+@media (pointer: coarse) {
+  .spkbar__action {
+    min-height: 44px;
+  }
+}
+
+/* Printed notes: speaker name above a transcript line (names, never colour alone). */
+.pn-speaker {
+  margin: 0 0 2pt;
+  font-size: 9pt;
+  font-weight: 700;
+}

@@ -1,5 +1,6 @@
 import type { MeetingNotes, TranscriptSegment } from '@p01/shared';
 import { formatClock } from '../../state/session-store';
+import { ownerLabel, speakerNames, type SpeakerIndex } from '../../speakers/speaker-index';
 import { readKeywords } from './PrintNotes';
 
 export interface NotesMarkdownInput {
@@ -8,6 +9,8 @@ export interface NotesMarkdownInput {
   segments: readonly TranscriptSegment[];
   /** Shown under the title when given. */
   date?: Date | null;
+  /** Current speaker names for owners, key points and transcript lines. Without it the notes' own text is used. */
+  speakers?: SpeakerIndex | null;
 }
 
 const BACKSLASH = String.fromCharCode(92);
@@ -37,20 +40,26 @@ export function notesFilename(date: Date): string {
   return `minuvo-notes-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.md`;
 }
 
-function bullets(items: readonly { text: string }[]): string[] {
-  return items.map((item) => `- ${escapeMarkdown(item.text)}`);
+function bullets(items: readonly { text: string; speakerIds?: string[] }[], speakers: SpeakerIndex | null): string[] {
+  return items.map((item) => {
+    const who = speakers ? speakerNames(item.speakerIds, speakers) : [];
+    return `- ${escapeMarkdown(item.text)}${who.length > 0 ? ` (${who.map(escapeMarkdown).join(', ')})` : ''}`;
+  });
 }
 
-function actionLine(item: MeetingNotes['actionItems'][number]): string {
-  const who = item.owner?.trim() ? `${escapeMarkdown(item.owner)}: ` : '';
+function actionLine(item: MeetingNotes['actionItems'][number], speakers: SpeakerIndex | null): string {
+  const owner = speakers ? ownerLabel(item, speakers) : item.owner?.trim() || null;
+  const who = owner ? `${escapeMarkdown(owner)}: ` : '';
   const when = item.due?.trim() ? ` (due: ${escapeMarkdown(item.due)})` : '';
   return `- [ ] ${who}${escapeMarkdown(item.task)}${when}`;
 }
 
-function transcriptBlock(segments: readonly TranscriptSegment[]): string[] {
+function transcriptBlock(segments: readonly TranscriptSegment[], speakers: SpeakerIndex | null): string[] {
   const lines = ['## Transcript', '', '<details>', '<summary>Show the full transcript</summary>', ''];
   for (const segment of segments) {
-    lines.push(`**${formatClock(segment.startMs)}** ${escapeMarkdown(segment.text)}`);
+    const speaker = speakers?.name(segment.speakerId);
+    const prefix = speaker ? `${escapeMarkdown(speaker)}: ` : '';
+    lines.push(`**${formatClock(segment.startMs)}** ${prefix}${escapeMarkdown(segment.text)}`);
     const translation = segment.translation?.text?.trim();
     if (translation) lines.push(`> ${escapeMarkdown(translation)}`);
     lines.push('');
@@ -64,7 +73,7 @@ function transcriptBlock(segments: readonly TranscriptSegment[]): string[] {
  * (as to-dos), Open questions and the transcript collapsed under its own heading.
  * The same text is used for the Notion clipboard copy and for the NotebookLM source file.
  */
-export function buildNotesMarkdown({ notes, segments, date = null }: NotesMarkdownInput): string {
+export function buildNotesMarkdown({ notes, segments, date = null, speakers = null }: NotesMarkdownInput): string {
   const out: string[] = [];
   const section = (title: string, body: string[]) => {
     if (body.length === 0) return;
@@ -78,15 +87,15 @@ export function buildNotesMarkdown({ notes, segments, date = null }: NotesMarkdo
     const keywords = readKeywords(notes);
     section('Summary', notes.overview.trim() ? [escapeMarkdown(notes.overview)] : []);
     if (keywords.length > 0) out.push(`**Keywords:** ${keywords.map(escapeMarkdown).join(', ')}`, '');
-    section('Key points', bullets(notes.keyPoints));
-    section('Decisions', bullets(notes.decisions));
-    section('Action items', notes.actionItems.map(actionLine));
-    section('Open questions', bullets(notes.openQuestions));
+    section('Key points', bullets(notes.keyPoints, speakers));
+    section('Decisions', bullets(notes.decisions, speakers));
+    section('Action items', notes.actionItems.map((item) => actionLine(item, speakers)));
+    section('Open questions', bullets(notes.openQuestions, speakers));
   } else {
     out.push('The notes are not ready yet.', '');
   }
 
-  if (segments.length > 0) out.push(...transcriptBlock(segments));
+  if (segments.length > 0) out.push(...transcriptBlock(segments, speakers));
   while (out.length > 0 && out[out.length - 1] === '') out.pop();
   return `${out.join('\n')}\n`;
 }

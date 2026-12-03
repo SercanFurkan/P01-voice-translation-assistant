@@ -27,6 +27,14 @@
   max-height: 28dvh;
   overflow-y: auto;
 }
+.live__speakers {
+  flex: none;
+  max-height: 24dvh;
+  overflow-y: auto;
+}
+.live__speakers .spkbar {
+  margin-block-end: 0;
+}
 .live__body {
   display: grid;
   flex: 1;
@@ -254,6 +262,12 @@
   }
   .live__notices {
     max-height: 22dvh;
+  }
+  .live__speakers {
+    max-height: 28dvh;
+  }
+  .live__speakers .spkbar__title {
+    display: none;
   }
   .lnotes__header {
     padding: var(--space-2) var(--space-4) 0;

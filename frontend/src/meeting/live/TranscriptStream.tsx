@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { LanguageCode, LanguageInfo, TranscriptPartial, TranscriptSegment } from '@p01/shared';
 import { Button } from '../../components/Button';
 import { GlassPanel } from '../../components/GlassPanel';
@@ -11,6 +11,9 @@ import {
   type AudioGapMarker,
   type TranslationDraft,
 } from '../../state/session-store';
+import { SpeakerLabel } from '../../speakers/SpeakerLabel';
+import { useSpeakerIndex } from '../../speakers/speakers-context';
+import type { ResolvedSpeaker } from '../../speakers/speaker-index';
 import './transcript.css';
 
 export interface TranscriptStreamProps {
@@ -46,6 +49,7 @@ function Cell({
   languages,
   hideTag,
   label,
+  speaker,
   children,
 }: {
   kind: 'original' | 'translation';
@@ -53,14 +57,19 @@ function Cell({
   languages?: readonly LanguageInfo[];
   hideTag?: boolean;
   label?: string;
+  /** Who is speaking (original column only). */
+  speaker?: ResolvedSpeaker | null;
   children: ReactNode;
 }) {
   return (
     <div className="ts-cell" data-kind={kind}>
-      <div className="ts-cell__meta">
-        <span className="ts-cell__kind">{copy.transcript[kind]}</span>
-        {hideTag ? null : <Tag code={code} languages={languages} />}
-        {label ? <span className="ts-cell__state">{label}</span> : null}
+      <div className="ts-cell__head">
+        {speaker ? <SpeakerLabel speaker={speaker} /> : null}
+        <div className="ts-cell__meta">
+          <span className="ts-cell__kind">{copy.transcript[kind]}</span>
+          {hideTag ? null : <Tag code={code} languages={languages} />}
+          {label ? <span className="ts-cell__state">{label}</span> : null}
+        </div>
       </div>
       {children}
     </div>
@@ -133,6 +142,40 @@ function Translation({
   );
 }
 
+/**
+ * One finished sentence. Memoised: a new `speakers.update`, a draft or a partial elsewhere in the list
+ * does not touch rows whose own segment, speaker and display props are unchanged.
+ */
+const SegmentRow = memo(function SegmentRow({
+  segment,
+  speaker,
+  languages,
+  finished,
+  hideSourceTag,
+  hideTargetTag,
+  onRetry,
+}: {
+  segment: TranscriptSegment;
+  speaker: ResolvedSpeaker | null;
+  languages?: readonly LanguageInfo[];
+  finished: boolean;
+  hideSourceTag: boolean;
+  hideTargetTag: boolean;
+  onRetry?: (id: string) => void;
+}) {
+  return (
+    <li className="ts-row" data-state="final" data-segment-id={segment.id}>
+      <Time startMs={segment.startMs} />
+      <Cell kind="original" code={segment.language} languages={languages} hideTag={hideSourceTag} speaker={speaker}>
+        <p className="ts-text" lang={segment.language ?? undefined} dir="auto">
+          {segment.text}
+        </p>
+      </Cell>
+      <Translation segment={segment} languages={languages} finished={finished} hideTag={hideTargetTag} onRetry={onRetry} />
+    </li>
+  );
+});
+
 function Gap({ gap }: { gap: AudioGapMarker }) {
   const hint = copy.transcript.gapHint(Math.max(1, Math.round(gap.durationMs / 1000)));
   return (
@@ -165,6 +208,7 @@ export function TranscriptStream({
   const following = useRef(true);
   const [showJump, setShowJump] = useState(false);
   const finished = mode === 'finished';
+  const speakers = useSpeakerIndex();
 
   const gapsBySegment = useMemo(() => {
     const bySegment = new Map<string | null, AudioGapMarker[]>();
@@ -270,26 +314,15 @@ export function TranscriptStream({
             {gapsBySegment.get(null)?.map((gap) => <Gap key={gap.id} gap={gap} />)}
             {segments.map((segment) => (
               <Fragment key={segment.id}>
-                <li className="ts-row" data-state="final" data-segment-id={segment.id}>
-                  <Time startMs={segment.startMs} />
-                  <Cell
-                    kind="original"
-                    code={segment.language}
-                    languages={languages}
-                    hideTag={fixedPair?.sourceLanguage === segment.language}
-                  >
-                    <p className="ts-text" lang={segment.language ?? undefined} dir="auto">
-                      {segment.text}
-                    </p>
-                  </Cell>
-                  <Translation
-                    segment={segment}
-                    languages={languages}
-                    finished={finished}
-                    hideTag={fixedPair !== null && segment.translation?.language === fixedPair.targetLanguage}
-                    onRetry={onRetryTranslation}
-                  />
-                </li>
+                <SegmentRow
+                  segment={segment}
+                  speaker={speakers.resolve(segment.speakerId)}
+                  languages={languages}
+                  finished={finished}
+                  hideSourceTag={fixedPair?.sourceLanguage === segment.language}
+                  hideTargetTag={fixedPair !== null && segment.translation?.language === fixedPair.targetLanguage}
+                  onRetry={onRetryTranslation}
+                />
                 {gapsBySegment.get(segment.id)?.map((gap) => <Gap key={gap.id} gap={gap} />)}
               </Fragment>
             ))}
@@ -300,6 +333,7 @@ export function TranscriptStream({
                   kind="original"
                   code={partial.language}
                   languages={languages}
+                  speaker={speakers.resolve(partial.speakerId)}
                   label={finished ? copy.transcript.incompletePartial : copy.transcript.interim}
                 >
                   <p className="ts-text" lang={partial.language ?? undefined} dir="auto">

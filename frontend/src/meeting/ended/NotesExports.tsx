@@ -3,6 +3,7 @@ import type { MeetingNotes, TranscriptSegment } from '@p01/shared';
 import { Button } from '../../components/Button';
 import { Icon } from '../../components/Icon';
 import { Toast } from '../../components/Toast';
+import { useSpeakerIndex } from '../../speakers/speakers-context';
 import { buildNotesMarkdown, notesFilename } from './notes-markdown';
 import './ended.css';
 
@@ -37,6 +38,7 @@ function saveTextFile(name: string, text: string) {
  * Neither is a connection to those services.
  */
 export function NotesExports({ notes, segments, now = () => new Date() }: NotesExportsProps) {
+  const speakers = useSpeakerIndex();
   const [message, setMessage] = useState<Message | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
@@ -48,7 +50,7 @@ export function NotesExports({ notes, segments, now = () => new Date() }: NotesE
     if (timer.current) clearTimeout(timer.current);
     timer.current = setTimeout(() => setMessage(null), 9000);
   };
-  const markdown = () => buildNotesMarkdown({ notes, segments, date: now() });
+  const markdown = () => buildNotesMarkdown({ notes, segments, date: now(), speakers });
 
   const copyForNotion = async () => {
     try {
