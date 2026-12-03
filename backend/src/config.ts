@@ -70,6 +70,20 @@ export interface AppConfig {
   speakerNameOffsetMs: number;
   /** OAuth integrations (ARCHITECTURE §18.2). */
   integrations: IntegrationsConfig;
+  /** Sharing by email, Slack and webhooks (ARCHITECTURE §19.2). */
+  sharing: SharingConfig;
+}
+
+export interface SharingConfig {
+  /** False without SMTP_URL (+ EMAIL_FROM): POST …/email answers 503. */
+  emailEnabled: boolean;
+  /** Why email is disabled (names only, no values); null when enabled or when SMTP_URL is simply unset. */
+  emailDisabledReason: string | null;
+  /** Full SMTP URL including credentials. Never logged. */
+  smtpUrl: string | null;
+  emailFrom: string | null;
+  emailRatePerHour: number;
+  emailRatePerDay: number;
 }
 
 export interface IntegrationsConfig {
@@ -149,6 +163,21 @@ const DISABLED_INTEGRATIONS: IntegrationsConfig = {
   notion: null,
   google: null,
 };
+
+/** SMTP_URL must be smtp:// or smtps:// with a host; EMAIL_FROM is required with it. Reasons name variables only. */
+function parseEmail(env: Env): Pick<SharingConfig, 'emailEnabled' | 'emailDisabledReason' | 'smtpUrl' | 'emailFrom'> {
+  const off = (reason: string | null) => ({ emailEnabled: false, emailDisabledReason: reason, smtpUrl: null, emailFrom: null });
+  if (blank(env.SMTP_URL)) return off(null);
+  const smtpUrl = env.SMTP_URL!.trim();
+  try {
+    const u = new URL(smtpUrl);
+    if ((u.protocol !== 'smtp:' && u.protocol !== 'smtps:') || u.hostname === '') return off('SMTP_URL is not a valid smtp(s) URL');
+  } catch {
+    return off('SMTP_URL is not a valid smtp(s) URL');
+  }
+  if (blank(env.EMAIL_FROM)) return off('EMAIL_FROM missing');
+  return { emailEnabled: true, emailDisabledReason: null, smtpUrl, emailFrom: env.EMAIL_FROM!.trim() };
+}
 
 function isHttpUrl(value: string): boolean {
   try {
@@ -272,9 +301,18 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     speakerNameMinOverlapMs: int('SPEAKER_NAME_MIN_OVERLAP_MS', 20_000, 0, 3_600_000),
     speakerNameOffsetMs: int('SPEAKER_NAME_OFFSET_MS', 500, -5000, 5000),
     integrations: DISABLED_INTEGRATIONS,
+    sharing: {
+      emailEnabled: false,
+      emailDisabledReason: null,
+      smtpUrl: null,
+      emailFrom: null,
+      emailRatePerHour: int('EMAIL_RATE_LIMIT_PER_HOUR', 10, 1, 10_000),
+      emailRatePerDay: int('EMAIL_RATE_LIMIT_PER_DAY', 50, 1, 10_000),
+    },
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
   config.integrations = parseIntegrations(env, config.publicBaseUrl);
+  Object.assign(config.sharing, parseEmail(env));
   return config;
 }

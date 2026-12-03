@@ -793,16 +793,80 @@ export const EXPORT_DESTINATIONS = ['notion', 'google-docs'] as const;
 export type ExportDestination = (typeof EXPORT_DESTINATIONS)[number];
 export type ExportJobStatus = 'pending' | 'done' | 'failed';
 
+/** Every kind of job behind GET /api/export-jobs/:jobId (ARCHITECTURE §19.1). */
+export type JobDestination = ExportDestination | 'email' | ShareDestinationKind;
+
 export interface ExportJob {
   jobId: string;
   sessionId: SessionId;
-  destination: ExportDestination;
+  destination: JobDestination;
   status: ExportJobStatus;
   /** Page / Doc URL once done. */
   url?: string;
   error?: ErrorInfo;
   createdAt: IsoDateString;
   updatedAt: IsoDateString;
+}
+
+/* ---- Sharing: email, Slack and signed webhooks (ARCHITECTURE §19) ---- */
+
+export type ShareDestinationKind = 'slack_webhook' | 'webhook';
+export type ShareEvent = 'notes.ready';
+
+/** POST /api/sessions/:id/email */
+export interface EmailShareRequest {
+  to: string[];
+  lang: LanguageCode;
+  include: ('notes' | 'transcript')[];
+  message?: string;
+  subject?: string;
+  attachPdf?: boolean;
+}
+
+/** A saved destination as returned by the API: the URL is masked and the secret is never included. */
+export interface ShareDestination {
+  id: string;
+  kind: ShareDestinationKind;
+  name: string;
+  /** `https://<host>/…<last 4 chars of the path>`. */
+  maskedUrl: string;
+  events: ShareEvent[];
+  lang: LanguageCode | null;
+  autoSend: boolean;
+  createdAt: IsoDateString;
+}
+
+export interface CreateShareDestinationRequest {
+  kind: ShareDestinationKind;
+  name: string;
+  url: string;
+  events: ShareEvent[];
+  lang?: LanguageCode;
+  autoSend: boolean;
+}
+
+export interface CreateShareDestinationResponse {
+  destination: ShareDestination;
+  /** Webhook destinations only, shown exactly once. */
+  secret?: string;
+}
+
+export interface ShareDestinationsResponse {
+  destinations: ShareDestination[];
+}
+
+/** POST /api/sessions/:id/share */
+export interface ShareRequest {
+  destinationId: string;
+}
+
+/** JSON body of a generic webhook delivery (signed with X-Minuvo-Signature). */
+export interface WebhookPayload {
+  event: ShareEvent;
+  sessionId: SessionId;
+  notes: MeetingNotes;
+  speakers?: Speaker[];
+  links: { session: string };
 }
 
 /* ---- Accounts (ARCHITECTURE §14) ---- */
