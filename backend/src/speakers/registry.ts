@@ -284,6 +284,8 @@ export class SpeakerRegistry {
       }
     }
     if (moving.some((s) => s.isLocalUser === true)) root.isLocalUser = true;
+    // The flag lives on the root only.
+    for (const s of moving) delete s.isLocalUser;
     this._revision++;
     return { ok: true, changed: true, root: publicSpeaker(root) };
   }
