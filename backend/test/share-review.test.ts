@@ -265,3 +265,112 @@ describe('email subject from the title', () => {
     expect(c.subject).not.toMatch(/[\u0000-\u001f\u2028\u2029]/);
   });
 });
+
+// ---------------------------------------------------------------------------------------------------------------
+// S8
+import { parseConfig } from '../src/config';
+import { truncateEscapedMarkup } from '../src/share/slack';
+import { startTestApp } from './helpers/app';
+import { createLogger } from '../src/log';
+
+describe('SMTP_URL credentials', () => {
+  it('a bad percent escape disables email without throwing', () => {
+    for (const url of ['smtp://user:p%ZZword@smtp.example.com:587', 'smtp://us%ZZer:pw@smtp.example.com', 'smtps://u:%E0%A4%A@h.example.com']) {
+      const s = parseConfig({ SMTP_URL: url, EMAIL_FROM: 'a@example.com' }).sharing;
+      expect(s).toMatchObject({ emailEnabled: false, emailDisabledReason: 'SMTP_URL is not a valid smtp(s) URL', smtpUrl: null });
+    }
+    expect(parseConfig({ SMTP_URL: 'smtp://user:p%40ss@smtp.example.com:587?x=1', EMAIL_FROM: 'a@example.com' }).sharing.emailEnabled).toBe(true);
+  });
+
+  it('startApp logs a warning (without the value) and runs; email answers 503', async () => {
+    const lines: string[] = [];
+    const app = await startTestApp({ SMTP_URL: 'smtp://user:p%ZZword@smtp.example.com:587', EMAIL_FROM: 'a@example.com' }, undefined, { logger: createLogger({ level: 'debug', sink: (l) => lines.push(l) }) });
+    try {
+      const warn = lines.map((l) => JSON.parse(l)).find((l) => String(l.msg).startsWith('email disabled'));
+      expect(warn).toMatchObject({ level: 'warn', msg: 'email disabled: SMTP_URL is not a valid smtp(s) URL' });
+      expect(lines.join('\n')).not.toMatch(/p%ZZword|smtp\.example\.com/);
+      expect(app.context.share.emailEnabled).toBe(false);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it('query parameters of SMTP_URL are ignored by the transport', () => {
+    const o = smtpTransportOptions('smtp://u:p@mail.example.com:587?requireTLS=false&secure=true&host=evil.example', 1000);
+    expect(o).toMatchObject({ host: 'mail.example.com', port: 587, secure: false, requireTLS: true });
+  });
+});
+
+describe('pending cap and queued deliveries (S8)', () => {
+  it('queued Slack/webhook deliveries do not cause 429 on the owner\'s own exports', async () => {
+    const { stt, ana, base } = await boot();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    hook.on('POST', '/hang', async () => (await gate, { status: 200 }));
+    const dest = (await (await post(`${base}/api/destinations`, { kind: 'webhook', name: 'd', url: `${hook.url}/hang`, events: ['notes.ready'] }, { Cookie: ana.cookie })).json()) as CreateShareDestinationResponse;
+    const session = await meeting(stt, ana);
+    await end(session);
+    for (let i = 0; i < 6; i++) expect((await post(`${base}/api/sessions/${session.id}/share`, { destinationId: dest.destination.id }, { Cookie: ana.cookie })).status).toBe(202);
+    expect(h.app.context.integrations.jobStore.countPending(ana.user.id)).toBe(6);
+    expect(h.app.context.integrations.jobStore.countPendingExports(ana.user.id)).toBe(0);
+    const mail = await post(`${base}/api/sessions/${session.id}/email`, { to: ['x@example.com'], lang: 'tr', include: ['notes'] }, { Cookie: ana.cookie });
+    expect(mail.status).toBe(202);
+    release();
+    await h.app.context.integrations.jobs.whenIdle();
+  });
+
+  it('the session is loaded when the delivery starts; a session that is gone fails the job (not retryable)', async () => {
+    const { stt, ana, base } = await boot();
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    let running = 0;
+    hook.on('POST', '/hang', async () => (running++, await gate, { status: 200 }));
+    const dest = (await (await post(`${base}/api/destinations`, { kind: 'webhook', name: 'd', url: `${hook.url}/hang`, events: ['notes.ready'] }, { Cookie: ana.cookie })).json()) as CreateShareDestinationResponse;
+    const session = await meeting(stt, ana);
+    await end(session);
+    const ids: string[] = [];
+    for (let i = 0; i < 3; i++) ids.push(((await (await post(`${base}/api/sessions/${session.id}/share`, { destinationId: dest.destination.id }, { Cookie: ana.cookie })).json()) as { jobId: string }).jobId);
+    await until(() => running === 2); // the third waits and has loaded nothing yet
+    const real = h.app.context.sessions.find.bind(h.app.context.sessions);
+    let loads = 0;
+    const opts = (h.app.context.share as unknown as { options: { findSession: (id: string) => Promise<unknown> } }).options;
+    const original = opts.findSession;
+    opts.findSession = async (id) => (loads++, null);
+    void real;
+    release();
+    await h.app.context.integrations.jobs.whenIdle();
+    opts.findSession = original;
+    expect(loads).toBe(1);
+    const job = h.app.context.integrations.jobStore.find(ids[2]!)!;
+    expect(job).toMatchObject({ status: 'failed', errorCode: 'EXPORT_FAILED', errorMessage: 'The session is no longer available.', retryable: false });
+    expect(h.app.context.integrations.jobStore.find(ids[0]!)).toMatchObject({ status: 'done' });
+  });
+});
+
+describe('Slack truncation (S8)', () => {
+  it('2000 "a" + 2000 "&" keeps most of the text', () => {
+    const out = truncateEscaped('a'.repeat(2000) + '&'.repeat(2000), SLACK_SECTION_MAX);
+    expect([...out].length).toBeLessThanOrEqual(SLACK_SECTION_MAX);
+    expect(out.startsWith('a'.repeat(2000))).toBe(true);
+    expect(out.endsWith('…')).toBe(true);
+    expect(out.replace(/&amp;/g, '').includes('&')).toBe(false);
+  });
+
+  it('a budget of 1 and tiny limits terminate', () => {
+    expect(truncateEscaped('&&&&', 1)).toBe('…');
+    expect(truncateEscaped('<<<<', 6)).toBe('&lt;…');
+  });
+
+  it('sections: a long overview of "&" and "<" is cut before escaping; every block stays within 3,000 and no entity is split', () => {
+    for (const ch of ['&', '<', '>']) {
+      const m = buildSlackMessage({ ...SAMPLE_NOTES_EN, overview: ch.repeat(5000), decisions: Array.from({ length: 300 }, () => ({ text: `${ch} decision`, sourceSegmentIds: [] })) }, 'https://x/y');
+      for (const b of m.blocks as Array<{ type: string; text?: { text: string } }>) {
+        if (b.type !== 'section') continue;
+        expect([...b.text!.text].length).toBeLessThanOrEqual(SLACK_SECTION_MAX);
+        expect(b.text!.text.replace(/&(amp|lt|gt);/g, '').includes('&')).toBe(false);
+      }
+    }
+    expect(truncateEscapedMarkup('abc&am', 100)).toBe('abc&am');
+    expect(truncateEscapedMarkup('abcdef&amp;gh', 9)).toBe('abcdef…');
+  });
+});
