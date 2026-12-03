@@ -19,7 +19,7 @@ import { canAccessSession } from '../http/access';
 import { userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
 import type { ClientSink } from '../session/types';
-import { parseClientMessage } from './guards';
+import { levelsRejectionMessage, parseClientMessage } from './guards';
 import { DEFAULT_HEARTBEAT, startHeartbeat, type HeartbeatOptions } from './heartbeat';
 import { toV2 } from './v2-projection';
 
@@ -196,7 +196,7 @@ class Connection implements ClientSink {
       return;
     }
     const text = rawToString(data);
-    const parsed = parseClientMessage(text);
+    const parsed = parseClientMessage(text, this.version);
     if (!parsed.ok) {
       this.sendError(parsed.error, parsed.fatal);
       return;
@@ -268,6 +268,13 @@ class Connection implements ClientSink {
           this.version = 2;
           this.sendError(toErrorInfo(err), true);
         }
+        return;
+      }
+
+      case 'audio.levels': {
+        // A hint only: before a session exists, or after it ended, it is silently ignored. Never stored or logged.
+        const rejected = this.session?.addLevels(msg) ?? null;
+        if (rejected) this.sendError(errorInfo('INVALID_MESSAGE', levelsRejectionMessage(rejected)), false);
         return;
       }
 
