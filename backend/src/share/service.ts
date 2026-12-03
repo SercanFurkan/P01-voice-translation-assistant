@@ -39,6 +39,9 @@ export interface ShareServiceOptions {
   findSession: (sessionId: string) => Promise<SessionView | null>;
 }
 
+/** Queued + running Slack/webhook deliveries allowed per user (§19.8). */
+export const MAX_QUEUED_DELIVERIES_PER_USER = 30;
+
 /** A queued delivery keeps only ids: the session view is loaded when it starts. */
 export interface DeliveryInput {
   userId: string;
@@ -84,6 +87,11 @@ export class ShareService {
     return this.enabled && this.options.emailSender !== null;
   }
 
+  /** True when the user already has {@link MAX_QUEUED_DELIVERIES_PER_USER} deliveries queued or running. */
+  deliveriesFull(userId: string): boolean {
+    return this.options.integrations.jobStore.countPendingDeliveries(userId) >= MAX_QUEUED_DELIVERIES_PER_USER;
+  }
+
   /** Limits of the email share for this user and session (ARCHITECTURE §19.3). */
   checkEmailLimits(userId: string, sessionId: string): EmailLimitResult {
     return this.emailLog!.check(userId, sessionId);
@@ -102,6 +110,13 @@ export class ShareService {
    */
   deliver(input: DeliveryInput): ExportJob | null {
     const { db, integrations, now } = this.options;
+    if (input.trigger === 'auto' && this.deliveriesFull(input.userId)) {
+      // Never throw into the notes path: the user sees a failed, retryable job instead.
+      return integrations.deliveryJobs.submitFailed(
+        { userId: input.userId, sessionId: input.sessionId, destination: input.destination.kind },
+        new ExportError('EXPORT_FAILED', 'Too many deliveries are waiting; try again later.', true),
+      );
+    }
     const deliveryId = randomUUID();
     try {
       db.prepare(

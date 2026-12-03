@@ -374,3 +374,40 @@ describe('Slack truncation (S8)', () => {
     expect(truncateEscapedMarkup('abcdef&amp;gh', 9)).toBe('abcdef…');
   });
 });
+
+describe('delivery queue cap (S9)', () => {
+  const insertPending = (userId: string, n: number) => {
+    const jobs = h.app.context.integrations.jobStore;
+    for (let i = 0; i < n; i++) jobs.create({ userId, sessionId: 's-x', destination: i % 2 ? 'webhook' : 'slack_webhook', now: Date.now() });
+  };
+
+  it('manual share over 30 queued+running → 429 retryable with retryAfterMs 60000 and Retry-After 60', async () => {
+    const { stt, ana, bob, base } = await boot();
+    hook.on('POST', '/ok', { status: 200 });
+    const dest = (await (await post(`${base}/api/destinations`, { kind: 'webhook', name: 'd', url: `${hook.url}/ok`, events: ['notes.ready'] }, { Cookie: ana.cookie })).json()) as CreateShareDestinationResponse;
+    const session = await meeting(stt, ana);
+    await end(session);
+    insertPending(ana.user.id, 29);
+    expect((await post(`${base}/api/sessions/${session.id}/share`, { destinationId: dest.destination.id }, { Cookie: ana.cookie })).status).toBe(202); // the 30th
+    const res = await post(`${base}/api/sessions/${session.id}/share`, { destinationId: dest.destination.id }, { Cookie: ana.cookie });
+    expect(res.status).toBe(429);
+    expect(res.headers.get('retry-after')).toBe('60');
+    expect(((await res.json()) as { error: unknown }).error).toEqual({ code: 'RATE_LIMITED', message: 'Too many deliveries are waiting; try again later.', retryable: true, retryAfterMs: 60_000 });
+    expect(h.app.context.share.deliveriesFull(bob.user.id)).toBe(false);
+  });
+
+  it('autoSend over the limit → a failed retryable job, nothing thrown into the notes path, no request sent', async () => {
+    const { stt, ana, base } = await boot();
+    hook.on('POST', '/ok', { status: 200 });
+    await post(`${base}/api/destinations`, { kind: 'webhook', name: 'd', url: `${hook.url}/ok`, events: ['notes.ready'], autoSend: true }, { Cookie: ana.cookie });
+    insertPending(ana.user.id, 30);
+    const session = await meeting(stt, ana);
+    await end(session);
+    await h.app.context.integrations.jobs.whenIdle();
+    expect(hook.count('POST', '/ok')).toBe(0);
+    const jobs = (h.app.context.share as unknown as { options: { db: { prepare(s: string): { all(...a: unknown[]): Array<Record<string, unknown>> } } } }).options.db
+      .prepare('SELECT status, error_code, error_message, retryable FROM export_jobs WHERE session_id = ?').all(session.id);
+    expect(jobs).toEqual([{ status: 'failed', error_code: 'EXPORT_FAILED', error_message: 'Too many deliveries are waiting; try again later.', retryable: 1 }]);
+    expect(h.logLines.some((l) => l.includes('auto share failed'))).toBe(false);
+  });
+});

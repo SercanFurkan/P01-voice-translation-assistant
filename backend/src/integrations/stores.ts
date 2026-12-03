@@ -136,6 +136,11 @@ export class ExportJobStore {
     return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending' AND destination IN ('notion', 'google-docs', 'email')").get(userId)?.n);
   }
 
+  /** Queued + running Slack/webhook deliveries of a user (§19.8 cap). */
+  countPendingDeliveries(userId: string): number {
+    return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending' AND destination IN ('webhook', 'slack_webhook')").get(userId)?.n);
+  }
+
   countPending(userId: string): number {
     return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending'").get(userId)?.n);
   }

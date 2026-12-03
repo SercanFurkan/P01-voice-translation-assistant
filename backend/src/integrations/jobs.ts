@@ -107,6 +107,16 @@ export class ExportJobRunner {
   }
 
 
+  /** Records a job that is refused up front: created as `failed`, announced, never queued. */
+  submitFailed(task: Omit<JobTask, 'run'>, error: ExportError): ExportJob {
+    const { jobStore } = this.options.service;
+    const row = jobStore.create({ userId: task.userId, sessionId: task.sessionId, destination: task.destination, now: this.now() });
+    jobStore.markFailed(row.id, error.toInfo(), this.now());
+    const failed = jobStore.find(row.id)!;
+    this.push(failed);
+    return toExportJob(failed);
+  }
+
   /** Resolves when nothing is queued or running (tests). */
   async whenIdle(): Promise<void> {
     for (;;) {

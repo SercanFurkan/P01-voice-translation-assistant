@@ -1,3 +1,4 @@
+import type { ApiErrorResponse } from '@p01/shared';
 import { requireUser } from '../auth';
 import { readJsonBody, requireAllowedOrigin, sendBodyError } from '../body';
 import { sendApiError, sendJson } from '../respond';
@@ -34,6 +35,11 @@ export function registerShareRoutes(router: Router): void {
     const notes = view.finalNotes.find((n) => n.language === language);
     if (!notes) {
       sendApiError(ctx.res, 409, 'INVALID_STATE', 'The notes are not ready.');
+      return;
+    }
+    if (share.deliveriesFull(user.id)) {
+      const error: ApiErrorResponse = { error: { code: 'RATE_LIMITED', message: 'Too many deliveries are waiting; try again later.', retryable: true, retryAfterMs: 60_000 } };
+      sendJson(ctx.res, 429, error, { 'Retry-After': '60' });
       return;
     }
     const job = share.deliver({ userId: user.id, sessionId: view.sessionId, destination, language: notes.language, generatedAt: notes.generatedAt, trigger: 'manual' });
