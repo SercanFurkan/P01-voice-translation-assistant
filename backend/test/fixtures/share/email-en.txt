@@ -1,0 +1,31 @@
+Release planning
+================
+
+Please check the action items & reply.
+
+Meeting notes · 2026-11-20 14:03 · Duration 00:42:10 · Türkçe (tr) ⇄ English (en) · translated from Türkçe · claude-haiku-5-5
+
+OVERVIEW
+The team agreed to ship on Friday.
+Documentation is still open.
+
+KEY POINTS
+- Tests are complete [00:00:05]
+- No critical bugs
+
+DECISIONS
+- Ship version 2 on Friday [00:00:05]
+
+ACTION ITEMS
+- Ahmet — Update the docs | user guide — 2026-11-27
+- Not stated — Send the notes — Not stated
+
+OPEN QUESTIONS
+- Will the European launch be the same day? [01:02:20]
+
+Attachments: notes-en.md
+
+--
+Sent by Ana <Demir> using Minuvo
+Recording notice version: 2026-11-1
+Report misuse: https://app.example.com/report-misuse

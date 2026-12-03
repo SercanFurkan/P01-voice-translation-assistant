@@ -18,6 +18,7 @@ import { IntegrationService } from './integrations/service';
 import type { IntegrationEndpointOverrides } from './integrations/endpoints';
 import { ShareService } from './share/service';
 import type { EgressOptions } from './share/egress';
+import { SmtpEmailSender, type EmailSender } from './share/email/sender';
 import { openDatabase } from './db/database';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
@@ -50,6 +51,8 @@ export interface CreateAppOptions {
   notionGapMs?: number;
   /** Egress guard options of webhook deliveries. Tests allow plain http to 127.0.0.1 and inject a resolver; never from env. */
   egress?: EgressOptions;
+  /** Email sender (tests inject a mock). Default: SMTP from SMTP_URL, or none (email disabled). */
+  emailSender?: EmailSender;
 }
 
 export interface AppHandle {
@@ -115,6 +118,9 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     integrations,
     log: log.child({ component: 'share' }),
     config,
+    exports,
+    auth,
+    emailSender: options.emailSender ?? (config.sharing.emailEnabled ? new SmtpEmailSender(config.sharing.smtpUrl!) : null),
     now: options.integrationsNow ?? Date.now,
     sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     ...(options.egress ? { egress: options.egress } : {}),

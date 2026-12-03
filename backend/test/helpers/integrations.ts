@@ -30,7 +30,7 @@ export interface IntegrationHarness {
 export async function bootIntegrations(
   env: Record<string, string> = {},
   services?: SpeechServices,
-  extra: Partial<Pick<CreateAppOptions, 'egress'>> = {},
+  extra: Partial<Pick<CreateAppOptions, 'egress' | 'emailSender' | 'pdfRenderer'>> = {},
 ): Promise<IntegrationHarness> {
   const fakes = await startFakeProviders();
   const logLines: string[] = [];

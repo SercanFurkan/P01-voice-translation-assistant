@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto';
-import type { ExportJob, LanguageCode, MeetingNotes } from '@p01/shared';
+import type { EmailShareRequest, ExportJob, LanguageCode, MeetingNotes } from '@p01/shared';
+import type { AuthService } from '../auth/service';
 import type { AppConfig } from '../config';
 import type { Database } from '../db/database';
+import { buildExportDocument } from '../export/doc-model';
+import { exportFilename } from '../export/format';
+import { renderNotesDocument, selectNotes } from '../export/notes-md';
+import { renderTranscriptFiles } from '../export/bundle';
+import { PdfQueueFullError, PdfTimeoutError } from '../export/pdf-renderer';
+import type { ExportService } from '../export/service';
+import { exportSpeakerDirectory } from '../speakers/resolve';
 import { ExportError } from '../integrations/errors';
 import type { IntegrationService } from '../integrations/service';
 import type { Logger } from '../log';
@@ -9,6 +17,9 @@ import type { SessionView } from '../session/view';
 import { deliver } from './delivery';
 import { DestinationStore, type DestinationRow, type DestinationTarget } from './destinations';
 import { EgressClient, type EgressOptions } from './egress';
+import { renderEmail } from './email/content';
+import { EmailLog, recipientHasher, type EmailLimitResult } from './email/limits';
+import { EmailSendError, type EmailAttachment, type EmailSender } from './email/sender';
 import { buildSlackMessage } from './slack';
 import { buildWebhookPayload, signedWebhook } from './webhook';
 
@@ -20,6 +31,10 @@ export interface ShareServiceOptions {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   egress?: EgressOptions;
+  exports: ExportService;
+  auth: AuthService;
+  /** Null: email is disabled (no SMTP_URL). */
+  emailSender: EmailSender | null;
 }
 
 /** What the notes coordinator reports when the primary final notes become ready. */
@@ -36,16 +51,29 @@ export class ShareService {
   readonly egress: EgressClient;
   /** Null while integrations (the encryption key) are disabled. */
   readonly destinations: DestinationStore | null;
+  readonly emailLog: EmailLog | null;
 
   constructor(private readonly options: ShareServiceOptions) {
     this.egressOptions = options.egress ?? {};
     this.egress = new EgressClient(this.egressOptions);
     const key = options.integrations.encryptionKey;
     this.destinations = key ? new DestinationStore(options.db, key, options.now) : null;
+    this.emailLog = key
+      ? new EmailLog(options.db, recipientHasher(key), options.now, { perHour: options.config.sharing.emailRatePerHour, perDay: options.config.sharing.emailRatePerDay })
+      : null;
   }
 
   get enabled(): boolean {
     return this.destinations !== null;
+  }
+
+  get emailEnabled(): boolean {
+    return this.enabled && this.options.emailSender !== null;
+  }
+
+  /** Limits of the email share for this user and session (ARCHITECTURE §19.3). */
+  checkEmailLimits(userId: string, sessionId: string): EmailLimitResult {
+    return this.emailLog!.check(userId, sessionId);
   }
 
   /** Public link of a session in the web app (`PUBLIC_BASE_URL`, else the local server). */
@@ -111,6 +139,70 @@ export class ShareService {
           ? `The destination answered HTTP ${outcome.httpStatus}.`
           : 'The destination could not be reached.';
     throw new ExportError('EXPORT_FAILED', `Delivery failed. ${detail}`, outcome.retryable, outcome.httpStatus ?? undefined);
+  }
+
+  /** Logs the send, builds the mail at job start and sends it. The caller has validated the request and the limits. */
+  queueEmail(input: { userId: string; view: SessionView; request: EmailShareRequest }): ExportJob {
+    const { integrations } = this.options;
+    const logId = this.emailLog!.begin(input.userId, input.view.sessionId, input.request.to);
+    return integrations.jobs.submitTask({
+      userId: input.userId,
+      sessionId: input.view.sessionId,
+      destination: 'email',
+      run: async (jobId) => {
+        try {
+          await this.sendEmail(input);
+          this.emailLog!.finish(logId, jobId, 'sent');
+          return {};
+        } catch (err) {
+          this.emailLog!.finish(logId, jobId, 'failed');
+          if (err instanceof EmailSendError) {
+            // Only the code: the original error text can hold the SMTP host, user or server reply.
+            this.options.log.warn('email send failed', { jobId, smtpCode: err.code });
+            throw new ExportError('EXPORT_FAILED', 'Email could not be sent.', err.retryable);
+          }
+          if (err instanceof PdfTimeoutError || err instanceof PdfQueueFullError) throw new ExportError('EXPORT_FAILED', 'The PDF could not be rendered. Try again.', true);
+          if (err instanceof ExportError) throw err;
+          this.options.log.error('email job failed unexpectedly', { jobId, errName: err instanceof Error ? err.name : 'unknown' });
+          throw new ExportError('EXPORT_FAILED', 'Email could not be sent.', false);
+        }
+      },
+    });
+  }
+
+  private async sendEmail(input: { userId: string; view: SessionView; request: EmailShareRequest }): Promise<void> {
+    const { view, request } = input;
+    const { exports, auth, emailSender, config } = this.options;
+    const speakers = exportSpeakerDirectory(view);
+    const lang = request.lang;
+    const withNotes = request.include.includes('notes');
+    const attachments: EmailAttachment[] = [];
+    if (withNotes) {
+      const selection = selectNotes(view, lang);
+      if (!selection) throw new ExportError('EXPORT_FAILED', 'The notes are not ready.', false);
+      attachments.push({ filename: `notes-${lang}.md`, content: Buffer.from(renderNotesDocument(view, selection), 'utf8'), contentType: 'text/markdown; charset=utf-8' });
+    }
+    if (request.include.includes('transcript')) {
+      const entries = buildExportDocument(view, { lang, include: ['transcript'], speakers }).transcript ?? [];
+      for (const f of renderTranscriptFiles(view, lang, entries)) attachments.push({ filename: f.name, content: Buffer.from(f.content, 'utf8'), contentType: 'text/markdown; charset=utf-8' });
+    }
+    if (request.attachPdf) {
+      const pdf = await exports.export(view, { format: 'pdf', lang, include: request.include, preset: null }, speakers);
+      attachments.push({ filename: exportFilename(view, 'pdf', lang), content: pdf.body, contentType: 'application/pdf' });
+    }
+    const doc = buildExportDocument(view, { lang, include: withNotes ? ['notes'] : [], speakers });
+    const base = config.publicBaseUrl ?? `http://localhost:${config.port}`;
+    const content = renderEmail({
+      doc,
+      lang,
+      ...(request.message ? { message: request.message } : {}),
+      ...(request.subject ? { subject: request.subject } : {}),
+      ownerName: auth.nameOf(input.userId) ?? 'a Minuvo user',
+      noticeVersion: view.consent?.noticeVersion ?? null,
+      reportUrl: `${base}/report-misuse`,
+      attachmentNames: attachments.map((a) => a.filename),
+    });
+    await emailSender!.send({ from: config.sharing.emailFrom ?? 'Minuvo <notes@localhost>', to: request.to, ...content, attachments });
   }
 
   /**
