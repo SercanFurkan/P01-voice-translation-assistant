@@ -2,7 +2,8 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { MeetingNotes, Speaker, TranscriptSegment } from '@p01/shared';
 import { escapeMarkdown } from '../src/export/format';
-import { renderNotesDocument, selectNotes } from '../src/export/notes-md';
+import { ownerName, renderNotesDocument, selectNotes } from '../src/export/notes-md';
+import { attributeSegments, resolveNotesSpeakers, speakerIndex } from '../src/speakers/resolve';
 import { renderTranscriptMarkdown } from '../src/export/transcript-md';
 import { renderTranscriptText } from '../src/export/transcript-txt';
 import { SpeakerRegistry } from '../src/speakers/registry';
@@ -205,5 +206,67 @@ describe('exports with speakers: rules', () => {
     const view = sampleView({ speakers: reg.list(), notes: { variants: [READY_INFO.variants[0]!] }, finalNotes: [notes] });
     const md = renderNotesDocument(view, selectNotes(view, 'all')!, UTC);
     expect(md).toContain('- Nokta _(Ayşe)_\n');
+  });
+});
+
+describe('channel speakers (Me / Others) and notes', () => {
+  /** spk-1 = Me (local user), spk-2 = Others, spk-3 = a diarization speaker. */
+  function channelRegistry(): SpeakerRegistry {
+    const reg = new SpeakerRegistry();
+    reg.channelSpeaker('me');
+    reg.channelSpeaker('others');
+    reg.bindFinal(0, '1');
+    return reg;
+  }
+  const action = (over: Partial<MeetingNotes['actionItems'][number]>) => ({ owner: 'Ahmet', task: 'T', due: null, sourceSegmentIds: [], ...over });
+
+  it('ownerName: the owner text wins over "Others", but not over Me, a real speaker or a missing text', () => {
+    const idx = speakerIndex(channelRegistry().list());
+    expect(ownerName(action({ ownerSpeakerId: 'spk-2' }), idx)).toEqual({ name: 'Ahmet', fromSpeaker: false });
+    expect(ownerName(action({ ownerSpeakerId: 'spk-1' }), idx)).toEqual({ name: 'Me', fromSpeaker: true });
+    expect(ownerName(action({ ownerSpeakerId: 'spk-3' }), idx)).toEqual({ name: 'Speaker 3', fromSpeaker: true });
+    expect(ownerName(action({ ownerSpeakerId: 'spk-2', owner: null }), idx)).toEqual({ name: 'Others', fromSpeaker: true });
+  });
+
+  it('attributeSegments drops channel speakers; real speakers stay', () => {
+    const reg = channelRegistry();
+    const segs = [{ id: 'a', speakerId: 'spk-1' }, { id: 'b', speakerId: 'spk-2' }, { id: 'c', speakerId: 'spk-3' }];
+    const channelOnly = attributeSegments(reg.list(), segs.slice(0, 2));
+    expect(channelOnly.speakers).toEqual([]);
+    expect(channelOnly.segments).toEqual([{ id: 'a' }, { id: 'b' }]);
+    const mixed = attributeSegments(reg.list(), segs);
+    expect(mixed.speakers.map((s) => s.id)).toEqual(['spk-3']);
+    expect(mixed.segments.map((s) => s.speakerId)).toEqual([undefined, undefined, 'spk-3']);
+  });
+
+  it('a renamed channel speaker counts as a real one', () => {
+    const reg = channelRegistry();
+    reg.rename('spk-2', 'Ahmet');
+    expect(attributeSegments(reg.list(), [{ id: 'b', speakerId: 'spk-2' }]).speakers.map((s) => s.id)).toEqual(['spk-2']);
+  });
+
+  it('resolveNotesSpeakers removes channel ids from items and owners', () => {
+    const notes = {
+      keyPoints: [{ speakerIds: ['spk-1', 'spk-2'] }, { speakerIds: ['spk-2', 'spk-3'] }],
+      decisions: [],
+      openQuestions: [],
+      actionItems: [{ ownerSpeakerId: 'spk-2' }, { ownerSpeakerId: 'spk-3' }],
+    };
+    resolveNotesSpeakers(notes, channelRegistry().list());
+    expect(notes.keyPoints).toEqual([{}, { speakerIds: ['spk-3'] }]);
+    expect(notes.actionItems).toEqual([{}, { ownerSpeakerId: 'spk-3' }]);
+  });
+
+  it('notes.md shows the text owners when the model pointed at Me / Others', () => {
+    const reg = channelRegistry();
+    const notes: MeetingNotes = {
+      ...SAMPLE_NOTES_EN,
+      actionItems: [action({ task: 'A', ownerSpeakerId: 'spk-2' }), action({ owner: 'Fatma', task: 'B', ownerSpeakerId: 'spk-2' })],
+    };
+    const view = sampleView({ speakers: reg.list(), notes: { variants: [READY_INFO.variants[1]!] }, finalNotes: [notes] });
+    const md = renderNotesDocument(view, selectNotes(view, 'all')!, UTC);
+    expect(md).toContain('| Ahmet | A |');
+    expect(md).toContain('| Fatma | B |');
+    expect(md).not.toContain('Others');
   });
 });

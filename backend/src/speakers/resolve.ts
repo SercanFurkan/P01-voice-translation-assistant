@@ -18,6 +18,8 @@ export interface SpeakerIndex {
   rootSpeaker(id: SpeakerId): Speaker | undefined;
   /** Current name of the root speaker (`displayName ?? label`); undefined for an unknown id. */
   name(id: SpeakerId): string | undefined;
+  /** True when `id` resolves to a channel speaker ("Me" / "Others") that is not the local user, i.e. "Others". */
+  isChannelRemote(id: SpeakerId): boolean;
 }
 
 /** Upper bound of hops followed while resolving; chains are flat, this only protects against a corrupt list. */
@@ -45,6 +47,10 @@ export function speakerIndex(speakers: readonly Speaker[]): SpeakerIndex {
       const r = rootSpeaker(id);
       return r ? (r.displayName ?? r.label) : undefined;
     },
+    isChannelRemote: (id) => {
+      const r = rootSpeaker(id);
+      return r !== undefined && r.origin === 'channel' && r.isLocalUser !== true;
+    },
   };
 }
 
@@ -64,6 +70,16 @@ export function activeSpeakers(speakers: readonly Speaker[], segments: ReadonlyA
 }
 
 /**
+ * Root of `id` for notes attribution, or undefined when it is unknown or a channel speaker ("Me" / "Others",
+ * ARCHITECTURE §17.7). Channel speakers say where the audio came from, not who spoke, so they never reach the notes
+ * model. A channel speaker the user renamed or merged into someone has another origin and counts as a real speaker.
+ */
+function notesRoot(index: SpeakerIndex, id: SpeakerId): SpeakerId | undefined {
+  const root = index.rootSpeaker(id);
+  return root === undefined || root.origin === 'channel' ? undefined : root.id;
+}
+
+/**
  * What a notes request carries (ARCHITECTURE §17.5): copies of the segments whose `speakerId` is resolved to the
  * root, and the root speakers they reference. Stored segments never change. When no segment references a known
  * speaker the copies carry no `speakerId` at all and `speakers` is empty, so the request is byte-identical to a
@@ -76,10 +92,11 @@ export function attributeSegments<T extends { speakerId?: SpeakerId }>(
   const index = speakerIndex(speakers);
   const out = segments.map((seg) => {
     const { speakerId, ...rest } = seg;
-    const root = speakerId === undefined ? undefined : index.root(speakerId);
+    const root = speakerId === undefined ? undefined : notesRoot(index, speakerId);
     return (root === undefined ? rest : { ...rest, speakerId: root }) as T;
   });
-  return { segments: out, speakers: activeSpeakers(speakers, out) };
+  const notable = speakers.filter((s) => s.origin !== 'channel');
+  return { segments: out, speakers: activeSpeakers(notable, out) };
 }
 
 type NotesLike = {
@@ -98,14 +115,14 @@ export function resolveNotesSpeakers<N extends NotesLike>(notes: N, speakers: re
   for (const list of [notes.keyPoints, notes.decisions, notes.openQuestions]) {
     for (const item of list) {
       if (item.speakerIds === undefined) continue;
-      const roots = [...new Set(item.speakerIds.map((id) => index.root(id)).filter((r): r is SpeakerId => r !== undefined))];
+      const roots = [...new Set(item.speakerIds.map((id) => notesRoot(index, id)).filter((r): r is SpeakerId => r !== undefined))];
       if (roots.length > 0) item.speakerIds = roots;
       else delete item.speakerIds;
     }
   }
   for (const item of notes.actionItems) {
     if (item.ownerSpeakerId === undefined) continue;
-    const root = index.root(item.ownerSpeakerId);
+    const root = notesRoot(index, item.ownerSpeakerId);
     if (root !== undefined) item.ownerSpeakerId = root;
     else delete item.ownerSpeakerId;
   }
@@ -121,7 +138,12 @@ export function exportSpeakerDirectory(view: {
   speakers: readonly Speaker[];
   speakersRevision: number;
   segments: ReadonlyArray<{ id: string; speakerId?: SpeakerId }>;
-}): { version: number; nameFor(segmentId: string): string | null; speakerName(speakerId: string): string | undefined } | null {
+}): {
+  version: number;
+  nameFor(segmentId: string): string | null;
+  speakerName(speakerId: string): string | undefined;
+  isChannelRemote(speakerId: string): boolean;
+} | null {
   if (view.speakers.length === 0) return null;
   const index = speakerIndex(view.speakers);
   const bySegment = new Map<string, SpeakerId>();
@@ -129,6 +151,7 @@ export function exportSpeakerDirectory(view: {
   return {
     version: view.speakersRevision,
     speakerName: (speakerId) => index.name(speakerId),
+    isChannelRemote: (speakerId) => index.isChannelRemote(speakerId),
     nameFor: (segmentId) => {
       const id = bySegment.get(segmentId);
       return id === undefined ? null : (index.name(id) ?? null);
