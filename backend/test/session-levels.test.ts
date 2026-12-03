@@ -144,3 +144,60 @@ describe('levels are never stored or logged', () => {
     h.session.dispose();
   });
 });
+
+describe('local user needs level evidence', () => {
+  it('mic-only + diarization: nobody is the local user, no extra speakers.update or revision bump', async () => {
+    const h = await openHarness({ config: { diarization: true } }); // audioSources: ['mic']
+    h.stt.current.final('One.', 'en', 0, 25_000, '1');
+    h.stt.current.final('Two.', 'en', 25_000, 30_000, '2');
+    expect(finals(h).every((s) => s.source === 'mic')).toBe(true);
+    expect(h.session.speakers.list().some((s) => s.isLocalUser)).toBe(false);
+    expect(h.sink.ofType('speakers.update')).toHaveLength(2); // one per new speaker only
+    expect(h.session.speakers.revision).toBe(2);
+    h.session.dispose();
+  });
+
+  it('both sources but no levels received: still nobody', async () => {
+    const h = await bothSources({ config: { diarization: true } });
+    h.stt.current.final('One.', 'en', 0, 25_000, '1');
+    expect(h.session.speakers.list().some((s) => s.isLocalUser)).toBe(false);
+    h.session.dispose();
+  });
+
+  it('the flag does not flap between two mic-dominant speakers', async () => {
+    const h = await bothSources({ config: { diarization: true } });
+    advance(h, 200_000);
+    for (let i = 0; i < 10; i++) levels(h, i * 5000, 50, -25, -80);
+    h.stt.current.final('A.', 'en', 0, 25_000, '1'); // a: 100% mic, 25 s -> local
+    h.stt.current.final('B.', 'en', 25_000, 50_000, '2'); // b: 100% mic, 25 s: lead 0, keep a
+    const id = (label: string) => finals(h).find((s) => s.text === label)!.speakerId;
+    const holder = () => h.session.speakers.list().find((s) => s.isLocalUser)?.id;
+    expect(holder()).toBe(id('A.'));
+    // Dilute a with remote speech: 25/27 = 92.6% vs 100% is a lead of 7.4 points, so a keeps the flag.
+    levels(h, 50_000, 50, -80, -25);
+    h.stt.current.final('Remote a.', 'en', 50_000, 52_000, '1');
+    expect(holder()).toBe(id('A.'));
+    // 25/29 = 86.2% vs 100% is a lead of 13.8 points: the flag moves to b.
+    h.stt.current.final('Remote a again.', 'en', 52_000, 54_000, '1');
+    expect(holder()).toBe(id('B.'));
+    h.session.dispose();
+  });
+});
+
+describe('channel speakers stay out of the notes', () => {
+  it('a channel-only session sends the final notes request without speakers or speakerIds', async () => {
+    const h = await bothSources();
+    advance(h, 6000);
+    levels(h, 0, 30, -25, -80);
+    levels(h, 3000, 30, -80, -25);
+    h.stt.current.final('Merhaba.', 'tr', 0, 3000);
+    h.stt.current.final('Hello.', 'en', 3000, 6000);
+    expect(finals(h).every((s) => s.speakerId !== undefined)).toBe(true);
+    await h.session.end('user');
+    await h.session.settled();
+    const req = h.notes.calls[0]!;
+    expect(req).not.toHaveProperty('speakers');
+    expect(req.segments.every((s) => !('speakerId' in s))).toBe(true);
+    h.session.dispose();
+  });
+});

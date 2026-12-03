@@ -68,3 +68,49 @@ it('a v2 socket rejects audio.levels non-fatally and keeps working; no v3 key le
   client.send({ type: 'session.end' });
   await client.waitFor('session.ended');
 });
+
+/** Mock STT labels speaker A for sentences 0-1 and B for 2-3 (ARCHITECTURE §17.4). */
+async function startWith(app: Parameters<typeof MeetingClient.connect>[0], audioSources: string[]) {
+  const client = await MeetingClient.connect(app);
+  client.send({
+    type: 'session.start',
+    protocolVersion: LATEST_PROTOCOL_VERSION,
+    config: { sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, audioSources, diarization: true },
+    audio: AUDIO_FORMAT,
+  } as ClientMessage);
+  await client.waitFor('session.started');
+  return client;
+}
+
+it('diarization on: the mic-dominant speaker becomes the local user end to end', async () => {
+  const { app } = await boot({ env: { LIVE_NOTES: 'false', DIARIZATION: 'true' } });
+  const client = await startWith(app, ['mic', 'tab']);
+  // Speaker A talks in sentences 0,1,4,5,... (8 of 14, 24 s) on the mic; B in the others on the tab.
+  const sentences = 14;
+  for (let i = 0; i < sentences; i++) {
+    const aSpeaks = Math.floor(i / 2) % 2 === 0;
+    client.sendAudio(SENTENCE_FRAMES); // levels may lead the audio by 10 s at most
+    client.send(levels(i * 3000, aSpeaks ? -25 : -80, aSpeaks ? -80 : -25));
+  }
+  await client.waitFor('transcript.final', ({ segment }) => segment.index === sentences - 1, undefined, 15_000);
+  const update = client.ofType('speakers.update').at(-1)!.speakers;
+  const local = update.filter((s) => s.isLocalUser);
+  expect(local).toHaveLength(1);
+  expect(local[0]!.id).toBe(client.ofType('transcript.final')[0]!.segment.speakerId);
+  expect(update.every((s) => s.origin === 'diarization' && (s.displayName ?? null) === null)).toBe(true);
+  client.send({ type: 'session.end' });
+  await client.waitFor('session.ended');
+});
+
+it('diarization on, mic only: nobody is marked the local user without level evidence', async () => {
+  const { app } = await boot({ env: { LIVE_NOTES: 'false', DIARIZATION: 'true' } });
+  const client = await startWith(app, ['mic']);
+  client.sendAudio(SENTENCE_FRAMES * 10);
+  await client.waitFor('transcript.final', ({ segment }) => segment.index === 9, undefined, 12_000);
+  const updates = client.ofType('speakers.update');
+  expect(updates.length).toBeGreaterThan(0);
+  for (const u of updates) expect(u.speakers.some((s) => s.isLocalUser)).toBe(false);
+  expect(client.ofType('transcript.final').every(({ segment }) => segment.source === 'mic')).toBe(true);
+  client.send({ type: 'session.end' });
+  await client.waitFor('session.ended');
+});
