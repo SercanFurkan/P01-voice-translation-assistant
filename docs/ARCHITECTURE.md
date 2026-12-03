@@ -2288,3 +2288,20 @@ Never logged: access/refresh tokens, client secrets, OAuth `code`, `state`, PKCE
 `parentPageId`/`folderId`, provider response bodies. One `info` line per job end: `jobId`, `sessionId`, `destination`,
 `status`, `durationMs`, `errorCode?`, `httpStatus?`. Connect/disconnect: provider + outcome only. A log-capture test runs
 connect → callback → export (both destinations) → disconnect against fake servers and asserts none of those values appear.
+
+### 18.9 Implementation notes (as built; these refine or override the text above)
+- **Pending push:** the runner also pushes the `pending` state when a job is created, so a v3 socket sees `pending` then `done`/`failed`.
+- **v3 only:** `export.job` reaches only sockets that negotiated v3 through `session.start`/`session.resume`; a connected socket that never started a session counts as v2.
+- **Test hooks:** `CreateAppOptions` has `integrationEndpoints`, `integrationsNow`, `integrationsSleep`, `notionGapMs` (not env-configurable).
+- **Empty POST body:** no body and no `Content-Type` is read as `{}`; `include` in the POST body is a JSON array (the GET export route uses a comma list).
+- **Notion 401 without a refresh token:** counts as a failed refresh → `needs_reauth` + `INTEGRATION_AUTH_FAILED`.
+- **Toggle overflow:** a toggle with more than 100 children (or too large) never goes into the create call; the page is created first, the toggle is appended (its id is taken from the LAST appended result, which must be `type: 'toggle'`), then its remaining children are appended to the toggle id. Only toggles take this path. A single text block is also split by serialized size (200 KB), because JSON escapes can grow a character up to 6×.
+- **Ids and links from responses:** page/toggle ids must be UUIDs before they enter a URL path; the result `url` must parse as `https:`; otherwise `EXPORT_FAILED`.
+- **Retry-After cap:** at most 30 s (`MAX_RETRY_AFTER_MS`). A larger value fails the job at once with `EXPORT_FAILED` (retryable, `httpStatus` 429) without sleeping. Numeric seconds and HTTP-date are parsed; anything else waits the 1 s default.
+- **Google 403:** a Drive 403 whose error `reason` is `rateLimitExceeded` or `userRateLimitExceeded` (only the reason is read from at most 64 KB of the body) is treated like 429: backoff 1 s, 2 s, then retryable. Every other 403 is not retryable.
+- **Compare-and-swap:** a token refresh stores its ciphertext, and a `needs_reauth` mark is written, only `WHERE token_ciphertext = <the ciphertext the job read>`. A reconnect (or disconnect) racing a refresh therefore keeps the new connection untouched; the stale refresh fails with `INTEGRATION_AUTH_FAILED` without changing the row.
+- **Provider no longer configured:** if the client id/secret of a connected row's provider were removed, `POST …/export/:destination` answers 503 (like connect), and a refresh fails non-retryably (`EXPORT_FAILED`), never with a TypeError.
+- **Unexpected errors:** a non-`ExportError` in a job is logged as `{jobId, errName}` at error level (never the message) and fails the job as retryable `EXPORT_FAILED`.
+- **Redirect base:** `OAUTH_REDIRECT_BASE_URL` (or the `PUBLIC_BASE_URL` fallback) must parse as an http(s) URL; otherwise integrations are disabled with a warn that names the variable, not its value.
+- **Throttle:** the per-user Notion throttle exists only while that user has a Notion job running.
+- **One process only:** OAuth `state` values are kept in memory, so integrations work with a single server process; multi-instance hosting needs shared storage (issue #11).
