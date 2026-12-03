@@ -23,7 +23,14 @@ export interface AuthService {
   logout(): Promise<void>;
 }
 
-export type AuthErrorCode = 'EMAIL_TAKEN' | 'INVALID_CREDENTIALS' | 'INVALID_INPUT' | 'STORAGE_UNAVAILABLE' | 'NETWORK';
+export type AuthErrorCode =
+  | 'EMAIL_TAKEN'
+  | 'INVALID_CREDENTIALS'
+  | 'INVALID_INPUT'
+  | 'RATE_LIMITED'
+  | 'UNAUTHENTICATED'
+  | 'STORAGE_UNAVAILABLE'
+  | 'NETWORK';
 
 export type AuthField = 'name' | 'email' | 'password';
 
