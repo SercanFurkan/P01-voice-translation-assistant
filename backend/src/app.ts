@@ -13,6 +13,8 @@ import type { PdfRenderer } from './export/pdf-renderer';
 import { collectSecrets, createLogger, type Logger } from './log';
 import { AuthService } from './auth/service';
 import { SqliteUserStore } from './auth/user-store';
+import { IntegrationService } from './integrations/service';
+import type { IntegrationEndpointOverrides } from './integrations/endpoints';
 import { openDatabase } from './db/database';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
@@ -35,6 +37,10 @@ export interface CreateAppOptions {
   exportBuilders?: Partial<ExportBuilders>;
   /** WS-level heartbeat tuning (tests). */
   wsHeartbeat?: HeartbeatOptions;
+  /** Provider base URLs (tests point them at fake local servers). Not configurable by env. */
+  integrationEndpoints?: IntegrationEndpointOverrides;
+  /** Clock of the integrations (token expiry, state TTL). Default Date.now. */
+  integrationsNow?: () => number;
 }
 
 export interface AppHandle {
@@ -87,7 +93,15 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       rateLimitWindowMs: config.loginRateLimitWindowMs,
     },
   });
-  const context: AppContext = { config, services, log, sessions, store, exports, auth, startedAtMs: Date.now() };
+  const integrations = new IntegrationService({
+    config: config.integrations,
+    db,
+    log: log.child({ component: 'integrations' }),
+    ...(options.integrationEndpoints ? { endpoints: options.integrationEndpoints } : {}),
+    ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
+  });
+  if (!config.integrations.enabled) log.warn(`integrations disabled: ${config.integrations.disabledReason}`);
+  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
