@@ -6,7 +6,7 @@
  * getDisplayMedia and AudioContext need a user gesture.
  */
 import type { AudioSourceKind, ErrorInfo } from '@p01/shared';
-import { AudioMixer, type AudioContextLike, type MixerLike } from './mixer';
+import { AudioMixer, type AudioContextLike, type FrameHandler, type MixerLike } from './mixer';
 
 /** Thrown by start() when no audio source could be opened. */
 export class CaptureError extends Error {
@@ -104,9 +104,10 @@ export interface AudioCaptureDeps {
   mediaDevices: Partial<Pick<MediaDevices, 'getUserMedia' | 'getDisplayMedia'>>;
   createContext: () => AudioContextLike;
   /** Defaults to the real AudioMixer. */
-  createMixer?: (ctx: AudioContextLike, onFrame: (frame: ArrayBuffer) => void) => MixerLike;
+  createMixer?: (ctx: AudioContextLike, onFrame: FrameHandler) => MixerLike;
   workletUrl: string;
-  onFrame: (frame: ArrayBuffer) => void;
+  /** One 100 ms PCM frame plus the mic/tab levels measured before mixing (when the worklet reports them). */
+  onFrame: FrameHandler;
   /** Problems after start (e.g. TAB_AUDIO_ENDED). */
   onIssue: (error: ErrorInfo) => void;
 }
@@ -196,8 +197,8 @@ export class AudioCapture {
       signal.throwIfAborted();
       const createMixer =
         this.deps.createMixer ?? ((ctx, onFrame) => new AudioMixer(ctx, onFrame));
-      const mixer = createMixer(ctx, (frame) => {
-        if (!signal.aborted) this.deps.onFrame(frame);
+      const mixer = createMixer(ctx, (frame, levels) => {
+        if (!signal.aborted) this.deps.onFrame(frame, levels);
       });
       try {
         await mixer.init(this.deps.workletUrl, signal);

@@ -1,12 +1,15 @@
 /**
  * Web Audio graph (docs/ARCHITECTURE.md §4.2):
  *
- *   mic source ─► GainNode ─┐
- *                           ├─► AudioWorkletNode("pcm-encoder") ─► GainNode(0) ─► destination
- *   tab source ─► GainNode ─┘          │ port.postMessage(ArrayBuffer)
- *                                      ▼
- *                                   onFrame(ArrayBuffer)   (16 kHz PCM16 mono, 100 ms)
+ *   mic source ─► GainNode ─► input 0 ┐
+ *                                     ├─ AudioWorkletNode("pcm-encoder") ─► GainNode(0) ─► destination
+ *   tab source ─► GainNode ─► input 1 ┘          │ port.postMessage(levels, then ArrayBuffer)
+ *                                                ▼
+ *                                   onFrame(ArrayBuffer, levels)   (16 kHz PCM16 mono, 100 ms)
  *
+ * The two sources enter the worklet on separate inputs so it can measure each one before it sums
+ * them (audio.levels, ARCHITECTURE §17.7).
+
  * The context runs at the device's native rate; downsampling happens inside the worklet.
  * The silent output gain keeps the graph pulled without ever playing the mic back.
  */
@@ -15,7 +18,7 @@ import { PCM_WORKLET_NAME } from './dsp';
 
 /* Structural subsets of the Web Audio API, so tests can inject fakes. */
 export interface AudioNodeLike {
-  connect(destination: unknown): unknown;
+  connect(destination: unknown, output?: number, input?: number): unknown;
   disconnect(): void;
 }
 export interface GainNodeLike extends AudioNodeLike {
@@ -43,11 +46,28 @@ export interface MixerLike {
   dispose(): void;
 }
 
+/** Level of one frame per source, integer dBFS. */
+export interface FrameLevels {
+  mic: number;
+  tab: number;
+}
+
+export type FrameHandler = (frame: ArrayBuffer, levels?: FrameLevels) => void;
+
+/** Worklet input index of each source. */
+const INPUT_INDEX: Record<AudioSourceKind, number> = { mic: 0, tab: 1 };
+
+function isLevels(data: unknown): data is { type: 'levels' } & FrameLevels {
+  if (typeof data !== 'object' || data === null) return false;
+  const v = data as Record<string, unknown>;
+  return v.type === 'levels' && typeof v.mic === 'number' && typeof v.tab === 'number';
+}
+
 export type WorkletNodeFactory = (ctx: AudioContextLike) => WorkletNodeLike;
 
 export function createBrowserWorkletNode(ctx: AudioContextLike): WorkletNodeLike {
   return new AudioWorkletNode(ctx as unknown as BaseAudioContext, PCM_WORKLET_NAME, {
-    numberOfInputs: 1,
+    numberOfInputs: 2,
     numberOfOutputs: 1,
     outputChannelCount: [1],
     channelCount: 1,
@@ -66,10 +86,12 @@ export class AudioMixer implements MixerLike {
   private readonly chains = new Map<AudioSourceKind, SourceChain>();
   /** Gains requested before a source existed (e.g. mic muted at start). */
   private readonly gains = new Map<AudioSourceKind, number>();
+  /** Levels announced by the worklet for the frame that follows. */
+  private pendingLevels: FrameLevels | undefined;
 
   constructor(
     private readonly ctx: AudioContextLike,
-    private readonly onFrame: (frame: ArrayBuffer) => void,
+    private readonly onFrame: FrameHandler,
     private readonly createNode: WorkletNodeFactory = createBrowserWorkletNode,
   ) {}
 
@@ -78,7 +100,13 @@ export class AudioMixer implements MixerLike {
     signal?.throwIfAborted();
     const node = this.createNode(this.ctx);
     node.port.onmessage = (event) => {
-      if (event.data instanceof ArrayBuffer) this.onFrame(event.data);
+      if (isLevels(event.data)) {
+        this.pendingLevels = { mic: event.data.mic, tab: event.data.tab };
+      } else if (event.data instanceof ArrayBuffer) {
+        const levels = this.pendingLevels;
+        this.pendingLevels = undefined;
+        this.onFrame(event.data, levels);
+      }
     };
     const sink = this.ctx.createGain();
     sink.gain.value = 0;
@@ -95,7 +123,7 @@ export class AudioMixer implements MixerLike {
     const gain = this.ctx.createGain();
     gain.gain.value = this.gains.get(kind) ?? 1;
     source.connect(gain);
-    gain.connect(this.worklet);
+    gain.connect(this.worklet, 0, INPUT_INDEX[kind]);
     this.chains.set(kind, { source, gain });
   }
 
