@@ -15,8 +15,8 @@ function tables(db: DatabaseSync): string[] {
 describe('migrations', () => {
   it('apply on an empty database and create the auth tables', () => {
     const db = new DatabaseSync(':memory:');
-    expect(migrate(db)).toEqual([1]);
-    expect(tables(db)).toEqual(['auth_sessions', 'extension_tokens', 'schema_migrations', 'users']);
+    expect(migrate(db)).toEqual([1, 2]);
+    expect(tables(db)).toEqual(['auth_sessions', 'export_jobs', 'extension_tokens', 'integrations', 'schema_migrations', 'users']);
     db.close();
   });
 
@@ -28,7 +28,7 @@ describe('migrations', () => {
     const second = openDatabase(path);
     expect(migrate(second)).toEqual([]);
     expect(second.prepare('SELECT COUNT(*) AS n FROM users').get()!.n).toBe(1);
-    expect(second.prepare('SELECT version FROM schema_migrations').all().map((r) => Number(r.version))).toEqual([1]);
+    expect(second.prepare('SELECT version FROM schema_migrations').all().map((r) => Number(r.version))).toEqual([1, 2]);
     second.close();
   });
 

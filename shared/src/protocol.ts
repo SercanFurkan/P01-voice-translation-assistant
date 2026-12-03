@@ -188,6 +188,10 @@ export const ERROR_CODES = [
   'TOKEN_EXPIRED',
   // Recording notice / consent (ARCHITECTURE §16)
   'CONSENT_REQUIRED',
+  // OAuth integrations and destination exports (ARCHITECTURE §18)
+  'INTEGRATION_NOT_CONNECTED',
+  'INTEGRATION_AUTH_FAILED',
+  'EXPORT_FAILED',
   // Server
   'STORAGE_FAILED',
   'NOT_FOUND',
@@ -724,8 +728,14 @@ export interface SpeakersUpdateMessage {
   speakers: Speaker[];
 }
 
+/** v3: an export job changed state (ARCHITECTURE §18.5). Sent only to the job owner's v3 connections. */
+export interface ExportJobUpdateMessage {
+  type: 'export.job';
+  job: ExportJob;
+}
+
 /** Every server message a v3 connection may receive. ServerMessage stays the v2 set. */
-export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage;
+export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage | ExportJobUpdateMessage;
 export type ServerMessageV3Type = ServerMessageV3['type'];
 
 /** The message types a v2 connection may receive (all others are dropped by the server). */
@@ -754,6 +764,45 @@ export const V2_SERVER_MESSAGE_TYPES: readonly ServerMessageType[] = [
 /** Body of every non-2xx JSON response. */
 export interface ApiErrorResponse {
   error: ErrorInfo;
+}
+
+/* ---- OAuth integrations and destination exports (ARCHITECTURE §18) ---- */
+
+export const INTEGRATION_PROVIDERS = ['notion', 'google-docs'] as const;
+export type IntegrationProvider = (typeof INTEGRATION_PROVIDERS)[number];
+export type IntegrationStatus = 'connected' | 'needs_reauth';
+
+export interface IntegrationSummary {
+  provider: IntegrationProvider;
+  /** False when the server has no client id/secret for the provider. */
+  available: boolean;
+  status: IntegrationStatus | 'not_connected';
+  accountLabel: string | null;
+  scopes: string[];
+  /** ISO date of the first connection, null when not connected. */
+  connectedAt: IsoDateString | null;
+}
+
+export interface IntegrationsResponse {
+  /** False when the server runs without TOKEN_ENCRYPTION_KEY / redirect base URL. */
+  enabled: boolean;
+  providers: IntegrationSummary[];
+}
+
+export const EXPORT_DESTINATIONS = ['notion', 'google-docs'] as const;
+export type ExportDestination = (typeof EXPORT_DESTINATIONS)[number];
+export type ExportJobStatus = 'pending' | 'done' | 'failed';
+
+export interface ExportJob {
+  jobId: string;
+  sessionId: SessionId;
+  destination: ExportDestination;
+  status: ExportJobStatus;
+  /** Page / Doc URL once done. */
+  url?: string;
+  error?: ErrorInfo;
+  createdAt: IsoDateString;
+  updatedAt: IsoDateString;
 }
 
 /* ---- Accounts (ARCHITECTURE §14) ---- */

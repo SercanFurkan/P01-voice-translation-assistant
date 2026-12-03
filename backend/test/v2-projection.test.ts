@@ -6,6 +6,7 @@ import {
   type ServerMessageV3,
   type ServiceModes,
   type SpeakersUpdateMessage,
+  type ExportJobUpdateMessage,
   type TranscriptSegment,
 } from '@p01/shared';
 import { toV2 } from '../src/ws/v2-projection';
@@ -251,6 +252,14 @@ describe('toV2', () => {
       speakers: [{ id: 'spk-1', ordinal: 1, label: 'Speaker 1', displayName: null, origin: 'diarization', mergedInto: null }],
     };
     expect(toV2(update)).toBeNull();
+  });
+
+  it('drops export.job (v3 only)', () => {
+    const job: ExportJobUpdateMessage = {
+      type: 'export.job',
+      job: { jobId: 'j', sessionId: 's', destination: 'notion', status: 'pending', createdAt: 'x', updatedAt: 'x' },
+    };
+    expect(toV2(job)).toBeNull();
   });
 
   it('drops a message type that no v2 client knows (future v3-only messages)', () => {

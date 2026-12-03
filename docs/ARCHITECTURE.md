@@ -2176,3 +2176,132 @@ Speech and backend build in parallel against exactly these points. Nothing else 
 
 `DIARIZATION` is read by the **backend** config only (speech never reads it). Display names cross the boundary only
 inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.
+
+## 18. OAuth integrations and destination exports: Notion, Google Docs (issue #8)
+
+Status: **contract 2026-12-03** (branch `feat/8-oauth-integrations`, decided by the lead; no architect run that night).
+Owner of all code below: backend. Reuses §13 (document model + `renderExportHtml`) and §14 (users, SQLite, cookie).
+Out of scope (issue #8): Notion databases/rows, two-way sync, updating an existing page or Doc, Sheets, NotebookLM API,
+the settings UI. Key moments (issue #10) are not in the document model yet, so the Notion page has no such section (TODO(#10)).
+
+### 18.1 Names
+- Providers (one row each per user, separate consent): `notion`, `google-docs`. A later `google-calendar` (issue #3 phase D)
+  is a separate provider row with its own consent; scopes are never merged.
+- Destinations: `notion`, `google-docs` (same strings). Shared types in `shared/src/protocol.ts`:
+  `IntegrationProvider`, `IntegrationStatus = 'connected' | 'needs_reauth'`, `IntegrationSummary`, `IntegrationsResponse`,
+  `ExportDestination`, `ExportJobStatus = 'pending' | 'done' | 'failed'`, `ExportJob`, `ExportJobUpdateMessage`.
+- New `ErrorCode`s: `INTEGRATION_NOT_CONNECTED`, `INTEGRATION_AUTH_FAILED`, `EXPORT_FAILED`. `PROTOCOL_VERSION` stays 2 (additive).
+
+### 18.2 Configuration
+| Env | Rule |
+|---|---|
+| `TOKEN_ENCRYPTION_KEY` | 32 random bytes as base64 (44 chars) or hex (64 chars). Missing/invalid → **integrations disabled**: one `warn` at startup `integrations disabled: TOKEN_ENCRYPTION_KEY missing or invalid` (no value), no crash. Every integration/export-job route then answers 503 `INTERNAL_ERROR` "Integrations are not configured on this server." (not retryable); `GET /api/integrations` answers 200 `{enabled:false, providers:[…available:false]}`. |
+| `OAUTH_REDIRECT_BASE_URL` | Origin the provider redirects back to, e.g. `http://localhost:8787`. Empty → `PUBLIC_BASE_URL`; both empty → integrations disabled (same log style). Redirect URI = `<base>/api/integrations/<provider>/callback`. |
+| `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET` | Both set → provider `notion` available, else `available:false` and connect → 503. |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Same for `google-docs`. |
+
+Provider base URLs (Notion API, Google auth/token/revoke/upload) are **not** env-configurable; tests inject them through
+`CreateAppOptions.integrationEndpoints` (fake HTTP servers on 127.0.0.1). HTTP uses Node's global `fetch` (no new dependency).
+
+### 18.3 Storage (`backend/src/db/migrations/002_integrations.sql`)
+- `integrations(id TEXT PK, user_id → users ON DELETE CASCADE, provider TEXT, token_ciphertext TEXT, scopes TEXT,
+  account_label TEXT NULL, status TEXT CHECK IN ('connected','needs_reauth'), created_at, updated_at, UNIQUE(user_id, provider))`.
+- `export_jobs(id TEXT PK (randomUUID), user_id → users ON DELETE CASCADE, session_id TEXT, destination TEXT,
+  status TEXT CHECK IN ('pending','done','failed'), url TEXT NULL, error_code TEXT NULL, error_message TEXT NULL,
+  retryable INTEGER NULL, created_at, updated_at)`, index on `user_id`.
+- Startup: every `pending` job becomes `failed` with `EXPORT_FAILED` "Interrupted by a server restart.", retryable = true.
+- Encryption (`backend/src/integrations/crypto.ts`): AES-256-GCM, random 12-byte IV per write, 16-byte tag,
+  AAD = `<userId>:<provider>` (a row copied to another user/provider fails to decrypt). Stored as
+  `v1.<iv b64url>.<tag b64url>.<ciphertext b64url>`. Plaintext = JSON `{accessToken, refreshToken?, expiresAt?}`.
+  Decryption failure → treated as `needs_reauth`.
+
+### 18.4 OAuth flow (`backend/src/integrations/oauth.ts`, `providers/{notion,google}.ts`)
+- `GET /api/integrations/:provider/connect` (cookie user required, else 401 `UNAUTHENTICATED`; unknown provider 404):
+  creates `state` = 32 random bytes base64url, kept **in memory** for 10 min keyed by its SHA-256, bound to
+  `{userId, loginSessionHash (SHA-256 of the minuvo_session cookie value), provider, codeVerifier?}`. Answers **302** to the
+  provider's authorize URL, `Cache-Control: no-store`. Max 5 pending states per user (oldest dropped).
+- Notion authorize: `https://api.notion.com/v1/oauth/authorize?client_id&response_type=code&owner=user&redirect_uri&state`.
+  Token: `POST /v1/oauth/token` (HTTP Basic client_id:secret, JSON `{grant_type:'authorization_code', code, redirect_uri}`);
+  `account_label` = `workspace_name`. Refresh with `grant_type:'refresh_token'` when a refresh token was issued.
+  Revoke: `POST /v1/oauth/revoke` (Basic auth, `{token}`). Header `Notion-Version: 2022-06-28` on every call.
+- Google authorize: `https://accounts.google.com/o/oauth2/v2/auth?client_id&redirect_uri&response_type=code&scope=https://www.googleapis.com/auth/drive.file&access_type=offline&prompt=consent&state&code_challenge&code_challenge_method=S256`
+  (PKCE S256; `include_granted_scopes` not sent, so the calendar consent stays separate). Token: `POST https://oauth2.googleapis.com/token`
+  (form body). Revoke: `POST https://oauth2.googleapis.com/revoke` (form `token=`, refresh token preferred). Label: none
+  (no profile scope is requested); `account_label` stays null.
+- `GET /api/integrations/:provider/callback?code&state` (or `?error=`): the state must exist, be unexpired, be single-use
+  (deleted on first lookup), match the provider, **and** the request's cookie user and login session must equal the bound ones.
+  Any mismatch → **400 `INVALID_MESSAGE`** "Invalid or expired OAuth state." and no token request is made.
+  Provider `error` (e.g. `access_denied`) with a valid state → 302 `/app/integrations?provider=<p>&result=denied`.
+  Success → upsert row (status `connected`), 302 `/app/integrations?provider=<p>&result=connected`.
+  Token exchange failure → 302 `…&result=error`. (The `/app/integrations` page is the later frontend issue.)
+- `DELETE /api/integrations/:provider` (cookie user): revoke at the provider (best effort, 5 s timeout, result logged as
+  status code only), then delete the row. 204, idempotent (204 also when not connected).
+- `GET /api/integrations` (cookie user): 200 `IntegrationsResponse = {enabled, providers: IntegrationSummary[]}` with one entry per
+  provider: `{provider, available, status: 'connected'|'needs_reauth'|'not_connected', accountLabel, scopes, connectedAt}`.
+  Never any token.
+- These routes need a logged-in user even when `AUTH_REQUIRED=false` (integrations belong to an account). Origin check
+  (`requireAllowedOrigin`) on POST/DELETE as for other state-changing routes.
+
+### 18.5 Export jobs
+- `POST /api/sessions/:id/export/:destination` (cookie user + §14.4 session access; unknown destination 404):
+  body Notion `{parentPageId?, lang?, include?}`, Google Docs `{lang?, include?, folderId?}`. `lang`/`include` follow §13.1
+  (default `all`; include default notes-if-available + transcript; `notes` without notes → 409 `INVALID_STATE`).
+  `parentPageId`: 32 hex with or without dashes (normalised to dashed UUID form), else 400. `folderId`: `^[A-Za-z0-9_-]{1,200}$`.
+  Integration missing → 409 `INTEGRATION_NOT_CONNECTED`; `needs_reauth` → 409 `INTEGRATION_AUTH_FAILED`.
+  Success → **202 `{jobId}`**. At most 3 pending jobs per user (more → 429 `RATE_LIMITED`, retryable).
+- `GET /api/export-jobs/:jobId` (cookie user): 200 `ExportJob = {jobId, sessionId, destination, status, url?, error?: ErrorInfo,
+  createdAt, updatedAt}` (ISO strings). Unknown id or another user's job → 404 `NOT_FOUND` (same body).
+- Runner (`backend/src/integrations/jobs.ts`): in-process, concurrency 2, persists every transition first, then pushes
+  `ExportJobUpdateMessage {type:'export.job', job: ExportJob}` to every open WS connection whose user is the job owner.
+  It is a **v3-only** message (in `ServerMessageV3`, not in the v2 union; `toV2` drops it), like `speakers.update`; v2
+  clients poll the GET route. The document is built from the session view at job start (§13.4 `buildExportDocument`).
+- Errors on the job: `INTEGRATION_AUTH_FAILED` (not retryable; row marked `needs_reauth`), `EXPORT_FAILED`
+  (retryable for 429/5xx/network/timeout after the retries below, not retryable for other 4xx or "no shared Notion page").
+
+### 18.6 Notion export (`backend/src/integrations/notion/{blocks,client}.ts`)
+- `buildNotionBlocks(doc: ExportDocument)` (pure): title (page property), meta line, per notes variant: heading + overview,
+  key points, decisions, open questions (bulleted), action items as `to_do` blocks "Owner — task — due" (not-stated label for
+  null), and when the transcript is included a `toggle` "Transcript" whose children are one paragraph per entry
+  (`[time] speaker: text` + translation line). Empty sections show the "none" label, never an empty list.
+- Limits (developers.notion.com/reference/request-limits): ≤ 2,000 characters per rich-text `text.content` (split on code-point
+  boundaries, never inside a surrogate pair), ≤ 100 rich-text items per block (else continue in a new block), ≤ 100 children
+  per request, ≤ 1,000 blocks and ≤ 500 KB per payload (chunk by both count and serialized size, budget 450 KB).
+- Flow: create the page (`POST /v1/pages`, parent `{page_id}`) with the first chunk, then `PATCH /v1/blocks/{id}/children` for the
+  rest in order; toggle children beyond the first 100 are appended to the toggle block id. Without `parentPageId`:
+  `POST /v1/search` `{filter:{property:'object', value:'page'}, page_size:1}` and use the first result; none →
+  `EXPORT_FAILED` "Share a Notion page with Minuvo first." (not retryable).
+- Rate: client throttle ≈ 3 requests/s per integration (min gap 334 ms; clock/sleep injectable). 429 → wait `Retry-After`
+  seconds (default 1 s), 5xx/network → backoff 1 s, 2 s; at most 3 attempts per request. 401 → `INTEGRATION_AUTH_FAILED` and
+  the row becomes `needs_reauth` (Notion: try one refresh first only when a refresh token exists). Result `url` = page `url`.
+
+### 18.7 Google Docs export (`backend/src/integrations/google/{drive,client}.ts`)
+- HTML = `renderExportHtml(doc)` without font CSS (byte-identical to the §13 golden HTML for the same doc).
+- `POST https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink`,
+  `Content-Type: multipart/related; boundary=<random>`; part 1 `application/json; charset=UTF-8`
+  `{name, mimeType:'application/vnd.google-apps.document', parents?:[folderId]}`; part 2 `text/html; charset=UTF-8` (the HTML bytes).
+  Name: `<title> — <yyyy-mm-dd>` (session start date, UTC). Result `url` = `webViewLink`.
+- Access token expiring within 60 s → refresh first. 401 → refresh → retry once → still 401 (or refresh fails) →
+  `INTEGRATION_AUTH_FAILED` + `needs_reauth`. 429/5xx/network → exponential backoff 1 s, 2 s, max 3 tries.
+
+### 18.8 Logging
+Never logged: access/refresh tokens, client secrets, OAuth `code`, `state`, PKCE verifier, page/Doc content, titles,
+`parentPageId`/`folderId`, provider response bodies. One `info` line per job end: `jobId`, `sessionId`, `destination`,
+`status`, `durationMs`, `errorCode?`, `httpStatus?`. Connect/disconnect: provider + outcome only. A log-capture test runs
+connect → callback → export (both destinations) → disconnect against fake servers and asserts none of those values appear.
+
+### 18.9 Implementation notes (as built; these refine or override the text above)
+- **Pending push:** the runner also pushes the `pending` state when a job is created, so a v3 socket sees `pending` then `done`/`failed`.
+- **v3 only:** `export.job` reaches only sockets that negotiated v3 through `session.start`/`session.resume`; a connected socket that never started a session counts as v2.
+- **Test hooks:** `CreateAppOptions` has `integrationEndpoints`, `integrationsNow`, `integrationsSleep`, `notionGapMs` (not env-configurable).
+- **Empty POST body:** no body and no `Content-Type` is read as `{}`; `include` in the POST body is a JSON array (the GET export route uses a comma list).
+- **Notion 401 without a refresh token:** counts as a failed refresh → `needs_reauth` + `INTEGRATION_AUTH_FAILED`.
+- **Toggle overflow:** a toggle with more than 100 children (or too large) never goes into the create call; the page is created first, the toggle is appended (its id is taken from the LAST appended result, which must be `type: 'toggle'`), then its remaining children are appended to the toggle id. Only toggles take this path. A single text block is also split by serialized size (200 KB), because JSON escapes can grow a character up to 6×.
+- **Ids and links from responses:** page/toggle ids must be UUIDs before they enter a URL path; the result `url` must parse as `https:`; otherwise `EXPORT_FAILED`.
+- **Retry-After cap:** at most 30 s (`MAX_RETRY_AFTER_MS`). A larger value fails the job at once with `EXPORT_FAILED` (retryable, `httpStatus` 429) without sleeping. Numeric seconds and HTTP-date are parsed; anything else waits the 1 s default.
+- **Google 403:** a Drive 403 whose error `reason` is `rateLimitExceeded` or `userRateLimitExceeded` (only the reason is read from at most 64 KB of the body) is treated like 429: backoff 1 s, 2 s, then retryable. Every other 403 is not retryable.
+- **Compare-and-swap:** a token refresh stores its ciphertext, and a `needs_reauth` mark is written, only `WHERE token_ciphertext = <the ciphertext the job read>`. A reconnect (or disconnect) racing a refresh therefore keeps the new connection untouched; the stale job fails with retryable `EXPORT_FAILED` "The connection changed during the export; try again." and nothing is written or marked.
+- **Provider no longer configured:** if the client id/secret of a connected row's provider were removed, `POST …/export/:destination` answers 503 (like connect), and a refresh fails non-retryably (`EXPORT_FAILED`), never with a TypeError.
+- **Unexpected errors:** a non-`ExportError` in a job is logged as `{jobId, errName}` at error level (never the message) and fails the job as retryable `EXPORT_FAILED`.
+- **Redirect base:** `OAUTH_REDIRECT_BASE_URL` (or the `PUBLIC_BASE_URL` fallback) must parse as an http(s) URL; otherwise integrations are disabled with a warn that names the variable, not its value.
+- **Throttle:** the per-user Notion throttle exists only while that user has a Notion job running.
+- **One process only:** OAuth `state` values are kept in memory, so integrations work with a single server process; multi-instance hosting needs shared storage (issue #11).

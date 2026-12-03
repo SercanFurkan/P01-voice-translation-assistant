@@ -13,6 +13,9 @@ import type { PdfRenderer } from './export/pdf-renderer';
 import { collectSecrets, createLogger, type Logger } from './log';
 import { AuthService } from './auth/service';
 import { SqliteUserStore } from './auth/user-store';
+import { ExportJobRunner } from './integrations/jobs';
+import { IntegrationService } from './integrations/service';
+import type { IntegrationEndpointOverrides } from './integrations/endpoints';
 import { openDatabase } from './db/database';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
@@ -35,6 +38,14 @@ export interface CreateAppOptions {
   exportBuilders?: Partial<ExportBuilders>;
   /** WS-level heartbeat tuning (tests). */
   wsHeartbeat?: HeartbeatOptions;
+  /** Provider base URLs (tests point them at fake local servers). Not configurable by env. */
+  integrationEndpoints?: IntegrationEndpointOverrides;
+  /** Clock of the integrations (token expiry, state TTL). Default Date.now. */
+  integrationsNow?: () => number;
+  /** Sleep of the export retries/throttle (tests inject a fake). */
+  integrationsSleep?: (ms: number) => Promise<void>;
+  /** Minimum gap between Notion requests (tests use 0). */
+  notionGapMs?: number;
 }
 
 export interface AppHandle {
@@ -87,7 +98,15 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       rateLimitWindowMs: config.loginRateLimitWindowMs,
     },
   });
-  const context: AppContext = { config, services, log, sessions, store, exports, auth, startedAtMs: Date.now() };
+  const integrations = new IntegrationService({
+    config: config.integrations,
+    db,
+    log: log.child({ component: 'integrations' }),
+    ...(options.integrationEndpoints ? { endpoints: options.integrationEndpoints } : {}),
+    ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
+  });
+  if (!config.integrations.enabled) log.warn(`integrations disabled: ${config.integrations.disabledReason}`);
+  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
@@ -98,6 +117,15 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
 
   const gateway = new WsGateway(context, options.wsHeartbeat ? { heartbeat: options.wsHeartbeat } : {});
   gateway.attach(server);
+  integrations.jobs = new ExportJobRunner({
+    service: integrations,
+    log: log.child({ component: 'export-jobs' }),
+    findSession: (id) => sessions.find(id),
+    notify: (userId, message) => void gateway.sendToUser(userId, message),
+    ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
+    ...(options.integrationsSleep ? { sleep: options.integrationsSleep } : {}),
+    ...(options.notionGapMs !== undefined ? { notionGapMs: options.notionGapMs } : {}),
+  });
 
   try {
     await new Promise<void>((resolve, reject) => {
@@ -131,6 +159,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       log.info('closing: ending sessions');
       await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
       gateway.closeAll('server closing');
+      await Promise.race([integrations.jobs.whenIdle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections();

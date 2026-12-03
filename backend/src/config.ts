@@ -68,6 +68,32 @@ export interface AppConfig {
   speakerNameMinOverlapMs: number;
   /** SPEAKER_NAME_OFFSET_MS: the page's speaking indicator lags the audio by about this much. */
   speakerNameOffsetMs: number;
+  /** OAuth integrations (ARCHITECTURE §18.2). */
+  integrations: IntegrationsConfig;
+}
+
+export interface IntegrationsConfig {
+  /** False without a valid TOKEN_ENCRYPTION_KEY and a redirect base URL: every integration route answers 503. */
+  enabled: boolean;
+  /** Why the integrations are disabled (no values); null when enabled. */
+  disabledReason: string | null;
+  /** 32-byte AES key (decoded). Never logged. Null when disabled. */
+  encryptionKey: Buffer | null;
+  /** Origin without trailing slash the providers redirect back to; null when disabled. */
+  redirectBaseUrl: string | null;
+  notion: { clientId: string; clientSecret: string } | null;
+  google: { clientId: string; clientSecret: string } | null;
+}
+
+/** 32 random bytes as base64 (44 chars) or hex (64 chars); null when it is neither. */
+export function parseEncryptionKey(raw: string | undefined): Buffer | null {
+  const v = raw?.trim() ?? '';
+  if (/^[0-9a-fA-F]{64}$/.test(v)) return Buffer.from(v, 'hex');
+  if (/^[A-Za-z0-9+/]{43}=$/.test(v)) {
+    const key = Buffer.from(v, 'base64');
+    return key.length === 32 ? key : null;
+  }
+  return null;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
@@ -113,6 +139,41 @@ export function defaultAllowedOrigins(port: number): string[] {
     origins.push(`http://localhost${suffix}`, `http://127.0.0.1${suffix}`, `http://[::1]${suffix}`);
   }
   return [...new Set(origins)];
+}
+
+const DISABLED_INTEGRATIONS: IntegrationsConfig = {
+  enabled: false,
+  disabledReason: null,
+  encryptionKey: null,
+  redirectBaseUrl: null,
+  notion: null,
+  google: null,
+};
+
+function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.host !== '';
+  } catch {
+    return false;
+  }
+}
+
+function parseIntegrations(env: Env, publicBaseUrl: string | null): IntegrationsConfig {
+  const key = parseEncryptionKey(env.TOKEN_ENCRYPTION_KEY);
+  const explicit = !blank(env.OAUTH_REDIRECT_BASE_URL);
+  const base = explicit ? env.OAUTH_REDIRECT_BASE_URL!.trim().replace(/\/+$/, '') : publicBaseUrl;
+  const pair = (id: string, secret: string): { clientId: string; clientSecret: string } | null =>
+    blank(env[id]) || blank(env[secret]) ? null : { clientId: env[id]!.trim(), clientSecret: env[secret]!.trim() };
+  const notion = pair('NOTION_CLIENT_ID', 'NOTION_CLIENT_SECRET');
+  const google = pair('GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET');
+  if (!key) return { ...DISABLED_INTEGRATIONS, disabledReason: 'TOKEN_ENCRYPTION_KEY missing or invalid', notion, google };
+  if (!base) return { ...DISABLED_INTEGRATIONS, disabledReason: 'OAUTH_REDIRECT_BASE_URL missing', notion, google };
+  if (!isHttpUrl(base)) {
+    const name = explicit ? 'OAUTH_REDIRECT_BASE_URL' : 'PUBLIC_BASE_URL';
+    return { ...DISABLED_INTEGRATIONS, disabledReason: `${name} is not a valid http(s) URL`, notion, google };
+  }
+  return { enabled: true, disabledReason: null, encryptionKey: key, redirectBaseUrl: base, notion, google };
 }
 
 /** Parse and validate env into an AppConfig. Works with an empty env (all defaults). */
@@ -210,8 +271,10 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     speakerNameMinShare: fraction('SPEAKER_NAME_MIN_SHARE', 0.6),
     speakerNameMinOverlapMs: int('SPEAKER_NAME_MIN_OVERLAP_MS', 20_000, 0, 3_600_000),
     speakerNameOffsetMs: int('SPEAKER_NAME_OFFSET_MS', 500, -5000, 5000),
+    integrations: DISABLED_INTEGRATIONS,
   };
 
   if (problems.length > 0) throw new ConfigError(problems);
+  config.integrations = parseIntegrations(env, config.publicBaseUrl);
   return config;
 }

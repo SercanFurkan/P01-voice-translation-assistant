@@ -70,6 +70,16 @@ export class WsGateway {
     this.wss.close();
   }
 
+  /**
+   * Push a server message to every open protocol-v3 connection of `userId` (export job updates, ARCHITECTURE §18.5).
+   * v2 connections and other users never see it. Returns how many sockets received it.
+   */
+  sendToUser(userId: string, message: ServerMessageV3): number {
+    let sent = 0;
+    for (const c of this.connections) if (c.deliverToUser(userId, message)) sent++;
+    return sent;
+  }
+
   get connectionCount(): number {
     return this.connections.size;
   }
@@ -158,6 +168,13 @@ class Connection implements ClientSink {
     const out = this.version === 3 ? message : toV2(message);
     if (out === null) return;
     this.ws.send(JSON.stringify(out));
+  }
+
+  /** True when the message was written: the cookie/token user is `userId`, the socket speaks v3 and is open. */
+  deliverToUser(userId: string, message: ServerMessageV3): boolean {
+    if (this.auth.user?.id !== userId || this.version !== 3 || this.ws.readyState !== this.ws.OPEN) return false;
+    this.send(message);
+    return true;
   }
 
   close(code: number, reason: string): void {
