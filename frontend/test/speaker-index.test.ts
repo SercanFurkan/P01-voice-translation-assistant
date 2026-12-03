@@ -105,7 +105,7 @@ describe('checkSpeakerName', () => {
   });
 
   it('refuses bidi control characters', () => {
-    expect(checkSpeakerName('Ay‮şe')).toEqual({ ok: false, error: 'bad-chars' });
+    expect(checkSpeakerName('Ay\u202Eşe')).toEqual({ ok: false, error: 'bad-chars' });
   });
 });
 

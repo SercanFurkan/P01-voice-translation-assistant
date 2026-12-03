@@ -118,7 +118,7 @@ export function buildSpeakerIndex(speakers: readonly Speaker[], previous?: Speak
 export type NameCheck = { ok: true; value: string | null } | { ok: false; error: 'too-long' | 'bad-chars' };
 
 /** Bidi controls are refused by the server (§17.5 name rules). */
-const BIDI_CONTROLS = /[‪-‮⁦-⁩]/;
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/;
 
 /** Trims; empty resets (null); more than 60 characters (code points) is refused. */
 export function checkSpeakerName(input: string): NameCheck {
