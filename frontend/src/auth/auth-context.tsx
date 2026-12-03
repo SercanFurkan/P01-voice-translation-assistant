@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { onUnauthorized } from '../net/http';
 import type { AuthMode } from './auth-mode';
 import type { AuthService, LoginInput, SignupInput, User } from './auth-service';
 import { MockAuthService } from './mock-auth';
@@ -38,6 +39,10 @@ export function AuthProvider({ service, mode, children }: AuthProviderProps) {
       active = false;
     };
   }, [service]);
+
+  // Any 401 from the API means the login is gone: dropping the user makes RequireAuth send
+  // them to /login?next=<current route>, and login brings them back.
+  useEffect(() => onUnauthorized(() => setUser(null)), []);
 
   const signup = useCallback(async (input: SignupInput) => {
     const u = await serviceRef.current.signup(input);
