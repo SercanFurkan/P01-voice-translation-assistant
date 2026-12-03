@@ -2,8 +2,10 @@ import { useId, useState } from 'react';
 import type { SpeakerId } from '@p01/shared';
 import { Button } from '../components/Button';
 import { Dialog } from '../components/Dialog';
+import { Icon } from '../components/Icon';
 import { copy } from '../copy/copy';
 import type { ResolvedSpeaker } from './speaker-index';
+import '../meeting/setup.css'; // .sf-select chevron pattern
 import './speakers.css';
 
 export interface MergeDialogProps {
@@ -36,23 +38,26 @@ export function MergeDialog({ from, targets, onConfirm, onCancel }: MergeDialogP
   return (
     <Dialog open role="alertdialog" title={copy.speakers.mergeTitle} onCancel={pending ? () => undefined : onCancel}>
       <div className="spkmerge">
-        <div className="mn-field">
+        <div className="mn-field sf-select">
           <label className="mn-field__label" htmlFor={selectId}>
             {copy.speakers.mergeInto}
           </label>
-          <select
-            id={selectId}
-            className="spkmerge__select"
-            value={target?.id ?? ''}
-            disabled={pending}
-            onChange={(event) => setInto(event.target.value)}
-          >
-            {targets.map((speaker) => (
-              <option key={speaker.id} value={speaker.id}>
-                {speaker.name}
-              </option>
-            ))}
-          </select>
+          <div className="mn-field__control">
+            <select
+              id={selectId}
+              className="mn-field__input sf-select__input"
+              value={target?.id ?? ''}
+              disabled={pending}
+              onChange={(event) => setInto(event.target.value)}
+            >
+              {targets.map((speaker) => (
+                <option key={speaker.id} value={speaker.id}>
+                  {speaker.name}
+                </option>
+              ))}
+            </select>
+            <Icon name="chevron-down" size={18} className="sf-select__chevron" />
+          </div>
         </div>
         {target ? <p>{copy.speakers.mergeBody(from.name, target.name)}</p> : null}
         <p className="spkmerge__warning">{copy.speakers.mergePermanent}</p>

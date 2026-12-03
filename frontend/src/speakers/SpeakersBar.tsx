@@ -76,7 +76,7 @@ function RenameForm({
         <input
           ref={input}
           id={inputId}
-          className="spkedit__input"
+          className="mn-field__input spkedit__input"
           type="text"
           value={draft}
           placeholder={speaker.name}

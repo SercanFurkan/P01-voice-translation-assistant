@@ -1,7 +1,7 @@
 /*
  * Speaker colours: eight fixed hues drawn from the Ember palette (warm brown, teal accent, plus cool
  * counterweights). Each is used as label text, so each must stay >= 4.5:1 (WCAG AA) on the transcript
- * surface (#FFF9F5 readable glass, #F4EBE5 surface). Measured: light 5.2 to 7.0; dark 7.7 to 11.3 on #181A15.
+ * surface (#FFF9F5 readable glass, #F4EBE5 surface). The app has a single (light) theme.
  */
 :root {
   --speaker-1: #9a4a12;
@@ -12,16 +12,6 @@
   --speaker-6: #1f639a;
   --speaker-7: #b0361c;
   --speaker-8: #5a6370;
-}
-:root[data-theme='dark'] {
-  --speaker-1: #e8a66b;
-  --speaker-2: #5fd0ba;
-  --speaker-3: #b2a8f5;
-  --speaker-4: #f08fa8;
-  --speaker-5: #b5d36b;
-  --speaker-6: #7fbceb;
-  --speaker-7: #f59a84;
-  --speaker-8: #b4bcc8;
 }
 
 .spk-label {
@@ -55,9 +45,10 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
-/* A draft line may still change speaker: keep the label quieter until the sentence is final. */
-.ts-row[data-state='partial'] .spk-label {
-  opacity: 0.7;
+/* A draft line may still change speaker: the dot is hollow until the sentence is final (text keeps full contrast). */
+.ts-row[data-state='partial'] .spk-dot {
+  background: transparent;
+  box-shadow: inset 0 0 0 2px var(--spk);
 }
 
 /* ---------- speakers bar ---------- */
@@ -97,7 +88,7 @@
   padding: 0 var(--space-2);
   border: 1px solid var(--glass-border);
   border-radius: var(--radius-sm);
-  font-size: 0.6875rem;
+  font-size: 0.75rem;
 }
 .spkbar__action {
   min-height: 32px;
@@ -142,16 +133,11 @@
   font-size: 0.75rem;
   font-weight: 600;
 }
+/* Layout only: the look comes from .mn-field__input. */
 .spkedit__input {
   flex: 1 1 10rem;
   min-width: 0;
   min-height: 36px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-text);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
-  color: var(--color-text);
-  font: inherit;
 }
 .spkedit__error {
   margin: 0;
@@ -169,15 +155,6 @@
 .spkmerge {
   display: grid;
   gap: var(--space-4);
-}
-.spkmerge__select {
-  min-height: 44px;
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-text);
-  border-radius: var(--radius-sm);
-  background: var(--color-bg);
-  color: var(--color-text);
-  font: inherit;
 }
 .spkmerge__warning {
   margin: 0;

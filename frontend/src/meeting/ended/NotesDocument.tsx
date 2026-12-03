@@ -1,6 +1,6 @@
 import { useId } from 'react';
 import type { ActionItem, MeetingNotes, NoteItem } from '@p01/shared';
-import { copy } from '../../copy/copy';
+import { copy, UI_LANG } from '../../copy/copy';
 import { ownerLabel, speakerNames, type SpeakerIndex } from '../../speakers/speaker-index';
 import { useSpeakerIndex } from '../../speakers/speakers-context';
 import { readKeywords } from './PrintNotes';
@@ -70,9 +70,9 @@ function ActionItems({
     <table className="nd-actions" aria-labelledby={labelledBy} lang={lang}>
       <thead>
         <tr>
-          <th scope="col">{copy.notes.owner}</th>
-          <th scope="col">{copy.notes.task}</th>
-          <th scope="col">{copy.notes.due}</th>
+          <th scope="col" lang={UI_LANG}>{copy.notes.owner}</th>
+          <th scope="col" lang={UI_LANG}>{copy.notes.task}</th>
+          <th scope="col" lang={UI_LANG}>{copy.notes.due}</th>
         </tr>
       </thead>
       <tbody>
@@ -109,7 +109,7 @@ export function NotesDocument({ notes, compact }: NotesDocumentProps) {
       ) : null}
       {notes.overview ? (
         <section className="nd-section">
-          {!compact ? <h4>Summary</h4> : null}
+          {!compact ? <h4 lang={UI_LANG}>Summary</h4> : null}
           <p className="nd-overview" lang={lang} dir="auto">
             {notes.overview}
           </p>
@@ -127,13 +127,13 @@ export function NotesDocument({ notes, compact }: NotesDocumentProps) {
 
       {notes.keyPoints.length > 0 ? (
         <section className="nd-section">
-          <h4>{copy.notes.keyPoints}</h4>
+          <h4 lang={UI_LANG}>{copy.notes.keyPoints}</h4>
           <ItemList items={notes.keyPoints} lang={lang} speakers={speakers} />
         </section>
       ) : null}
 
       <section className="nd-section">
-        <h4>{copy.notes.decisions}</h4>
+        <h4 lang={UI_LANG}>{copy.notes.decisions}</h4>
         {notes.decisions.length === 0 ? (
           <p className="nd-empty">{copy.notes.noDecisions}</p>
         ) : (
@@ -142,7 +142,7 @@ export function NotesDocument({ notes, compact }: NotesDocumentProps) {
       </section>
 
       <section className="nd-section">
-        <h4 id={actionsTitleId}>{copy.notes.actionItems}</h4>
+        <h4 id={actionsTitleId} lang={UI_LANG}>{copy.notes.actionItems}</h4>
         {notes.actionItems.length === 0 ? (
           <p className="nd-empty">{copy.notes.noActions}</p>
         ) : (
@@ -157,7 +157,7 @@ export function NotesDocument({ notes, compact }: NotesDocumentProps) {
       </section>
 
       <section className="nd-section">
-        <h4>{copy.notes.openQuestions}</h4>
+        <h4 lang={UI_LANG}>{copy.notes.openQuestions}</h4>
         {notes.openQuestions.length === 0 ? (
           <p className="nd-empty">{copy.notes.noOpenQuestions}</p>
         ) : (

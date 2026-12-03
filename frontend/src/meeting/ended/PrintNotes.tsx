@@ -1,7 +1,7 @@
 import { createPortal } from 'react-dom';
 import type { MeetingNotes, TranscriptSegment } from '@p01/shared';
 import { Logo } from '../../components/Logo';
-import { copy } from '../../copy/copy';
+import { copy, UI_LANG } from '../../copy/copy';
 import { ownerLabel, speakerNames, type SpeakerIndex } from '../../speakers/speaker-index';
 import { useSpeakerIndex } from '../../speakers/speakers-context';
 import { formatClock } from '../../state/session-store';
@@ -52,7 +52,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
     <div className="pn-notes" lang={lang}>
       {notes.overview ? (
         <section className="pn-section">
-          <h2>Summary</h2>
+          <h2 lang={UI_LANG}>Summary</h2>
           <p dir="auto">{notes.overview}</p>
           {keywords.length > 0 ? (
             <ul className="pn-chips" aria-label="Keywords">
@@ -68,7 +68,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
 
       {notes.keyPoints.length > 0 ? (
         <section className="pn-section">
-          <h2>Key points</h2>
+          <h2 lang={UI_LANG}>Key points</h2>
           <ul className="pn-list">
             {notes.keyPoints.map((item, index) => (
               <li key={index} dir="auto">
@@ -80,7 +80,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
       ) : null}
 
       <section className="pn-section">
-        <h2>{copy.notes.decisions}</h2>
+        <h2 lang={UI_LANG}>{copy.notes.decisions}</h2>
         {notes.decisions.length === 0 ? (
           <p className="pn-empty">{copy.notes.noDecisions}</p>
         ) : (
@@ -95,16 +95,16 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
       </section>
 
       <section className="pn-section">
-        <h2>{copy.notes.actionItems}</h2>
+        <h2 lang={UI_LANG}>{copy.notes.actionItems}</h2>
         {notes.actionItems.length === 0 ? (
           <p className="pn-empty">{copy.notes.noActions}</p>
         ) : (
           <table className="pn-actions">
             <thead>
               <tr>
-                <th scope="col">{copy.notes.owner}</th>
-                <th scope="col">{copy.notes.task}</th>
-                <th scope="col">{copy.notes.due}</th>
+                <th scope="col" lang={UI_LANG}>{copy.notes.owner}</th>
+                <th scope="col" lang={UI_LANG}>{copy.notes.task}</th>
+                <th scope="col" lang={UI_LANG}>{copy.notes.due}</th>
               </tr>
             </thead>
             <tbody>
@@ -121,7 +121,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
       </section>
 
       <section className="pn-section">
-        <h2>{copy.notes.openQuestions}</h2>
+        <h2 lang={UI_LANG}>{copy.notes.openQuestions}</h2>
         {notes.openQuestions.length === 0 ? (
           <p className="pn-empty">{copy.notes.noOpenQuestions}</p>
         ) : (
@@ -176,7 +176,7 @@ export function PrintNotes({ notes, segments, languages, startedAt, durationMs }
       )}
 
       <section className="pn-section pn-transcript">
-        <h2>Transcript</h2>
+        <h2 lang={UI_LANG}>Transcript</h2>
         {segments.length === 0 ? (
           <p className="pn-empty">{copy.transcript.emptyEnded}</p>
         ) : (

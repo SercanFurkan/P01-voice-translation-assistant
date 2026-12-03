@@ -104,7 +104,7 @@ describe('buildNotesMarkdown', () => {
     const md = buildNotesMarkdown({ notes: arabic, segments: [] });
     expect(md).toContain('# خطة الإطلاق');
     expect(md).toContain('اتفق الفريق على موعد الإطلاق.');
-    expect(md).not.toMatch(/[‎‏‪-‮]/);
+    expect(md).not.toMatch(/[\u200E\u200F\u202A-\u202E]/);
   });
 
   it('escapes special characters in notes text', () => {
