@@ -1,0 +1,48 @@
+{
+  "text": "Sürüm planlaması",
+  "blocks": [
+    {
+      "type": "header",
+      "text": {
+        "type": "plain_text",
+        "text": "Sürüm planlaması",
+        "emoji": false
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Özet*\nEkip cuma günü yayına çıkmayı kararlaştırdı.\nDokümantasyon hâlâ açık."
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Kararlar*\n• Sürüm 2 cuma günü yayınlanacak"
+      }
+    },
+    {
+      "type": "section",
+      "text": {
+        "type": "mrkdwn",
+        "text": "*Takip işleri*\n• *Ahmet* — Kılavuzu | dokümanı güncelle — 2026-11-27\n• *Belirtilmedi* — Notları gönder — Belirtilmedi"
+      }
+    },
+    {
+      "type": "actions",
+      "elements": [
+        {
+          "type": "button",
+          "text": {
+            "type": "plain_text",
+            "text": "Open in Minuvo",
+            "emoji": false
+          },
+          "url": "https://app.example.com/app/sessions/7f3c9a1b-0000-4000-8000-000000000001"
+        }
+      ]
+    }
+  ]
+}

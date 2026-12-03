@@ -52,6 +52,8 @@ export interface SessionDeps {
   services: SpeechServices;
   log: Logger;
   store: SessionStore;
+  /** Primary final notes ready: `view` builds the session view lazily. Errors are logged, never thrown into the session. */
+  onPrimaryNotesReady?: (event: { sessionId: string; ownerId: string | null; notes: MeetingNotes; view: () => SessionView }) => void;
   /** Override the end-flow time limits (tests). */
   timeouts?: Partial<{
     sttEndMs: number;
@@ -215,6 +217,13 @@ export class Session {
       appConfig: deps.config,
       log: this.log,
       totals: this.notesUsage,
+      onPrimaryReady: (notes) => {
+        try {
+          deps.onPrimaryNotesReady?.({ sessionId: this.id, ownerId: this.ownerId, notes, view: () => this.view() });
+        } catch (err) {
+          this.log.error('primary notes hook failed', { err });
+        }
+      },
     });
     this.liveScheduler =
       !restore && this.config.liveNotes

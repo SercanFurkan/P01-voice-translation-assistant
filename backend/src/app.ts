@@ -81,7 +81,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const store = new SessionStore(config.dataDir, log, {
     onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
   });
-  const sessions: SessionManager = new SessionManager({ config, services, log, store });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -114,7 +114,9 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     db,
     integrations,
     log: log.child({ component: 'share' }),
+    config,
     now: options.integrationsNow ?? Date.now,
+    sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     ...(options.egress ? { egress: options.egress } : {}),
   });
   const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, share, startedAtMs: Date.now() };

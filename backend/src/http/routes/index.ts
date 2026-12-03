@@ -11,6 +11,7 @@ import { registerSpeakerRoutes } from './speakers';
 import { registerIntegrationRoutes } from './integrations';
 import { registerExportJobRoutes } from './export-jobs';
 import { registerDestinationRoutes } from './destinations';
+import { registerShareRoutes } from './share';
 
 export function registerRoutes(router: Router): void {
   registerHealthRoute(router);
@@ -25,4 +26,5 @@ export function registerRoutes(router: Router): void {
   registerIntegrationRoutes(router);
   registerExportJobRoutes(router);
   registerDestinationRoutes(router);
+  registerShareRoutes(router);
 }

@@ -1,4 +1,4 @@
-import type { ExportDestination, ExportInclude, ExportJob, ExportJobUpdateMessage, LanguageCode } from '@p01/shared';
+import type { ExportDestination, ExportInclude, ExportJob, ExportJobUpdateMessage, JobDestination, LanguageCode } from '@p01/shared';
 import { buildExportDocument } from '../export/doc-model';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
@@ -39,6 +39,18 @@ export interface ExportJobRunnerOptions {
 
 export const MAX_PENDING_JOBS_PER_USER = 3;
 
+/** A job of any kind: what to show (`destination`) and what to run. `run` throws ExportError for expected failures. */
+export interface JobTask {
+  userId: string;
+  sessionId: string;
+  destination: JobDestination;
+  run: (jobId: string) => Promise<{ url?: string }>;
+}
+
+interface QueuedJob extends JobTask {
+  jobId: string;
+}
+
 export function toExportJob(row: ExportJobRow): ExportJob {
   return {
     jobId: row.id,
@@ -57,7 +69,7 @@ export function toExportJob(row: ExportJobRow): ExportJob {
  * the owner's v3 connections. Jobs do not survive a restart (pending → failed at startup).
  */
 export class ExportJobRunner {
-  private readonly queue: ExportJobParams[] = [];
+  private readonly queue: QueuedJob[] = [];
   private active = 0;
   /** Notion throttle of a user, kept only while that user has a Notion job running. */
   private readonly throttles = new Map<string, { throttle: Throttle; users: number }>();
@@ -72,12 +84,23 @@ export class ExportJobRunner {
 
   /** Persists a new pending job, announces it and queues it. */
   submit(params: Omit<ExportJobParams, 'jobId'>): ExportJob {
-    const row = this.options.service.jobStore.create({ userId: params.userId, sessionId: params.sessionId, destination: params.destination, now: this.now() });
+    return this.submitTask({
+      userId: params.userId,
+      sessionId: params.sessionId,
+      destination: params.destination,
+      run: () => this.execute(params as ExportJobParams),
+    });
+  }
+
+  /** Persists a new pending job of any kind (email, Slack, webhook, …), announces it and queues it. */
+  submitTask(task: JobTask): ExportJob {
+    const row = this.options.service.jobStore.create({ userId: task.userId, sessionId: task.sessionId, destination: task.destination, now: this.now() });
     this.push(row);
-    this.queue.push({ ...params, jobId: row.id });
+    this.queue.push({ ...task, jobId: row.id });
     this.pump();
     return toExportJob(row);
   }
+
 
   /** Resolves when nothing is queued or running (tests). */
   whenIdle(): Promise<void> {
@@ -144,15 +167,15 @@ export class ExportJobRunner {
     return client.exportDocument(doc, { startedAt: view.startedAt, ...(p.folderId ? { folderId: p.folderId } : {}) });
   }
 
-  private async run(p: ExportJobParams): Promise<void> {
+  private async run(p: QueuedJob): Promise<void> {
     const { jobStore } = this.options.service;
     const started = this.now();
     let errorCode: string | undefined;
     let httpStatus: number | undefined;
     let status: 'done' | 'failed' = 'done';
     try {
-      const { url } = await this.execute(p);
-      jobStore.markDone(p.jobId, url, this.now());
+      const { url } = await p.run(p.jobId);
+      jobStore.markDone(p.jobId, url ?? null, this.now());
     } catch (err) {
       status = 'failed';
       if (!(err instanceof ExportError)) {

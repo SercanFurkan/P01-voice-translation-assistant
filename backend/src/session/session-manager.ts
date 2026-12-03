@@ -4,7 +4,7 @@ import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
 import type { SessionStore } from '../storage/session-store';
-import { Session, type SpeakerChangeResult } from './session';
+import { Session, type SessionDeps, type SpeakerChangeResult } from './session';
 import type { SessionView } from './view';
 import type { ClientSink } from './types';
 
@@ -18,6 +18,8 @@ export interface SessionManagerDeps {
   store: SessionStore;
   /** How long ended sessions stay in memory (REST falls back to disk afterwards). Default 1 h. */
   retentionMs?: number;
+  /** Called when the primary final notes of a session become ready (auto share, ARCHITECTURE §19.5). */
+  onPrimaryNotesReady?: SessionDeps['onPrimaryNotesReady'];
 }
 
 export const ENDED_SESSION_RETENTION_MS = 3_600_000;
