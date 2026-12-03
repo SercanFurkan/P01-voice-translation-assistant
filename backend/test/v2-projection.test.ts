@@ -6,6 +6,7 @@ import {
   type ServerMessageV3,
   type ServiceModes,
   type SpeakersUpdateMessage,
+  type ExportJobUpdateMessage,
   type TranscriptSegment,
 } from '@p01/shared';
 import { toV2 } from '../src/ws/v2-projection';
