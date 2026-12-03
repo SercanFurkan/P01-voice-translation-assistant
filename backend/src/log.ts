@@ -7,6 +7,9 @@ export const REDACTED = '[REDACTED]';
 /** Field names whose values are never logged. */
 const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|bearer|cookie|salt|pairing[_-]?code)/i;
 
+/** Sharing data (ARCHITECTURE §19.7): recipients, destination URLs and signatures are never logged. `to` only as an exact key. */
+const SHARE_KEY_RE = /^(recipients?|e-?mails?|to|webhook_?url|destination_?url|signatures?)$/i;
+
 /** Plain usage counters (numbers only) that merely contain the word "token". */
 const TOKEN_COUNT_KEY_RE = /^(input|output)Tokens$/;
 
@@ -21,8 +24,29 @@ export function collectSecrets(env: Env): string[] {
   for (const [name, value] of Object.entries(env)) {
     if (value && value.length >= MIN_SECRET_LENGTH && SECRET_ENV_RE.test(name)) out.push(value);
   }
+  // SMTP_URL does not match the secret-name pattern, but it carries credentials: scrub the URL and its password.
+  const smtp = env.SMTP_URL?.trim();
+  if (smtp) {
+    out.push(smtp);
+    try {
+      const u = new URL(smtp);
+      for (const part of [u.password, safeDecode(u.password), u.username, safeDecode(u.username)]) {
+        if (part.length >= MIN_SECRET_LENGTH && !out.includes(part)) out.push(part);
+      }
+    } catch {
+      /* not a URL: the whole value is already scrubbed */
+    }
+  }
   // Longest first so overlapping secrets are scrubbed completely.
   return out.sort((a, b) => b.length - a.length);
+}
+
+function safeDecode(v: string): string {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
 }
 
 export type LogFields = Record<string, unknown>;
@@ -73,7 +97,7 @@ export function redactValue(value: unknown, secrets: readonly string[], seen = n
   if (Array.isArray(value)) return value.map((v) => redactValue(v, secrets, seen, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = SECRET_KEY_RE.test(k) && !(TOKEN_COUNT_KEY_RE.test(k) && typeof v === 'number') ? REDACTED : redactValue(v, secrets, seen, depth + 1);
+    out[k] = (SECRET_KEY_RE.test(k) || SHARE_KEY_RE.test(k)) && !(TOKEN_COUNT_KEY_RE.test(k) && typeof v === 'number') ? REDACTED : redactValue(v, secrets, seen, depth + 1);
   }
   return out;
 }

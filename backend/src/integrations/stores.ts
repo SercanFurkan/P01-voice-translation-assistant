@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { ErrorCode, ExportDestination, ExportJobStatus, IntegrationProvider, IntegrationStatus } from '@p01/shared';
+import type { ErrorCode, ExportJobStatus, JobDestination, IntegrationProvider, IntegrationStatus } from '@p01/shared';
 import type { Database } from '../db/database';
 
 export interface IntegrationRow {
@@ -87,7 +87,7 @@ export interface ExportJobRow {
   id: string;
   userId: string;
   sessionId: string;
-  destination: ExportDestination;
+  destination: JobDestination;
   status: ExportJobStatus;
   url: string | null;
   errorCode: ErrorCode | null;
@@ -103,7 +103,7 @@ function toJob(row: Record<string, unknown> | undefined): ExportJobRow | null {
     id: str(row.id),
     userId: str(row.user_id),
     sessionId: str(row.session_id),
-    destination: str(row.destination) as ExportDestination,
+    destination: str(row.destination) as JobDestination,
     status: str(row.status) as ExportJobStatus,
     url: row.url === null ? null : str(row.url),
     errorCode: row.error_code === null ? null : (str(row.error_code) as ErrorCode),
@@ -119,7 +119,7 @@ export const RESTART_MESSAGE = 'Interrupted by a server restart.';
 export class ExportJobStore {
   constructor(private readonly db: Database) {}
 
-  create(input: { userId: string; sessionId: string; destination: ExportDestination; now: number }): ExportJobRow {
+  create(input: { userId: string; sessionId: string; destination: JobDestination; now: number }): ExportJobRow {
     const id = randomUUID();
     this.db
       .prepare("INSERT INTO export_jobs (id, user_id, session_id, destination, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'pending', ?, ?)")
@@ -131,11 +131,21 @@ export class ExportJobStore {
     return toJob(this.db.prepare('SELECT * FROM export_jobs WHERE id = ?').get(id));
   }
 
+  /** Pending Notion, Google Docs and email jobs: what the 3-job cap of §18.5 counts. Slack/webhook deliveries have their own runner. */
+  countPendingExports(userId: string): number {
+    return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending' AND destination IN ('notion', 'google-docs', 'email')").get(userId)?.n);
+  }
+
+  /** Queued + running Slack/webhook deliveries of a user (§19.8 cap). */
+  countPendingDeliveries(userId: string): number {
+    return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending' AND destination IN ('webhook', 'slack_webhook')").get(userId)?.n);
+  }
+
   countPending(userId: string): number {
     return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending'").get(userId)?.n);
   }
 
-  markDone(id: string, url: string, now: number): void {
+  markDone(id: string, url: string | null, now: number): void {
     this.db.prepare("UPDATE export_jobs SET status = 'done', url = ?, updated_at = ? WHERE id = ?").run(url, now, id);
   }
 
@@ -150,6 +160,9 @@ export class ExportJobStore {
     const res = this.db
       .prepare("UPDATE export_jobs SET status = 'failed', error_code = 'EXPORT_FAILED', error_message = ?, retryable = 1, updated_at = ? WHERE status = 'pending'")
       .run(RESTART_MESSAGE, now);
+    // Sharing rows of those jobs can never finish either; a pending email row would use up a limit for ever (§19.3).
+    this.db.prepare("UPDATE email_sends SET status = 'failed', updated_at = ? WHERE status = 'pending'").run(now);
+    this.db.prepare("UPDATE share_deliveries SET status = 'failed', updated_at = ? WHERE status = 'pending'").run(now);
     return Number(res.changes);
   }
 }

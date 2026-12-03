@@ -1,0 +1,29 @@
+Sürüm planlaması
+================
+
+Toplantı notları · 2026-11-20 14:03 · Süre 00:42:10 · Türkçe (tr) ⇄ English (en) · claude-opus-5-5
+
+ÖZET
+Ekip cuma günü yayına çıkmayı kararlaştırdı.
+Dokümantasyon hâlâ açık.
+
+ÖNE ÇIKANLAR
+- Testler tamamlandı [00:00:05]
+- Kritik hata yok
+
+KARARLAR
+- Sürüm 2 cuma günü yayınlanacak [00:00:05]
+
+TAKIP IŞLERI
+- Ahmet — Kılavuzu | dokümanı güncelle — 2026-11-27
+- Belirtilmedi — Notları gönder — Belirtilmedi
+
+AÇIK SORULAR
+- Avrupa lansmanı aynı gün mü? [01:02:20]
+
+Ekler: notes-tr.md
+
+--
+Ana <Demir> tarafından Minuvo ile gönderildi
+Kayıt bildirimi sürümü: 2026-11-1
+Kötüye kullanımı bildir: https://app.example.com/report-misuse

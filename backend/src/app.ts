@@ -16,6 +16,9 @@ import { SqliteUserStore } from './auth/user-store';
 import { ExportJobRunner } from './integrations/jobs';
 import { IntegrationService } from './integrations/service';
 import type { IntegrationEndpointOverrides } from './integrations/endpoints';
+import { ShareService } from './share/service';
+import type { EgressOptions } from './share/egress';
+import { SmtpEmailSender, type EmailSender } from './share/email/sender';
 import { openDatabase } from './db/database';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
@@ -46,6 +49,10 @@ export interface CreateAppOptions {
   integrationsSleep?: (ms: number) => Promise<void>;
   /** Minimum gap between Notion requests (tests use 0). */
   notionGapMs?: number;
+  /** Egress guard options of webhook deliveries. Tests allow plain http to 127.0.0.1 and inject a resolver; never from env. */
+  egress?: EgressOptions;
+  /** Email sender (tests inject a mock). Default: SMTP from SMTP_URL, or none (email disabled). */
+  emailSender?: EmailSender;
 }
 
 export interface AppHandle {
@@ -77,7 +84,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const store = new SessionStore(config.dataDir, log, {
     onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
   });
-  const sessions: SessionManager = new SessionManager({ config, services, log, store });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -105,8 +112,22 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.integrationEndpoints ? { endpoints: options.integrationEndpoints } : {}),
     ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
   });
+  if (config.sharing.emailDisabledReason) log.warn(`email disabled: ${config.sharing.emailDisabledReason}`);
   if (!config.integrations.enabled) log.warn(`integrations disabled: ${config.integrations.disabledReason}`);
-  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, startedAtMs: Date.now() };
+  const share = new ShareService({
+    db,
+    integrations,
+    log: log.child({ component: 'share' }),
+    config,
+    exports,
+    auth,
+    findSession: (id) => sessions.find(id),
+    emailSender: options.emailSender ?? (config.sharing.emailEnabled ? new SmtpEmailSender(config.sharing.smtpUrl!) : null),
+    now: options.integrationsNow ?? Date.now,
+    sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
+    ...(options.egress ? { egress: options.egress } : {}),
+  });
+  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, share, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
@@ -126,6 +147,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.integrationsSleep ? { sleep: options.integrationsSleep } : {}),
     ...(options.notionGapMs !== undefined ? { notionGapMs: options.notionGapMs } : {}),
   });
+  // Slack/webhook deliveries sleep between retries, so they get their own slots (§19.8): 4 running, 2 per user.
+  integrations.deliveryJobs = new ExportJobRunner({
+    service: integrations,
+    log: log.child({ component: 'export-jobs' }),
+    findSession: (id) => sessions.find(id),
+    notify: (userId, message) => void gateway.sendToUser(userId, message),
+    concurrency: 4,
+    perUserLimit: 2,
+    ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
+    ...(options.integrationsSleep ? { sleep: options.integrationsSleep } : {}),
+  });
+  integrations.jobs.peers.push(integrations.deliveryJobs);
 
   try {
     await new Promise<void>((resolve, reject) => {

@@ -1,4 +1,4 @@
-import type { ExportDestination, ExportInclude, ExportJob, ExportJobUpdateMessage, LanguageCode } from '@p01/shared';
+import type { ExportDestination, ExportInclude, ExportJob, ExportJobUpdateMessage, JobDestination, LanguageCode } from '@p01/shared';
 import { buildExportDocument } from '../export/doc-model';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
@@ -31,6 +31,8 @@ export interface ExportJobRunnerOptions {
   /** Pushes to the owner's v3 connections. */
   notify: (userId: string, message: ExportJobUpdateMessage) => void;
   concurrency?: number;
+  /** At most this many running jobs of one user (others of that user wait; other users' jobs may overtake). Default: unlimited. */
+  perUserLimit?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Minimum gap between Notion requests of one user (§18.6). Default 334 ms. */
@@ -38,6 +40,18 @@ export interface ExportJobRunnerOptions {
 }
 
 export const MAX_PENDING_JOBS_PER_USER = 3;
+
+/** A job of any kind: what to show (`destination`) and what to run. `run` throws ExportError for expected failures. */
+export interface JobTask {
+  userId: string;
+  sessionId: string;
+  destination: JobDestination;
+  run: (jobId: string) => Promise<{ url?: string }>;
+}
+
+interface QueuedJob extends JobTask {
+  jobId: string;
+}
 
 export function toExportJob(row: ExportJobRow): ExportJob {
   return {
@@ -57,8 +71,11 @@ export function toExportJob(row: ExportJobRow): ExportJob {
  * the owner's v3 connections. Jobs do not survive a restart (pending → failed at startup).
  */
 export class ExportJobRunner {
-  private readonly queue: ExportJobParams[] = [];
+  private readonly queue: QueuedJob[] = [];
   private active = 0;
+  private readonly activeByUser = new Map<string, number>();
+  /** Runners sharing the job store whose work `whenIdle` also waits for. */
+  readonly peers: ExportJobRunner[] = [];
   /** Notion throttle of a user, kept only while that user has a Notion job running. */
   private readonly throttles = new Map<string, { throttle: Throttle; users: number }>();
   private readonly idle: Array<() => void> = [];
@@ -72,17 +89,41 @@ export class ExportJobRunner {
 
   /** Persists a new pending job, announces it and queues it. */
   submit(params: Omit<ExportJobParams, 'jobId'>): ExportJob {
-    const row = this.options.service.jobStore.create({ userId: params.userId, sessionId: params.sessionId, destination: params.destination, now: this.now() });
+    return this.submitTask({
+      userId: params.userId,
+      sessionId: params.sessionId,
+      destination: params.destination,
+      run: () => this.execute(params as ExportJobParams),
+    });
+  }
+
+  /** Persists a new pending job of any kind (email, Slack, webhook, …), announces it and queues it. */
+  submitTask(task: JobTask): ExportJob {
+    const row = this.options.service.jobStore.create({ userId: task.userId, sessionId: task.sessionId, destination: task.destination, now: this.now() });
     this.push(row);
-    this.queue.push({ ...params, jobId: row.id });
+    this.queue.push({ ...task, jobId: row.id });
     this.pump();
     return toExportJob(row);
   }
 
+
+  /** Records a job that is refused up front: created as `failed`, announced, never queued. */
+  submitFailed(task: Omit<JobTask, 'run'>, error: ExportError): ExportJob {
+    const { jobStore } = this.options.service;
+    const row = jobStore.create({ userId: task.userId, sessionId: task.sessionId, destination: task.destination, now: this.now() });
+    jobStore.markFailed(row.id, error.toInfo(), this.now());
+    const failed = jobStore.find(row.id)!;
+    this.push(failed);
+    return toExportJob(failed);
+  }
+
   /** Resolves when nothing is queued or running (tests). */
-  whenIdle(): Promise<void> {
-    if (this.active === 0 && this.queue.length === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idle.push(resolve));
+  async whenIdle(): Promise<void> {
+    for (;;) {
+      if (this.active !== 0 || this.queue.length !== 0) await new Promise<void>((resolve) => this.idle.push(resolve));
+      for (const peer of this.peers) await peer.whenIdle();
+      if (this.active === 0 && this.queue.length === 0) return;
+    }
   }
 
   private push(row: ExportJobRow): void {
@@ -91,11 +132,18 @@ export class ExportJobRunner {
 
   private pump(): void {
     const limit = this.options.concurrency ?? 2;
-    while (this.active < limit && this.queue.length > 0) {
-      const params = this.queue.shift()!;
+    const perUser = this.options.perUserLimit ?? Infinity;
+    while (this.active < limit) {
+      const at = this.queue.findIndex((j) => (this.activeByUser.get(j.userId) ?? 0) < perUser);
+      if (at === -1) break;
+      const params = this.queue.splice(at, 1)[0]!;
       this.active++;
+      this.activeByUser.set(params.userId, (this.activeByUser.get(params.userId) ?? 0) + 1);
       void this.run(params).catch((err: unknown) => this.options.log.error('export job bookkeeping failed', { err })).finally(() => {
         this.active--;
+        const left = (this.activeByUser.get(params.userId) ?? 1) - 1;
+        if (left <= 0) this.activeByUser.delete(params.userId);
+        else this.activeByUser.set(params.userId, left);
         this.pump();
         if (this.active === 0 && this.queue.length === 0) for (const r of this.idle.splice(0)) r();
       });
@@ -144,15 +192,15 @@ export class ExportJobRunner {
     return client.exportDocument(doc, { startedAt: view.startedAt, ...(p.folderId ? { folderId: p.folderId } : {}) });
   }
 
-  private async run(p: ExportJobParams): Promise<void> {
+  private async run(p: QueuedJob): Promise<void> {
     const { jobStore } = this.options.service;
     const started = this.now();
     let errorCode: string | undefined;
     let httpStatus: number | undefined;
     let status: 'done' | 'failed' = 'done';
     try {
-      const { url } = await this.execute(p);
-      jobStore.markDone(p.jobId, url, this.now());
+      const { url } = await p.run(p.jobId);
+      jobStore.markDone(p.jobId, url ?? null, this.now());
     } catch (err) {
       status = 'failed';
       if (!(err instanceof ExportError)) {

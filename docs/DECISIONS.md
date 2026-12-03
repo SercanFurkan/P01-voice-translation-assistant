@@ -164,6 +164,8 @@ without a line here.
 - @fontsource/noto-sans, @fontsource/noto-naskh-arabic (backend, runtime): Noto fonts (OFL) read from disk and inlined as `data:` URIs so PDFs render Turkish, Cyrillic and Arabic offline — backend, 2026-12-02
 - pdfjs-dist (backend, dev): extracts text from the rendered PDF in the smoke test ("ığüşöç İ"); legacy build because the default build needs Node 22 `Iterator` — backend, 2026-12-02. Raised to ^6.5.438 on 2026-12-03 for the high-severity advisory (arbitrary JS on opening a malicious PDF, affects <6.2.108); the test closes documents through the loading task in 6.x.
 
+- nodemailer + @types/nodemailer (backend, runtime + types): SMTP sender for the email share (issue #9 proposes it); mature MIME multipart, attachments and header encoding; the transactional provider is chosen in #11 and plugs in as an `EmailSender` — backend, 2026-12-03
+
 - node:sqlite (backend, built-in, no package): user store for accounts, login sessions and extension tokens (issue #5). Built into Node ≥ 22.13 without a flag, so `engines` drops Node 20 (now `^22.13.0 || >=24.0.0`). `better-sqlite3` was rejected because it needs a native build on every machine. `@types/node` stays at 20; `backend/src/db/node-sqlite.d.ts` declares the few members used until the typings are raised. Node still prints an ExperimentalWarning once at startup — backend, 2026-12-02
 
 - react, react-dom, @types/react, @types/react-dom, vite, @vitejs/plugin-react (extension): same versions as frontend, for the side panel UI and the MV3 build (multi-page Vite build: service worker, offscreen, side panel, permission page). No @types/chrome: `extension/src/chrome.d.ts` declares the few chrome.* members used — integration, 2026-12-02

@@ -184,3 +184,30 @@ describe('integrations config (ARCHITECTURE §18.2)', () => {
   });
 });
 
+
+describe('sharing config (ARCHITECTURE §19.2)', () => {
+  it('email is disabled by default and limits default to 10/h and 50/day', () => {
+    const c = parseConfig({}).sharing;
+    expect(c).toMatchObject({ emailEnabled: false, smtpUrl: null, emailRatePerHour: 10, emailRatePerDay: 50, emailDisabledReason: null });
+  });
+
+  it('SMTP_URL + EMAIL_FROM enable email; limits are configurable', () => {
+    const c = parseConfig({ SMTP_URL: 'smtp://u:p@smtp.example.com:587', EMAIL_FROM: 'Minuvo <n@example.com>', EMAIL_RATE_LIMIT_PER_HOUR: '3', EMAIL_RATE_LIMIT_PER_DAY: '7' }).sharing;
+    expect(c).toMatchObject({ emailEnabled: true, smtpUrl: 'smtp://u:p@smtp.example.com:587', emailFrom: 'Minuvo <n@example.com>', emailRatePerHour: 3, emailRatePerDay: 7 });
+  });
+
+  it.each([
+    [{ SMTP_URL: 'smtp://u:p@smtp.example.com' }, 'EMAIL_FROM missing'],
+    [{ SMTP_URL: 'http://smtp.example.com', EMAIL_FROM: 'a@b.c' }, 'SMTP_URL is not a valid smtp(s) URL'],
+    [{ SMTP_URL: 'not a url with secret-pass', EMAIL_FROM: 'a@b.c' }, 'SMTP_URL is not a valid smtp(s) URL'],
+  ])('disables email with a reason that names the variable only (%j)', (env, reason) => {
+    const c = parseConfig(env).sharing;
+    expect(c.emailEnabled).toBe(false);
+    expect(c.emailDisabledReason).toBe(reason);
+    expect(c.smtpUrl).toBeNull();
+  });
+
+  it.each(['0', 'x', '10001'])('rejects an invalid rate limit (%s)', (v) => {
+    expect(() => parseConfig({ EMAIL_RATE_LIMIT_PER_HOUR: v })).toThrow(ConfigError);
+  });
+});

@@ -2305,3 +2305,124 @@ connect → callback → export (both destinations) → disconnect against fake 
 - **Redirect base:** `OAUTH_REDIRECT_BASE_URL` (or the `PUBLIC_BASE_URL` fallback) must parse as an http(s) URL; otherwise integrations are disabled with a warn that names the variable, not its value.
 - **Throttle:** the per-user Notion throttle exists only while that user has a Notion job running.
 - **One process only:** OAuth `state` values are kept in memory, so integrations work with a single server process; multi-instance hosting needs shared storage (issue #11).
+
+## 19. Sharing: email, Slack incoming webhooks and signed webhooks (issue #9)
+
+Status: **contract 2026-12-03** (branch `feat/9-share`, on top of `feat/8-oauth-integrations`; decided by the lead).
+Owner of all code below: backend. Reuses §13 (document model, notes Markdown, PDF), §14 (users, SQLite, cookie) and §18
+(job API, `TOKEN_ENCRYPTION_KEY` crypto, job runner, WS push). Out of scope (issue #9): inbound email, mailing lists,
+tracking pixels (never), a Slack app with OAuth or slash commands, Microsoft Teams posts.
+
+### 19.1 Names and contract changes
+- Job kinds: `ExportJob.destination` grows to `notion | google-docs | email | slack_webhook | webhook` (shared type
+  `JobDestination`; `ExportDestination` keeps the §18 pair). The same `GET /api/export-jobs/:jobId` and `export.job` WS push apply.
+- Shared types (`shared/src/protocol.ts`, additive): `EmailShareRequest`, `ShareDestinationKind = 'slack_webhook' | 'webhook'`,
+  `ShareEvent = 'notes.ready'`, `ShareDestination` (masked), `CreateShareDestinationRequest`, `CreateShareDestinationResponse`
+  (`{destination, secret?}`), `ShareRequest`, `WebhookPayload` (`{event, sessionId, notes: MeetingNotes, speakers?, links}`).
+- No new `ErrorCode`: validation 400 `INVALID_MESSAGE`, limits 429 `RATE_LIMITED`, delivery failures `EXPORT_FAILED`.
+- The whole feature needs `TOKEN_ENCRYPTION_KEY` (URLs, secrets and recipient hashes use it); without it the routes answer 503 like §18.2.
+
+### 19.2 Configuration
+| Env | Rule |
+|---|---|
+| `SMTP_URL` | `smtp://user:pass@host:587` or `smtps://…:465`. Empty → email disabled: `POST …/email` answers 503 `INTERNAL_ERROR` "Email is not configured on this server." Its value **and** its password part are added to the logger's scrub list (the name does not match the secret-name pattern). |
+| `EMAIL_FROM` | `"Minuvo <notes@example.com>"`. Required when `SMTP_URL` is set (else email disabled + startup warn). |
+| `EMAIL_RATE_LIMIT_PER_HOUR` / `EMAIL_RATE_LIMIT_PER_DAY` | Per user, default 10 / 50 (integers 1–10000). |
+
+The transactional provider (SES, Postmark, Resend, …) is chosen with the deployment (issue #11); it plugs in as an
+`EmailSender`. Public links use `PUBLIC_BASE_URL`, falling back to `http://localhost:<PORT>`.
+
+### 19.3 Email
+- `POST /api/sessions/:id/email` (cookie user, session access §14.4, origin check). Body `EmailShareRequest =
+  {to: string[], lang: LanguageCode, include: ('notes'|'transcript')[], message?: string, subject?: string, attachPdf?: boolean}`
+  → **202 `{jobId}`**.
+- Validation (400 `INVALID_MESSAGE`, nothing sent): `to` 1–20 entries after trimming, lower-casing and de-duplicating; each a
+  plain `local@domain` addr-spec (≤ 254 chars, no display name, no `,;<>"`, no whitespace or control characters, domain with a dot);
+  `lang` is the session's source or target language; `include` non-empty, no duplicates; `notes` requires notes (409
+  `INVALID_STATE` otherwise); `message` ≤ 1,000 chars, `subject` ≤ 200 chars, **any CR, LF or other control character in
+  `message` or `subject` is rejected** (header-injection guard; the message is one paragraph).
+  Recipients are only ever what the owner typed (later: prefilled from calendar attendees, issue #3), never scraped names.
+- Content (from the §13.4 doc model for `lang`): subject `subject` or the localised default (`tr`: "Toplantı notları: <title>",
+  others: "Meeting notes: <title>"); an HTML body (notes, the optional message as its own paragraph, escaped) and a plain-text
+  alternative; attachments `notes-<lang>.md` (byte-identical to `GET /notes?format=md&lang=<lang>`) when notes are included,
+  `transcript-<lang>.md` only when `transcript` is included, `meeting-….pdf` only with `attachPdf` (via `ExportService`; a PDF
+  failure fails the job, retryable as in §13.2). Footer (HTML and text): "Sent by <owner name> using Minuvo", the consent notice
+  version of the session (`consent.version`, or "none recorded") and a misuse-report link `<public base>/report-misuse`.
+  No tracking pixels, no remote images.
+- `EmailSender { send(mail: OutgoingEmail): Promise<void> }`; `SmtpEmailSender` uses `nodemailer` (DECISIONS §4 line),
+  `MockEmailSender` records mails (tests inject it via `CreateAppOptions.emailSender`). Errors are mapped to `EXPORT_FAILED`
+  "Email could not be sent." (retryable for connection/timeout/4xx SMTP replies, not for 5xx SMTP replies); the original error text
+  (it can hold the SMTP host, user or server reply) is never put in the job, and only its `code` is logged.
+- Limits: per user `EMAIL_RATE_LIMIT_PER_HOUR` per rolling hour and `EMAIL_RATE_LIMIT_PER_DAY` per rolling 24 h; at most 3 sends
+  per session (all users). Over a limit → 429 `RATE_LIMITED` with `retryAfterMs` and `Retry-After`. Clock injectable.
+- Send log `email_sends(id, user_id, session_id, job_id, recipient_hashes TEXT /* JSON array */, recipient_count, status
+  'pending'|'sent'|'failed', created_at, updated_at)`: recipients stored only as HMAC-SHA256 hex with a key derived from
+  `TOKEN_ENCRYPTION_KEY` (HKDF, info `minuvo-recipient-hash`). Never subject, body or attachments. Limits count rows of the window.
+
+### 19.4 Destinations (Slack incoming webhook, generic webhook)
+- `POST /api/destinations` `{kind, name (1–80 chars), url, events: ['notes.ready'], lang?, autoSend: boolean}` → 201
+  `{destination, secret?}`; `GET /api/destinations` → `{destinations: ShareDestination[]}`; `DELETE /api/destinations/:id` → 204
+  (another user's or unknown id → 404). Cookie user; origin check on POST/DELETE. At most 10 per user (409 `INVALID_STATE`).
+- `url`: static checks at creation (§19.6, without DNS): `https:`, no userinfo, no IP literal in a blocked range; `slack_webhook` also
+  requires host `hooks.slack.com` and a path starting `/services/`. Stored encrypted (§18.3 crypto, AAD `<userId>:destination:<id>`).
+  Returned masked: `https://<host>/…<last 4 chars of the path>`; the full URL is never returned again.
+- `webhook` destinations get a per-destination secret (`whsec_` + 32 random bytes base64url), stored encrypted, returned **once** in
+  the 201 body. Slack destinations have none.
+- `lang` (optional): the notes variant to send; default the session's primary notes language.
+
+### 19.5 Delivery
+- Automatic: when the session's **primary** final notes become ready (`notes.ready` for the primary language; secondary variants
+  do not trigger), every destination of the session owner with `autoSend` gets one delivery job. Once per primary `notes.ready`:
+  deduplicated by `(destination_id, session_id, notes generatedAt)` in `share_deliveries`, so a repeated announcement of the same
+  notes does not resend, while regenerated notes (new `generatedAt`) send again. Anonymous sessions never auto-send.
+- Manual: `POST /api/sessions/:id/share {destinationId}` → 202 `{jobId}` (notes must be ready, else 409 `INVALID_STATE`).
+- Slack (Block Kit, `https://docs.slack.dev/reference/block-kit/blocks/section-block`, `.../header-block`): `header` (plain_text,
+  ≤ 150 chars), `section` overview, `section` decisions, `section` action items ("• *Owner* — task — due", not-stated label),
+  `actions` with a button "Open in Minuvo" → `<public base>/app/sessions/<id>`, plus a top-level `text` fallback. mrkdwn escapes
+  `&`, `<`, `>`. Section text ≤ 3,000 chars and header ≤ 150 chars: truncated on a code-point boundary with "…". No transcript.
+- Webhook: POST JSON `WebhookPayload` with `Content-Type: application/json`, `User-Agent: Minuvo-Webhook/1`,
+  `X-Minuvo-Timestamp: <unix seconds>`, `X-Minuvo-Signature: sha256=<hex HMAC-SHA256(secret, timestamp + "." + rawBody)>`.
+  `links: {session: <public base>/app/sessions/<id>}`. Verification guide with a Node snippet: `docs/webhooks.md`.
+- Policy: per attempt 5 s timeout; up to 3 retries after 1 s, 5 s, 30 s (429: `Retry-After` if ≤ 30 s, else 30 s); no retry on
+  other 4xx; redirects are not followed (3xx = failure, not retried). Each attempt logs `{destinationId, attempt, statusCode}` or
+  `{…, errorName}` only. Final result in `share_deliveries(id, destination_id, session_id, job_id, notes_generated_at, status,
+  http_status, attempts, created_at, updated_at)` and the job (`done`, or `failed` `EXPORT_FAILED`, retryable for 5xx/429/timeout/network).
+
+### 19.6 SSRF guard (`backend/src/share/egress.ts`)
+- Only `https:` URLs; no userinfo; any port.
+- The host is resolved (`dns.lookup(host, {all: true})`, resolver injectable); the request is refused when **any** address is in a
+  blocked range. IPv4: 0.0.0.0/8, 10/8, 100.64/10, 127/8, 169.254/16 (incl. 169.254.169.254), 172.16/12, 192.0.0/24, 192.0.2/24,
+  192.168/16, 198.18/15, 198.51.100/24, 203.0.113/24, 224/4, 240/4. IPv6: ::/128, ::1, fc00::/7, fe80::/10, ff00::/8, 2001:db8::/32,
+  and IPv4-mapped/compatible (::ffff:0:0/96), NAT64 (64:ff9b::/96) and 6to4 (2002::/16) addresses checked by their embedded IPv4.
+- The connection is pinned to the validated address (Node `https.request` with a `lookup` that returns only checked addresses,
+  `servername` = host), so DNS rebinding between check and connect does not work. No redirects followed.
+- Tests use a fake HTTP server through an egress option injected by `CreateAppOptions` (never from env) that allows plain HTTP to
+  127.0.0.1; production code paths always run the guard.
+
+### 19.7 Logging
+Never logged: recipient addresses, webhook URLs (full or masked), destination secrets, signatures, SMTP URL/user/password,
+email subject/body/attachments, Slack/webhook payloads. Logged: ids, counts, status codes, durations, error codes/names.
+`log.ts` additionally redacts fields named like `recipient`, `email`, `webhookUrl`/`destinationUrl`. A log-capture test runs
+email + Slack + webhook sends (success and failure) and asserts none of those values appear.
+
+### 19.8 Implementation notes (as built; these refine or override the text above)
+- **Job runner:** `ExportJobRunner.submitTask({userId, sessionId, destination, run(jobId)})` runs any kind of job (concurrency 2, persist then WS push, §18.5). A job that has no link ends `done` without `url`. The 3-pending cap of §18.5 applies to `POST …/email` (see **Pending cap** below; Slack/webhook deliveries have their own cap of 30, see **Delivery queue cap**), and deliveries cannot starve the queue: **Slack/webhook deliveries (auto and manual) run on their own runner** (`integrations.deliveryJobs`: concurrency 4, at most 2 running per user; further deliveries of that user wait in the queue and are never failed, other users' jobs overtake them). Integration exports and email stay on the first runner (concurrency 2). Both share one job store, so `GET /api/export-jobs/:id` and the `export.job` WS push work for both; `jobs.whenIdle()` waits for both.
+- **Retries repeat the request:** a webhook retry sends the same body, timestamp and signature (the whole sequence stays inside the 5-minute tolerance). A 3xx answer is a failure and is not retried. The job message names only the final status: "Delivery failed. The destination answered HTTP 503."
+- **autoSend seam:** `NotesCoordinator.commit` calls `onPrimaryReady` (after `notes.ready` and `notes.status` were sent) only when the ready variant is the primary one; `Session` passes it to `SessionManagerDeps.onPrimaryNotesReady`, which `app.ts` binds to `ShareService.onPrimaryNotesReady`. The speech pipeline is untouched. Only destinations whose `lang` is unset or equals the primary notes language are auto-sent (a destination with another `lang` is manual only). Deduplication is the partial unique index `share_deliveries_auto_once (destination_id, session_id, notes_generated_at) WHERE trigger='auto'`.
+- **Email recipients:** one message with every recipient in `To:` (recipients see each other); no per-recipient sends. Addresses are plain ASCII addr-specs: IDN, quoted local parts and display names are rejected. Surrounding whitespace is trimmed, so `"a@b.co\n"` is accepted as `a@b.co`; CR/LF inside `message` or `subject` is rejected.
+- **Email enabled:** with `SMTP_URL` + `EMAIL_FROM`, or whenever `CreateAppOptions.emailSender` is injected (tests; `from` then defaults to `Minuvo <notes@localhost>` if `EMAIL_FROM` is empty). Attachments: `notes-<lang>.md` (same bytes as `GET /notes?format=md&lang=`), `transcript-<lang>[-n].md` parts only with `transcript`, `meeting-….pdf` only with `attachPdf`. The transcript is never in the body.
+- **Email limits:** a row is inserted at request time (`pending`), so concurrent requests cannot exceed a limit. Only `pending` and `sent` rows count; failed sends do not use up a limit. The 3-per-session limit answers 429 `RATE_LIMITED` with `retryable: false` and no `Retry-After`; the hour/day limits carry `retryAfterMs` and `Retry-After`. SMTP errors map to `EXPORT_FAILED` "Email could not be sent."; retryable for connection errors, timeouts and 4xx replies, not for 5xx replies (535 auth, 550 …); only the error `code` is logged (`smtpCode`).
+- **Destinations:** `events` must be a non-empty list. `slack_webhook` needs host `hooks.slack.com` and a path starting `/services/`. The test egress option `allowInsecureLoopback` (never from env) also lets `http://127.0.0.1` pass the destination checks and skips the Slack host rule. A destination whose ciphertext cannot be read fails its jobs (not retryable).
+- **Webhook payload:** `speakers` holds the non-merged speakers and is omitted when the session has none.
+- **Slack:** limits cited in `share/slack.ts` (section text 3,000, header 150, checked 2026-12-03); the header uses plain text with `emoji: false`; mrkdwn controls `& < >` are escaped, so `<!channel>` cannot ping.
+- **Logging keys:** `log.ts` redacts the keys `recipient(s)`, `email`, `to` (exact key), `webhookUrl`, `destinationUrl`, `signature`, and scrubs `SMTP_URL`, its decoded password and its user from every string.
+- **SMTP security:** `smtp:` URLs require STARTTLS before AUTH (`requireTLS`) unless the host is loopback (127.0.0.1, ::1, localhost); `smtps:` is TLS from the start. A server without STARTTLS fails the job (retryable) and never sees credentials. The test seam `SmtpEmailSender` option `transportOverrides` lets a test point a non-loopback URL at the local fake server.
+- **Egress deadline:** the 5 s `timeoutMs` bounds DNS + connect + TLS + response together (DNS time is deducted from the request time). The test option `allowInsecureLoopback` also allows plain http to names ending `.loopback.test` that resolve to 127.0.0.1 only. Blocked ranges also include `::ffff:0:0:0/96` (judged by the embedded IPv4), `fec0::/10` and `100::/64`.
+- **Restart cleanup:** `failPending` also marks pending `email_sends` and `share_deliveries` rows `failed`, so a restart never keeps a session's 3 sends used up.
+- **Slack fallback text** is mrkdwn-escaped after truncation and stays within 3,000 characters; the default email subject strips control characters and line breaks from the title (max 150 characters).
+- **SMTP_URL:** query parameters are ignored (only protocol, user, password, host and port count). A bad percent escape in the user or password (`p%ZZword`) disables email with the warning `email disabled: SMTP_URL is not a valid smtp(s) URL` (never the value) and never stops the server.
+- **Pending cap:** the 3-job cap of §18.5 counts only Notion, Google Docs and email jobs (`countPendingExports`); queued Slack/webhook deliveries never cause a 429 there, and manual shares are not counted in it (they are bounded by the delivery queue cap of 30 below and the per-user delivery concurrency of 2).
+- **Deliveries hold ids only:** a queued delivery keeps the session id, the notes language and the `generatedAt` it was triggered for, and loads the session when it starts. A missing session or notes variant fails the job (not retryable).
+- **Slack truncation:** plain text (overview, title) is truncated before escaping (the budget shrinks by ceil(excess / 5), at least 1); composed markup lines are cut at an entity boundary.
+- **Delivery queue cap:** at most 30 queued + running Slack/webhook deliveries per user (`MAX_QUEUED_DELIVERIES_PER_USER`, counted from pending `export_jobs`). A manual `POST …/share` over the limit answers 429 `RATE_LIMITED` (retryable, `retryAfterMs` 60000, `Retry-After: 60`). An autoSend over the limit creates its job as `failed` (retryable `EXPORT_FAILED` "Too many deliveries are waiting; try again later."), sends nothing and never throws into the notes path.
+- **Known gap (open):** a queued automatic delivery selects the notes by language only, not by the `generatedAt` that triggered it. If the notes are regenerated while it waits, the receiver can get the new version twice. Fix later: for `trigger='auto'`, require a matching `generatedAt` and end the job without sending when the notes were superseded.

@@ -43,6 +43,8 @@ export interface NotesCoordinatorDeps {
   appConfig: AppConfig;
   log: Logger;
   totals: NotesUsageTotals;
+  /** The primary final notes just became ready (after `notes.ready` was sent). */
+  onPrimaryReady?: (notes: MeetingNotes) => void;
 }
 
 export type RegenerateResult = 'started' | 'already_pending' | 'invalid_state';
@@ -375,6 +377,8 @@ export class NotesCoordinator {
         for (const v of info.variants) if (v.status === 'ready') this.published.add(v.language);
         if (readyCopy) this.deps.host.send({ type: 'notes.ready', sessionId: this.deps.host.id, notes: readyCopy });
         this.deps.host.send({ type: 'notes.status', sessionId: this.deps.host.id, notes: info });
+        // Secondary (translated) variants never trigger it; a regenerated primary does, with its new generatedAt.
+        if (readyCopy && readyCopy.language === this.primary.language) this.deps.onPrimaryReady?.(structuredClone(readyCopy));
       })
       .catch((err: unknown) => this.deps.log.error('notes commit failed', { err }));
   }
