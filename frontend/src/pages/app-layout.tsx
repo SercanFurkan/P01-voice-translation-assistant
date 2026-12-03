@@ -64,6 +64,10 @@ function UserMenu({ name, email, onLogout }: { name: string; email: string; onLo
           }}
         >
           <p className="app-menu__email">{email}</p>
+          <Link to="/app/pair" role="menuitem" className="app-menu__item" onClick={() => setOpen(false)}>
+            <Icon name="panel-right" size={18} />
+            {copy.pair.menuItem}
+          </Link>
           <button
             type="button"
             role="menuitem"
