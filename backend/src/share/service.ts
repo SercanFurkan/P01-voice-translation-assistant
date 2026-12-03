@@ -35,6 +35,19 @@ export interface ShareServiceOptions {
   auth: AuthService;
   /** Null: email is disabled (no SMTP_URL). */
   emailSender: EmailSender | null;
+  /** Loads the session when a delivery starts (memory first, then disk). */
+  findSession: (sessionId: string) => Promise<SessionView | null>;
+}
+
+/** A queued delivery keeps only ids: the session view is loaded when it starts. */
+export interface DeliveryInput {
+  userId: string;
+  sessionId: string;
+  destination: DestinationRow;
+  /** Notes variant to send and the `generatedAt` of the notes that triggered the delivery. */
+  language: LanguageCode;
+  generatedAt: string;
+  trigger: 'auto' | 'manual';
 }
 
 /** What the notes coordinator reports when the primary final notes become ready. */
@@ -87,20 +100,20 @@ export class ShareService {
    * Records a delivery and queues its job. Automatic deliveries are deduplicated by (destination, session, notes
    * `generatedAt`): returns null when this notes version was already delivered.
    */
-  deliver(input: { userId: string; view: SessionView; destination: DestinationRow; notes: MeetingNotes; trigger: 'auto' | 'manual' }): ExportJob | null {
+  deliver(input: DeliveryInput): ExportJob | null {
     const { db, integrations, now } = this.options;
     const deliveryId = randomUUID();
     try {
       db.prepare(
         "INSERT INTO share_deliveries (id, destination_id, session_id, notes_generated_at, trigger, status, attempts, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'pending', 0, ?, ?)",
-      ).run(deliveryId, input.destination.id, input.view.sessionId, input.notes.generatedAt, input.trigger, now(), now());
+      ).run(deliveryId, input.destination.id, input.sessionId, input.generatedAt, input.trigger, now(), now());
     } catch (err) {
       if (input.trigger === 'auto' && err instanceof Error && /UNIQUE constraint failed/.test(err.message)) return null;
       throw err;
     }
     return integrations.deliveryJobs.submitTask({
       userId: input.userId,
-      sessionId: input.view.sessionId,
+      sessionId: input.sessionId,
       destination: input.destination.kind,
       run: (jobId) => this.runDelivery(jobId, deliveryId, input),
     });
@@ -109,7 +122,7 @@ export class ShareService {
   private async runDelivery(
     jobId: string,
     deliveryId: string,
-    input: { userId: string; view: SessionView; destination: DestinationRow; notes: MeetingNotes },
+    input: DeliveryInput,
   ): Promise<{ url?: string }> {
     const { db, now, sleep, log } = this.options;
     const update = (status: 'done' | 'failed', httpStatus: number | null, attempts: number): void => {
@@ -122,15 +135,22 @@ export class ShareService {
       update('failed', null, 0);
       throw new ExportError('EXPORT_FAILED', 'The destination is no longer available.', false);
     }
-    const url = this.sessionUrl(input.view.sessionId);
+    // The session is loaded now, not when the delivery was queued (a queued delivery holds only ids).
+    const view = await this.options.findSession(input.sessionId);
+    const notes = view?.finalNotes.find((n) => n.language === input.language);
+    if (!view || !notes) {
+      update('failed', null, 0);
+      throw new ExportError('EXPORT_FAILED', view ? 'The notes are no longer available.' : 'The session is no longer available.', false);
+    }
+    const url = this.sessionUrl(input.sessionId);
     const request =
       target.kind === 'slack_webhook'
-        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildSlackMessage(input.notes, url)) }
-        : signedWebhook(buildWebhookPayload(input.view, input.notes, url), target.secret ?? '', now());
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildSlackMessage(notes, url)) }
+        : signedWebhook(buildWebhookPayload(view, notes, url), target.secret ?? '', now());
 
     const outcome = await deliver({ egress: this.egress, sleep, log: log.child({ jobId }) }, target.id, target.url, request);
     update(outcome.ok ? 'done' : 'failed', outcome.httpStatus, outcome.attempts);
-    log.info('share delivery finished', { destinationId: target.id, sessionId: input.view.sessionId, status: outcome.ok ? 'done' : 'failed', attempts: outcome.attempts, ...(outcome.httpStatus ? { statusCode: outcome.httpStatus } : {}) });
+    log.info('share delivery finished', { destinationId: target.id, sessionId: input.sessionId, status: outcome.ok ? 'done' : 'failed', attempts: outcome.attempts, ...(outcome.httpStatus ? { statusCode: outcome.httpStatus } : {}) });
     if (outcome.ok) return {};
     const detail =
       outcome.reason === 'blocked'
@@ -216,8 +236,9 @@ export class ShareService {
         .autoSend(event.ownerId)
         .filter((d) => d.lang === null || d.lang === (event.notes.language as LanguageCode));
       if (matching.length === 0) return;
-      const view = event.view();
-      for (const destination of matching) this.deliver({ userId: event.ownerId, view, destination, notes: event.notes, trigger: 'auto' });
+      for (const destination of matching) {
+        this.deliver({ userId: event.ownerId, sessionId: event.sessionId, destination, language: event.notes.language as LanguageCode, generatedAt: event.notes.generatedAt, trigger: 'auto' });
+      }
     } catch (err) {
       this.options.log.error('auto share failed', { sessionId: event.sessionId, errName: err instanceof Error ? err.name : 'unknown' });
     }

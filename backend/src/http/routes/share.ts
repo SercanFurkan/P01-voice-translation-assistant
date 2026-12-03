@@ -1,4 +1,3 @@
-import { MAX_PENDING_JOBS_PER_USER } from '../../integrations/jobs';
 import { requireUser } from '../auth';
 import { readJsonBody, requireAllowedOrigin, sendBodyError } from '../body';
 import { sendApiError, sendJson } from '../respond';
@@ -37,11 +36,7 @@ export function registerShareRoutes(router: Router): void {
       sendApiError(ctx.res, 409, 'INVALID_STATE', 'The notes are not ready.');
       return;
     }
-    if (ctx.app.integrations.jobStore.countPending(user.id) >= MAX_PENDING_JOBS_PER_USER) {
-      sendApiError(ctx.res, 429, 'RATE_LIMITED', 'Too many exports are running. Try again in a moment.', true, { 'Retry-After': '5' });
-      return;
-    }
-    const job = share.deliver({ userId: user.id, view, destination, notes, trigger: 'manual' });
+    const job = share.deliver({ userId: user.id, sessionId: view.sessionId, destination, language: notes.language, generatedAt: notes.generatedAt, trigger: 'manual' });
     sendJson(ctx.res, 202, { jobId: job!.jobId });
   });
 }

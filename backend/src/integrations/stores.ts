@@ -131,6 +131,11 @@ export class ExportJobStore {
     return toJob(this.db.prepare('SELECT * FROM export_jobs WHERE id = ?').get(id));
   }
 
+  /** Pending Notion, Google Docs and email jobs: what the 3-job cap of §18.5 counts. Slack/webhook deliveries have their own runner. */
+  countPendingExports(userId: string): number {
+    return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending' AND destination IN ('notion', 'google-docs', 'email')").get(userId)?.n);
+  }
+
   countPending(userId: string): number {
     return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending'").get(userId)?.n);
   }

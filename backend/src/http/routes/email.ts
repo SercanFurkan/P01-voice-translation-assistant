@@ -49,7 +49,7 @@ export function registerEmailRoutes(router: Router): void {
       sendJson(ctx.res, 429, error, retryable ? { 'Retry-After': String(Math.ceil(limit.retryAfterMs! / 1000)) } : {});
       return;
     }
-    if (ctx.app.integrations.jobStore.countPending(user.id) >= MAX_PENDING_JOBS_PER_USER) {
+    if (ctx.app.integrations.jobStore.countPendingExports(user.id) >= MAX_PENDING_JOBS_PER_USER) {
       sendApiError(ctx.res, 429, 'RATE_LIMITED', 'Too many exports are running. Try again in a moment.', true, { 'Retry-After': '5' });
       return;
     }

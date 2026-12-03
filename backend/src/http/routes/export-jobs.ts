@@ -120,7 +120,7 @@ export function registerExportJobRoutes(router: Router): void {
       sendApiError(ctx.res, 409, 'INTEGRATION_AUTH_FAILED', 'The connection was rejected. Reconnect the integration.');
       return;
     }
-    if (integrations.jobStore.countPending(user.id) >= MAX_PENDING_JOBS_PER_USER) {
+    if (integrations.jobStore.countPendingExports(user.id) >= MAX_PENDING_JOBS_PER_USER) {
       sendApiError(ctx.res, 429, 'RATE_LIMITED', 'Too many exports are running. Try again in a moment.', true, { 'Retry-After': '5' });
       return;
     }
