@@ -13,6 +13,10 @@ export const languageNames: Record<LanguageCode, string> = {
   ar: 'Arabic',
 };
 
+/** Language of the interface copy. UI labels inside notes written in another language carry this `lang`, so
+ * CSS `text-transform: uppercase` uses English casing rules (no Turkish dotted İ). */
+export const UI_LANG = 'en';
+
 export const copy = {
   app: {
     name: 'Minuvo',
@@ -207,7 +211,6 @@ export const copy = {
     list: 'Speakers in this meeting',
     automaticName: (ordinal: number) => `Speaker ${ordinal}`,
     youBadge: 'You',
-    rowLabel: (name: string) => `Speaker: ${name}`,
     rename: 'Rename',
     renameLabel: (name: string) => `Rename ${name}`,
     renameField: 'Speaker name',

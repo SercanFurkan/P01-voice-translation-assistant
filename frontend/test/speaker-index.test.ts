@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   EMPTY_SPEAKER_INDEX,
   SPEAKER_COLOR_COUNT,
@@ -106,6 +106,48 @@ describe('checkSpeakerName', () => {
 
   it('refuses bidi control characters', () => {
     expect(checkSpeakerName('Ay\u202Eşe')).toEqual({ ok: false, error: 'bad-chars' });
+  });
+
+  it('refuses control characters anywhere in the name', () => {
+    expect(checkSpeakerName('Ay\u0000se')).toEqual({ ok: false, error: 'bad-chars' });
+    expect(checkSpeakerName('Ay\u0007se')).toEqual({ ok: false, error: 'bad-chars' });
+    expect(checkSpeakerName('Ay\tse')).toEqual({ ok: false, error: 'bad-chars' });
+  });
+
+  it('refuses names without a single visible character', () => {
+    expect(checkSpeakerName('\u200B')).toEqual({ ok: false, error: 'bad-chars' }); // zero width space
+    expect(checkSpeakerName('\u200B\u200D\u2060')).toEqual({ ok: false, error: 'bad-chars' });
+    expect(checkSpeakerName('\u00A0\u2003')).toEqual({ ok: true, value: null }); // only spaces: trimmed, a reset
+    expect(checkSpeakerName('A\u200Bb')).toEqual({ ok: true, value: 'A\u200Bb' });
+    expect(checkSpeakerName('7')).toEqual({ ok: true, value: '7' });
+    expect(checkSpeakerName('-')).toEqual({ ok: true, value: '-' });
+    expect(checkSpeakerName('\u{1F600}')).toEqual({ ok: true, value: '\u{1F600}' });
+  });
+});
+
+describe('buildSpeakerIndex: no retention of earlier indexes', () => {
+  it('the built index never reads `previous` again after construction', () => {
+    const first = buildSpeakerIndex([speaker(1), speaker(2)]);
+    let rootsReads = 0;
+    const resolve = vi.fn(first.resolve);
+    const previous = {
+      get roots() {
+        rootsReads++;
+        return first.roots;
+      },
+      resolve,
+      name: first.name,
+    };
+    const next = buildSpeakerIndex([speaker(1), speaker(2, { mergedInto: 'spk-1' })], previous);
+    const readsAtBuild = rootsReads;
+    expect(resolve).not.toHaveBeenCalled(); // build copies what it needs from `previous.roots` only
+    next.resolve('spk-1');
+    next.resolve('spk-2');
+    next.name('spk-2');
+    expect(rootsReads).toBe(readsAtBuild);
+    expect(resolve).not.toHaveBeenCalled();
+    // unchanged speakers still keep object identity
+    expect(next.resolve('spk-1')).toBe(first.resolve('spk-1'));
   });
 });
 

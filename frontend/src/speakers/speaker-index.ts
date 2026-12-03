@@ -75,6 +75,11 @@ export function buildSpeakerIndex(speakers: readonly Speaker[], previous?: Speak
     return current ?? null;
   };
 
+  // Copy what is needed from `previous` now and drop it after the roots are built, so the returned
+  // closures never keep a chain of older indexes alive.
+  let previousRoots: Map<SpeakerId, ResolvedSpeaker> | null = new Map(
+    (previous?.roots ?? []).map((root) => [root.id, root] as const),
+  );
   const resolved = new Map<SpeakerId, ResolvedSpeaker>();
   const resolveRoot = (root: Speaker): ResolvedSpeaker => {
     const cached = resolved.get(root.id);
@@ -88,7 +93,7 @@ export function buildSpeakerIndex(speakers: readonly Speaker[], previous?: Speak
       isLocalUser: root.isLocalUser === true,
       colorIndex: colorIndexFor(root.ordinal),
     };
-    const before = previous?.resolve(root.id);
+    const before = previousRoots?.get(root.id);
     const value = before && before.id === root.id && sameResolved(before, next) ? before : next;
     resolved.set(root.id, value);
     return value;
@@ -98,6 +103,7 @@ export function buildSpeakerIndex(speakers: readonly Speaker[], previous?: Speak
     .filter((speaker) => rootOf(speaker.id)?.id === speaker.id)
     .sort((a, b) => a.ordinal - b.ordinal)
     .map(resolveRoot);
+  previousRoots = null;
 
   const resolve = (id: SpeakerId | null | undefined): ResolvedSpeaker | null => {
     if (!id) return null;
@@ -120,11 +126,16 @@ export type NameCheck = { ok: true; value: string | null } | { ok: false; error:
 /** Bidi controls are refused by the server (§17.5 name rules). */
 const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069]/;
 
+/** Control characters (\p{Cc}) are refused too. */
+const CONTROL_CHARS = /\p{Cc}/u;
+/** A name needs at least one visible character (letter, number, punctuation or symbol). */
+const VISIBLE_CHAR = /[\p{L}\p{N}\p{P}\p{S}]/u;
+
 /** Trims; empty resets (null); more than 60 characters (code points) is refused. */
 export function checkSpeakerName(input: string): NameCheck {
   const value = input.trim().normalize('NFC');
   if (value === '') return { ok: true, value: null };
-  if (BIDI_CONTROLS.test(value)) return { ok: false, error: 'bad-chars' };
+  if (BIDI_CONTROLS.test(value) || CONTROL_CHARS.test(value) || !VISIBLE_CHAR.test(value)) return { ok: false, error: 'bad-chars' };
   if ([...value].length > MAX_SPEAKER_NAME_LENGTH) return { ok: false, error: 'too-long' };
   return { ok: true, value };
 }
