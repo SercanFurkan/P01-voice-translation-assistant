@@ -60,6 +60,6 @@ describe('notesVersion / speakersVersion', () => {
   });
   it('speakersVersion is 0 without a directory', () => {
     expect(speakersVersion(null)).toBe(0);
-    expect(speakersVersion({ version: 4, nameFor: () => null })).toBe(4);
+    expect(speakersVersion({ version: 4, speakerName: () => undefined, nameFor: () => null })).toBe(4);
   });
 });

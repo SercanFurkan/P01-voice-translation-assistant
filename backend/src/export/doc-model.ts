@@ -23,7 +23,7 @@ export interface SpeakerDirectory {
   version: number;
   nameFor(segmentId: string): string | null;
   /** Current name of a speaker id (root resolved); undefined for an unknown id. Used for action-item owners. */
-  speakerName?(speakerId: string): string | undefined;
+  speakerName(speakerId: string): string | undefined;
 }
 
 export interface ExportNoteItem {
@@ -149,7 +149,7 @@ function buildNotesBlock(view: SessionView, notes: MeetingNotes, draft: boolean,
     actionItems: notes.actionItems.map((a) => {
       const t = sourceTimeMs(a.sourceSegmentIds, view.segments);
       // Same rule as the Markdown notes: the speaker's CURRENT name, else the generation-time owner text.
-      const resolved = ownerName(a, { name: (id) => speakers?.speakerName?.(id) });
+      const resolved = ownerName(a, { name: (id) => speakers?.speakerName(id) });
       return {
         owner: resolved ? singleLine(resolved.name) : l.notStated,
         ownerStated: resolved !== null,

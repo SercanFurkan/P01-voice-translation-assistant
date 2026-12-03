@@ -89,7 +89,7 @@ describe('buildExportDocument', () => {
     const none = buildExportDocument(trOnly(), { lang: 'all', include: ['transcript'], timeZone: UTC });
     expect(none.speakers).toEqual([]);
     expect(none.transcript!.every((e) => e.speaker === null)).toBe(true);
-    const dir: SpeakerDirectory = { version: 3, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe' : id === 'seg-000002' ? 'Bob' : id === 'seg-000003' ? 'Ayşe' : null) };
+    const dir: SpeakerDirectory = { version: 3, speakerName: () => undefined, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe' : id === 'seg-000002' ? 'Bob' : id === 'seg-000003' ? 'Ayşe' : null) };
     const doc = buildExportDocument(trOnly(), { lang: 'all', include: ['transcript'], speakers: dir, timeZone: UTC });
     expect(doc.transcript![0]!.speaker).toBe('Ayşe');
     expect(doc.transcript![3]!.speaker).toBeNull();
