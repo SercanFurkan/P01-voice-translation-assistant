@@ -4,6 +4,7 @@ import type { AppConfig } from './config';
 import type { IntegrationService } from './integrations/service';
 import type { ExportService } from './export/service';
 import type { Logger } from './log';
+import type { ShareService } from './share/service';
 import type { SessionManager } from './session/session-manager';
 import type { SessionStore } from './storage/session-store';
 
@@ -19,6 +20,8 @@ export interface AppContext {
   auth: AuthService;
   /** OAuth integrations and export jobs (§18). */
   integrations: IntegrationService;
+  /** Email, Slack and webhook sharing (§19). */
+  share: ShareService;
   /** Date.now() at process/app start. */
   startedAtMs: number;
 }

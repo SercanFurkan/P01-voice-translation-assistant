@@ -16,6 +16,8 @@ import { SqliteUserStore } from './auth/user-store';
 import { ExportJobRunner } from './integrations/jobs';
 import { IntegrationService } from './integrations/service';
 import type { IntegrationEndpointOverrides } from './integrations/endpoints';
+import { ShareService } from './share/service';
+import type { EgressOptions } from './share/egress';
 import { openDatabase } from './db/database';
 import { SessionManager } from './session/session-manager';
 import { SessionStore } from './storage/session-store';
@@ -46,6 +48,8 @@ export interface CreateAppOptions {
   integrationsSleep?: (ms: number) => Promise<void>;
   /** Minimum gap between Notion requests (tests use 0). */
   notionGapMs?: number;
+  /** Egress guard options of webhook deliveries. Tests allow plain http to 127.0.0.1 and inject a resolver; never from env. */
+  egress?: EgressOptions;
 }
 
 export interface AppHandle {
@@ -106,7 +110,14 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
   });
   if (!config.integrations.enabled) log.warn(`integrations disabled: ${config.integrations.disabledReason}`);
-  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, startedAtMs: Date.now() };
+  const share = new ShareService({
+    db,
+    integrations,
+    log: log.child({ component: 'share' }),
+    now: options.integrationsNow ?? Date.now,
+    ...(options.egress ? { egress: options.egress } : {}),
+  });
+  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, share, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));

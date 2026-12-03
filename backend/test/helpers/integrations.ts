@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { SpeechServices } from '@p01/shared';
-import type { RunningApp } from '../../src/app';
+import type { CreateAppOptions, RunningApp } from '../../src/app';
 import { createLogger } from '../../src/log';
 import { startTestApp } from './app';
 import { post } from './auth';
@@ -27,7 +27,11 @@ export interface IntegrationHarness {
   sleeps: number[];
 }
 
-export async function bootIntegrations(env: Record<string, string> = {}, services?: SpeechServices): Promise<IntegrationHarness> {
+export async function bootIntegrations(
+  env: Record<string, string> = {},
+  services?: SpeechServices,
+  extra: Partial<Pick<CreateAppOptions, 'egress'>> = {},
+): Promise<IntegrationHarness> {
   const fakes = await startFakeProviders();
   const logLines: string[] = [];
   const clock = { now: Date.now() };
@@ -38,6 +42,8 @@ export async function bootIntegrations(env: Record<string, string> = {}, service
     integrationsNow: () => clock.now,
     integrationsSleep: async (ms) => void sleeps.push(ms),
     notionGapMs: 0,
+    egress: { allowInsecureLoopback: true },
+    ...extra,
   });
   return { app, fakes, logLines, clock, sleeps };
 }

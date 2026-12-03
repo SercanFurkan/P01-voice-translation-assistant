@@ -88,6 +88,11 @@ export class IntegrationService {
     return this.refreshing.size;
   }
 
+  /** The AES key shared with the sharing feature (§19.1); null while disabled. */
+  get encryptionKey(): Buffer | null {
+    return this.options.config.enabled ? this.options.config.encryptionKey : null;
+  }
+
   get enabled(): boolean {
     return this.options.config.enabled;
   }
