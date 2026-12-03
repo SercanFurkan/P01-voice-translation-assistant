@@ -1985,8 +1985,9 @@ is looked at), then id format check and lookup (memory, then disk, so a stored s
 `ownerId` of its `session.json`), then `assertSessionAccess` (`canAccessSession(ownerId, user, authRequired)`).
 A malformed id, an unknown id and another user's session all get the same 404 `NOT_FOUND` body.
 
-**REST (`backend/src/http/routes/speakers.ts`).** Sessions are found live or restored from disk
-(`SessionManager.getOrRestore`). Mutating routes additionally require
+**REST (`backend/src/http/routes/speakers.ts`).** The routes first resolve the session through `accessibleSession`
+(`SessionManager.find`: live or from disk, ownership checked) and then act through the public `SessionManager` methods
+`renameSpeaker` / `mergeSpeakers`, which use the live session or restore an ended one from disk (private `getOrRestore`). Mutating routes additionally require
 `Content-Type: application/json` (415 `INVALID_MESSAGE`), a body ≤ 4 KB (413 `INVALID_MESSAGE`), and an `Origin`
 header, if present, in `ALLOWED_ORIGINS` (403 `INVALID_MESSAGE`; a JSON content type also forces a CORS preflight that
 the server never answers, so cross-site forms can't call them).
