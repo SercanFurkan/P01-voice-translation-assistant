@@ -61,6 +61,8 @@ export class IntegrationService {
   readonly states: OAuthStateStore;
   /** Set by the app once the session manager and the gateway exist. */
   jobs!: ExportJobRunner;
+  /** Own runner of Slack/webhook deliveries (§19.8). Same job store; `jobs.whenIdle` waits for it too. */
+  deliveryJobs!: ExportJobRunner;
   private readonly providers = new Map<IntegrationProvider, OAuthProvider>();
   private readonly refreshing = new Map<string, Promise<{ tokens: TokenSet; ciphertext: string }>>();
   private readonly now: () => number;

@@ -98,7 +98,7 @@ export class ShareService {
       if (input.trigger === 'auto' && err instanceof Error && /UNIQUE constraint failed/.test(err.message)) return null;
       throw err;
     }
-    return integrations.jobs.submitTask({
+    return integrations.deliveryJobs.submitTask({
       userId: input.userId,
       sessionId: input.view.sessionId,
       destination: input.destination.kind,

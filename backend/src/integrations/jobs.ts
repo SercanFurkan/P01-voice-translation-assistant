@@ -31,6 +31,8 @@ export interface ExportJobRunnerOptions {
   /** Pushes to the owner's v3 connections. */
   notify: (userId: string, message: ExportJobUpdateMessage) => void;
   concurrency?: number;
+  /** At most this many running jobs of one user (others of that user wait; other users' jobs may overtake). Default: unlimited. */
+  perUserLimit?: number;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
   /** Minimum gap between Notion requests of one user (§18.6). Default 334 ms. */
@@ -71,6 +73,9 @@ export function toExportJob(row: ExportJobRow): ExportJob {
 export class ExportJobRunner {
   private readonly queue: QueuedJob[] = [];
   private active = 0;
+  private readonly activeByUser = new Map<string, number>();
+  /** Runners sharing the job store whose work `whenIdle` also waits for. */
+  readonly peers: ExportJobRunner[] = [];
   /** Notion throttle of a user, kept only while that user has a Notion job running. */
   private readonly throttles = new Map<string, { throttle: Throttle; users: number }>();
   private readonly idle: Array<() => void> = [];
@@ -103,9 +108,12 @@ export class ExportJobRunner {
 
 
   /** Resolves when nothing is queued or running (tests). */
-  whenIdle(): Promise<void> {
-    if (this.active === 0 && this.queue.length === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idle.push(resolve));
+  async whenIdle(): Promise<void> {
+    for (;;) {
+      if (this.active !== 0 || this.queue.length !== 0) await new Promise<void>((resolve) => this.idle.push(resolve));
+      for (const peer of this.peers) await peer.whenIdle();
+      if (this.active === 0 && this.queue.length === 0) return;
+    }
   }
 
   private push(row: ExportJobRow): void {
@@ -114,11 +122,18 @@ export class ExportJobRunner {
 
   private pump(): void {
     const limit = this.options.concurrency ?? 2;
-    while (this.active < limit && this.queue.length > 0) {
-      const params = this.queue.shift()!;
+    const perUser = this.options.perUserLimit ?? Infinity;
+    while (this.active < limit) {
+      const at = this.queue.findIndex((j) => (this.activeByUser.get(j.userId) ?? 0) < perUser);
+      if (at === -1) break;
+      const params = this.queue.splice(at, 1)[0]!;
       this.active++;
+      this.activeByUser.set(params.userId, (this.activeByUser.get(params.userId) ?? 0) + 1);
       void this.run(params).catch((err: unknown) => this.options.log.error('export job bookkeeping failed', { err })).finally(() => {
         this.active--;
+        const left = (this.activeByUser.get(params.userId) ?? 1) - 1;
+        if (left <= 0) this.activeByUser.delete(params.userId);
+        else this.activeByUser.set(params.userId, left);
         this.pump();
         if (this.active === 0 && this.queue.length === 0) for (const r of this.idle.splice(0)) r();
       });

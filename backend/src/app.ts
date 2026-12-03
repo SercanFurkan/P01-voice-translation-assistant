@@ -145,6 +145,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.integrationsSleep ? { sleep: options.integrationsSleep } : {}),
     ...(options.notionGapMs !== undefined ? { notionGapMs: options.notionGapMs } : {}),
   });
+  // Slack/webhook deliveries sleep between retries, so they get their own slots (§19.8): 4 running, 2 per user.
+  integrations.deliveryJobs = new ExportJobRunner({
+    service: integrations,
+    log: log.child({ component: 'export-jobs' }),
+    findSession: (id) => sessions.find(id),
+    notify: (userId, message) => void gateway.sendToUser(userId, message),
+    concurrency: 4,
+    perUserLimit: 2,
+    ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
+    ...(options.integrationsSleep ? { sleep: options.integrationsSleep } : {}),
+  });
+  integrations.jobs.peers.push(integrations.deliveryJobs);
 
   try {
     await new Promise<void>((resolve, reject) => {
