@@ -130,3 +130,44 @@ describe('PDF export settings', () => {
     }
   });
 });
+
+describe('integrations config (ARCHITECTURE §18.2)', () => {
+  const key64 = Buffer.alloc(32, 7).toString('base64');
+  const keyHex = Buffer.alloc(32, 7).toString('hex');
+
+  it('is disabled by default, without values in the reason', () => {
+    const c = parseConfig({}).integrations;
+    expect(c.enabled).toBe(false);
+    expect(c.encryptionKey).toBeNull();
+    expect(c.disabledReason).toBe('TOKEN_ENCRYPTION_KEY missing or invalid');
+  });
+
+  it('accepts a base64 or hex key and decodes 32 bytes', () => {
+    for (const k of [key64, keyHex]) {
+      const c = parseConfig({ TOKEN_ENCRYPTION_KEY: k, OAUTH_REDIRECT_BASE_URL: 'http://localhost:8787/' }).integrations;
+      expect(c.enabled).toBe(true);
+      expect(c.encryptionKey).toEqual(Buffer.alloc(32, 7));
+      expect(c.redirectBaseUrl).toBe('http://localhost:8787');
+    }
+  });
+
+  it.each(['short', 'x'.repeat(44), Buffer.alloc(31, 1).toString('base64'), 'g'.repeat(64)])('rejects an invalid key (%#)', (k) => {
+    const c = parseConfig({ TOKEN_ENCRYPTION_KEY: k, OAUTH_REDIRECT_BASE_URL: 'http://localhost:8787' }).integrations;
+    expect(c.enabled).toBe(false);
+    expect(JSON.stringify(c)).not.toContain(k);
+  });
+
+  it('falls back to PUBLIC_BASE_URL and is disabled when both are empty', () => {
+    expect(parseConfig({ TOKEN_ENCRYPTION_KEY: key64, PUBLIC_BASE_URL: 'https://x.example' }).integrations.redirectBaseUrl).toBe('https://x.example');
+    const c = parseConfig({ TOKEN_ENCRYPTION_KEY: key64 }).integrations;
+    expect(c.enabled).toBe(false);
+    expect(c.disabledReason).toBe('OAUTH_REDIRECT_BASE_URL missing');
+  });
+
+  it('a provider is available only with both client id and secret', () => {
+    const c = parseConfig({ NOTION_CLIENT_ID: 'id', GOOGLE_OAUTH_CLIENT_ID: 'g', GOOGLE_OAUTH_CLIENT_SECRET: 's' }).integrations;
+    expect(c.notion).toBeNull();
+    expect(c.google).toEqual({ clientId: 'g', clientSecret: 's' });
+  });
+});
+

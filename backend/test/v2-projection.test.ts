@@ -253,6 +253,14 @@ describe('toV2', () => {
     expect(toV2(update)).toBeNull();
   });
 
+  it('drops export.job (v3 only)', () => {
+    const job: ExportJobUpdateMessage = {
+      type: 'export.job',
+      job: { jobId: 'j', sessionId: 's', destination: 'notion', status: 'pending', createdAt: 'x', updatedAt: 'x' },
+    };
+    expect(toV2(job)).toBeNull();
+  });
+
   it('drops a message type that no v2 client knows (future v3-only messages)', () => {
     expect(toV2({ type: 'something.new', sessionId: 's' } as unknown as ServerMessageV3)).toBeNull();
   });
