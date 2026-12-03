@@ -1,5 +1,5 @@
 import { authFailed, ExportError } from './errors';
-import { IntegrationAuthError, ProviderNotConfiguredError } from './service';
+import { ConnectionChangedError, IntegrationAuthError, ProviderNotConfiguredError } from './service';
 import { ProviderHttpError } from './providers/types';
 
 export const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -80,6 +80,7 @@ async function accessToken(tokens: TokenAccess, force: boolean): Promise<string>
     return await tokens.get(force);
   } catch (err) {
     if (err instanceof IntegrationAuthError) throw authFailed();
+    if (err instanceof ConnectionChangedError) throw new ExportError('EXPORT_FAILED', err.message, true);
     if (err instanceof ProviderNotConfiguredError) throw new ExportError('EXPORT_FAILED', 'This integration is not configured on this server.', false);
     if (err instanceof ProviderHttpError) throw new ExportError('EXPORT_FAILED', 'The provider could not renew the access token.', true, err.status || undefined);
     throw err;

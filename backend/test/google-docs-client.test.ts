@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it } from 'vitest';
 import { buildExportDocument } from '../src/export/doc-model';
+import { callWithRetry } from '../src/integrations/http';
 import { ExportError } from '../src/integrations/errors';
 import { buildMultipart, GoogleDocsClient, googleDocName } from '../src/integrations/google/drive';
 import { signup } from './helpers/auth';
@@ -225,6 +226,10 @@ describe('GoogleDocsClient: 403 rate limits and result url', () => {
   });
 });
 
+// Goes through the same error mapping as the export clients.
+const exportCall = (access: ReturnType<IntegrationHarness['app']['context']['integrations']['tokenAccess']>) =>
+  callWithRetry({ sleep: async () => {} }, access, async () => new Response('{}', { status: 401 }));
+
 describe('token refresh races (compare-and-swap)', () => {
   it('a reconnect during a refresh keeps the new connection untouched and not needs_reauth', async () => {
     const { ana } = await setup();
@@ -237,14 +242,16 @@ describe('token refresh races (compare-and-swap)', () => {
       if (new URLSearchParams(req.text()).get('grant_type') === 'refresh_token') await gate;
       return { json: { access_token: 'google-access-NEW', refresh_token: 'google-refresh-NEW', expires_in: 3600 } };
     });
-    const refreshing = access.get(true).then(() => null, (e: unknown) => e);
+    const exportAccess = svc.tokenAccess(ana.user.id, 'google-docs');
+    const refreshing = exportCall(exportAccess).then(() => null, (e: unknown) => e);
     await new Promise((r) => setTimeout(r, 50));
     // the user reconnects while the refresh is in flight
     const cookie = ana.cookie;
     await connect(h.app.url, 'google-docs', cookie, 'code-2');
     const reconnected = svc.store.find(ana.user.id, 'google-docs')!;
     release();
-    expect(await refreshing).toMatchObject({ name: 'IntegrationAuthError' });
+    expect(await refreshing).toMatchObject({ name: 'ExportError', code: 'EXPORT_FAILED', retryable: true, message: 'The connection changed during the export; try again.' });
+    expect(svc.refreshCount).toBe(0);
     const after = svc.store.find(ana.user.id, 'google-docs')!;
     expect(after.tokenCiphertext).toBe(reconnected.tokenCiphertext);
     expect(after.status).toBe('connected');
@@ -261,5 +268,18 @@ describe('token refresh races (compare-and-swap)', () => {
     svc.store.delete(ana.user.id, 'google-docs');
     access.fail();
     expect(svc.store.find(ana.user.id, 'google-docs')).toBeNull();
+  });
+});
+
+describe('refresh failure bookkeeping', () => {
+  it('a failed refresh (provider not configured, provider error) leaves nothing in the refreshing map', async () => {
+    const { ana } = await setup();
+    const svc = h.app.context.integrations;
+    h.fakes.google.on('POST', '/token', { status: 500 });
+    await expect(svc.accessToken(ana.user.id, 'google-docs', { forceRefresh: true })).rejects.toBeDefined();
+    expect(svc.refreshCount).toBe(0);
+    (svc as unknown as { providers: Map<string, unknown> }).providers.delete('google-docs');
+    await expect(svc.accessToken(ana.user.id, 'google-docs', { forceRefresh: true })).rejects.toMatchObject({ name: 'ProviderNotConfiguredError' });
+    expect(svc.refreshCount).toBe(0);
   });
 });

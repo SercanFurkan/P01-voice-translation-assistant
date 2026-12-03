@@ -29,6 +29,14 @@ export class ProviderNotConfiguredError extends Error {
   }
 }
 
+/** The row was replaced (reconnect/disconnect) while a refresh was in flight; nothing was written or marked. */
+export class ConnectionChangedError extends Error {
+  constructor() {
+    super('The connection changed during the export; try again.');
+    this.name = 'ConnectionChangedError';
+  }
+}
+
 export interface IntegrationServiceOptions {
   config: IntegrationsConfig;
   db: Database;
@@ -73,6 +81,11 @@ export class IntegrationService {
       if (config.notion) this.providers.set('notion', new NotionProvider(config.notion, this.endpoints.notion, this.now));
       if (config.google) this.providers.set('google-docs', new GoogleProvider(config.google, this.endpoints.google, this.now));
     }
+  }
+
+  /** Refreshes in flight (tests). */
+  get refreshCount(): number {
+    return this.refreshing.size;
   }
 
   get enabled(): boolean {
@@ -193,12 +206,12 @@ export class IntegrationService {
     const running = this.refreshing.get(key);
     if (running) return running;
     const task = (async () => {
-      const provider = this.providers.get(id);
-      if (!provider) throw new ProviderNotConfiguredError();
       try {
+        const provider = this.providers.get(id);
+        if (!provider) throw new ProviderNotConfiguredError();
         const next = await provider.refresh(tokens);
         const ciphertext = encryptTokens(this.options.config.encryptionKey!, userId, id, next);
-        if (!this.store.updateCiphertext(userId, id, ciphertext, oldCiphertext, this.now())) throw new IntegrationAuthError('needs_reauth');
+        if (!this.store.updateCiphertext(userId, id, ciphertext, oldCiphertext, this.now())) throw new ConnectionChangedError();
         return { tokens: next, ciphertext };
       } catch (err) {
         if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 401)) {
