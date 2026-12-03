@@ -1939,6 +1939,12 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
   it is still built and tested with a small `rotateAfterMs`.
 - Notes wiring: `NotesCoordinator` and `LiveNotesScheduler` pass `speakers = activeSpeakers(...)` (roots), segments
   with `speakerId` resolved to roots (copies; stored segments never change), and `previous` notes with ids resolved.
+  **Channel speakers are excluded** (`origin: "channel"`, §17.7 "Me" / "Others"): they tell where the audio came from,
+  not who spoke, so they are dropped from `speakers`, from the segments' `speakerId` and from the ids inside notes.
+  A session with only channel speakers therefore sends the notes model exactly what a session without speakers
+  sends. A channel speaker the user renamed or merged into a real one (origin no longer `channel`) counts as a real
+  speaker. Defensively, `ownerName` prefers the owner text over a speaker that resolves to a channel "Others" (not the
+  local user), so an export never shows "Others" for a task the text assigns to a named person.
 - **Write race fix:** every persist path renders the files **immediately before** enqueueing the write (no `await`
   between `view()` and the enqueue), so a rename during an await can't be overwritten by a stale render.
 - Logging: speaker events log ids and counts only. **Display names are never logged at `info`** (at most `debug`).
@@ -2086,7 +2092,11 @@ verdict: on@1000 PASSES the default rule (DECISIONS §7.2)
   if ≥ 80% over ≥ 20 s of speech, gets `isLocalUser: true` (at most one; `speakers.update`). Names are not touched
   (issue #3 names the local user).
 - Diarization off, levels present: synthetic speakers `Me` (`isLocalUser: true`) and `Others`, `origin: "channel"`,
-  created lazily; `mic` → Me, `tab` → Others, `mixed` → no `speakerId`.
+  created lazily; `mic` → Me, `tab` → Others, `mixed` → no `speakerId`. These speakers label the transcript only: they
+  never enter notes attribution (§17.5), so notes, exports and shares name task owners from the text, not "Others".
+- The local-user rule uses real level evidence only: it runs only when the session captures both sources and levels
+  have arrived (a mic-only session's default `source: "mic"` is not evidence). The flag moves from its holder only to
+  a speaker whose mic share is at least 10 percentage points higher (hysteresis); a merge keeps the flag on the root only.
 
 ### 17.8 Stable speaker shape for other issues (#7 exports, #6 DB, #14 web UI)
 Fixed when K0 lands. Build against this:
@@ -2144,8 +2154,8 @@ default decision → (optional) KB7 → KQ2.** File ownership is exclusive while
 
 **Status (levels hint):** KB7 **implemented** (`speakers/levels.ts`, `source-attributor.ts`, `local-user.ts`; guards, gateway and
 session wiring; tests `backend/test/levels.test.ts`, `session-levels.test.ts`). KQ2 **implemented**
-(`tests/test/audio-levels.test.ts`). Notes: the −15 dB echo rule is a frame that is `tab ≥ mic + 15 dB`, counted as `tab`
-(it never counts toward `mic`); the §17.7 6 dB dominance and 70% thresholds are unchanged. `fromMs` is rounded to the
+(`tests/test/audio-levels.test.ts`). Notes: there is no separate echo rule; a frame with `tab ≥ mic + 15 dB` (echo at −15 dB) is
+already counted as `tab` by the 6 dB dominance rule, and the 6 dB and 70% thresholds are unchanged. `fromMs` is rounded to the
 nearest 100 ms frame. The only rate limit is the timeline itself (monotonic, ≤ 10 s ahead of the audio, ≤ 50 values per
 message, the existing text-frame size cap): the hint can never advance faster than the audio.
 
