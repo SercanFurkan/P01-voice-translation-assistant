@@ -121,13 +121,14 @@ export function exportSpeakerDirectory(view: {
   speakers: readonly Speaker[];
   speakersRevision: number;
   segments: ReadonlyArray<{ id: string; speakerId?: SpeakerId }>;
-}): { version: number; nameFor(segmentId: string): string | null } | null {
+}): { version: number; nameFor(segmentId: string): string | null; speakerName(speakerId: string): string | undefined } | null {
   if (view.speakers.length === 0) return null;
   const index = speakerIndex(view.speakers);
   const bySegment = new Map<string, SpeakerId>();
   for (const s of view.segments) if (s.speakerId !== undefined) bySegment.set(s.id, s.speakerId);
   return {
     version: view.speakersRevision,
+    speakerName: (speakerId) => index.name(speakerId),
     nameFor: (segmentId) => {
       const id = bySegment.get(segmentId);
       return id === undefined ? null : (index.name(id) ?? null);

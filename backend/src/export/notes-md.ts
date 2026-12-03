@@ -53,7 +53,7 @@ function itemSpeakerNames(item: NoteItem, speakers: SpeakerIndex): string[] {
 }
 
 /** Owner to show for an action item: the speaker's CURRENT name, else the owner text from generation time. */
-function ownerName(a: ActionItem, speakers: SpeakerIndex): { name: string; fromSpeaker: boolean } | null {
+export function ownerName(a: ActionItem, speakers: Pick<SpeakerIndex, 'name'>): { name: string; fromSpeaker: boolean } | null {
   const fromSpeaker = a.ownerSpeakerId === undefined ? undefined : speakers.name(a.ownerSpeakerId);
   if (fromSpeaker !== undefined) return { name: fromSpeaker, fromSpeaker: true };
   return a.owner !== null && a.owner.trim() !== '' ? { name: a.owner, fromSpeaker: false } : null;

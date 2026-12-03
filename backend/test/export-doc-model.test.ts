@@ -67,6 +67,24 @@ describe('buildExportDocument', () => {
     expect(tr!.actionItems[0]).toMatchObject({ owner: 'Ahmet', ownerStated: true, due: '2026-11-27', time: '01:02:05' });
   });
 
+  it('action-item owner: current speaker name, else owner text, else "not stated"', () => {
+    const notes = {
+      ...SAMPLE_NOTES_EN,
+      actionItems: [
+        { owner: 'Old', task: 'A', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-1' },
+        { owner: 'Kept', task: 'B', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-9' },
+        { owner: null, task: 'C', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-9' },
+        { owner: 'NoId', task: 'D', due: null, sourceSegmentIds: [] },
+      ],
+    };
+    const view = sampleView({ notes: structuredClone(READY_INFO), finalNotes: [notes] });
+    const dir: SpeakerDirectory = { version: 2, nameFor: () => null, speakerName: (id) => (id === 'spk-1' ? 'Ayşe' : undefined) };
+    const items = buildExportDocument(view, { lang: 'en', include: ['notes'], speakers: dir, timeZone: UTC }).notes[0]!.actionItems;
+    expect(items.map((a) => [a.owner, a.ownerStated])).toEqual([['Ayşe', true], ['Kept', true], ['Not stated', false], ['NoId', true]]);
+    const plain = buildExportDocument(view, { lang: 'en', include: ['notes'], timeZone: UTC }).notes[0]!.actionItems;
+    expect(plain[0]!.owner).toBe('Old');
+  });
+
   it('without speakers: no names; with speakers: names on entries and unique list', () => {
     const none = buildExportDocument(trOnly(), { lang: 'all', include: ['transcript'], timeZone: UTC });
     expect(none.speakers).toEqual([]);

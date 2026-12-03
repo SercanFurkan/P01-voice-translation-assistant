@@ -5,7 +5,7 @@ import type { ApiErrorResponse, Speaker, SpeakersChangedResponse, SpeakersRespon
 import type { RunningApp } from '../src/app';
 import { startTestApp } from './helpers/app';
 import { signup, type Account } from './helpers/auth';
-import { createFakeServices } from './helpers/fake-services';
+import { createFakeServices, FakeNotesGenerator, fakeNotes } from './helpers/fake-services';
 import { FakeStt } from './helpers/fakes';
 import { makeTmpDir } from './helpers/tmp';
 import { SAMPLE_ID, sampleView } from './helpers/sample';
@@ -460,6 +460,42 @@ describe('side effects reach the sockets, the files and the notes state', () => 
     expect((await patch(app, id, 'spk-2', { displayName: 'Mehmet' })).status).toBe(200);
     expect((await merge(app, id, { from: ['spk-3'], into: 'spk-1' })).status).toBe(200);
     expect((await zip()).speakers).toEqual(['Speaker 1', 'Mehmet']);
+  });
+
+  it('action-item owners in DOCX and the ZIP notes file follow a rename (cache invalidated)', async () => {
+    const stt = new FakeStt();
+    const notes = new FakeNotesGenerator();
+    notes.impl = async (req) =>
+      fakeNotes({
+        sessionId: req.sessionId,
+        language: req.language,
+        actionItems: [{ owner: 'GeneratedOwnerText', task: 'Send the deck', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-2' }],
+      });
+    const app = await startTestApp({ MOCK_MODE: 'true' }, createFakeServices({ stt, notes }));
+    apps.push(app);
+    const { c, id } = await meeting(app, stt);
+    c.send({ type: 'session.end' });
+    await c.waitFor('session.ended');
+    await c.waitFor('notes.ready');
+    await app.context.sessions.get(id)!.settled();
+    const docxText = async () => {
+      const r = await fetch(`${app.url}/api/sessions/${id}/export?format=docx&include=notes`);
+      expect(r.status).toBe(200);
+      return strFromU8(unzipSync(new Uint8Array(await r.arrayBuffer()))['word/document.xml']!);
+    };
+    const zipNotes = async () => {
+      const r = await fetch(`${app.url}/api/sessions/${id}/export?format=zip&include=notes`);
+      expect(r.status).toBe(200);
+      const files = unzipSync(new Uint8Array(await r.arrayBuffer()));
+      return Object.entries(files).filter(([n]) => n.includes('notes')).map(([, b]) => strFromU8(b)).join(' ');
+    };
+    expect(await docxText()).toContain('Speaker 2');
+    expect(await zipNotes()).toContain('Speaker 2');
+    expect((await patch(app, id, 'spk-2', { displayName: 'Mehmet' })).status).toBe(200);
+    const after = await docxText();
+    expect(after).toContain('Mehmet');
+    expect(after).not.toContain('GeneratedOwnerText');
+    expect(await zipNotes()).toContain('Mehmet');
   });
 
   it('after the meeting the transcripts and notes.md follow every change (written before the answer)', async () => {

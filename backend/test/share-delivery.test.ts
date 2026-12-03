@@ -35,6 +35,14 @@ describe('Slack Block Kit', () => {
     golden('slack-tr.json', JSON.stringify(buildSlackMessage(SAMPLE_NOTES_TR, link), null, 2) + '\n');
   });
 
+  it('action-item owner shows the current speaker name when a directory resolves ownerSpeakerId', () => {
+    const notes = { ...SAMPLE_NOTES_EN, actionItems: [{ owner: 'Old', task: 'Do it', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-1' }] };
+    const text = JSON.stringify(buildSlackMessage(notes, link, { name: (id) => (id === 'spk-1' ? 'Ayse' : undefined) }));
+    expect(text).toContain('*Ayse*');
+    expect(text).not.toContain('Old');
+    expect(JSON.stringify(buildSlackMessage(notes, link))).toContain('*Old*');
+  });
+
   it('empty sections show the none label', () => {
     const msg = buildSlackMessage({ ...SAMPLE_NOTES_EN, overview: '', decisions: [], actionItems: [] }, link);
     const texts = (msg.blocks as Array<{ text?: { type: string; text: string } }>).filter((b) => b.text?.type === 'mrkdwn').map((b) => b.text?.text);
