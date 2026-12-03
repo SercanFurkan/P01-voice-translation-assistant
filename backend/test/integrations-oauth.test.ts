@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, IntegrationsResponse } from '@p01/shared';
 import { createLogger } from '../src/log';
 import { startTestApp } from './helpers/app';
-import { post, signup } from './helpers/auth';
+import { signup } from './helpers/auth';
 import { bootIntegrations, connect, get, INTEGRATION_ENV, login, startConnect, stopIntegrations, type IntegrationHarness } from './helpers/integrations';
 
 let h: IntegrationHarness;
@@ -238,5 +238,3 @@ describe('integrations disabled (no TOKEN_ENCRYPTION_KEY)', () => {
     }
   });
 });
-
-void post;
