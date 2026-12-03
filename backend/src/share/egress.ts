@@ -99,6 +99,10 @@ function blockedV6(b: number[]): boolean {
   }
   // 2002::/16 6to4: embedded IPv4 in bytes 2..5.
   if (b[0] === 0x20 && b[1] === 0x02) return blockedV4(embedded(2));
+  // ::ffff:0:0:0/96 IPv4-translated (SIIT): judged by the embedded IPv4 too.
+  if (zeros(0, 8) && b[8] === 0xff && b[9] === 0xff && b[10] === 0 && b[11] === 0) return blockedV4(embedded(12));
+  if (b[0] === 0x01 && b[1] === 0x00 && zeros(2, 8)) return true; // 100::/64 discard-only
+  if (b[0] === 0xfe && (b[1]! & 0xc0) === 0xc0) return true; // fec0::/10 site local (deprecated)
   if ((b[0]! & 0xfe) === 0xfc) return true; // fc00::/7 unique local
   if (b[0] === 0xfe && (b[1]! & 0xc0) === 0x80) return true; // fe80::/10 link local
   if (b[0] === 0xff) return true; // ff00::/8 multicast
@@ -122,10 +126,12 @@ export function isBlockedAddress(address: string): boolean {
   return true;
 }
 
+const LOOPBACK_TEST_SUFFIX = '.loopback.test';
+
 export type UrlCheck = { ok: true; url: URL } | { ok: false; reason: string };
 
 export interface StaticCheckOptions {
-  /** Tests only: also accept plain `http:` to 127.0.0.1. Never set from env. */
+  /** Tests only: also accept plain `http:` to 127.0.0.1 and to names ending `.loopback.test`. Never set from env. */
   allowInsecureLoopback?: boolean;
 }
 
@@ -137,7 +143,7 @@ export function checkDestinationUrl(raw: string, options: StaticCheckOptions = {
   } catch {
     return { ok: false, reason: 'The URL is not valid.' };
   }
-  const loopbackOk = options.allowInsecureLoopback === true && url.protocol === 'http:' && url.hostname === '127.0.0.1';
+  const loopbackOk = options.allowInsecureLoopback === true && url.protocol === 'http:' && (url.hostname === '127.0.0.1' || url.hostname.endsWith(LOOPBACK_TEST_SUFFIX));
   if (url.protocol !== 'https:' && !loopbackOk) return { ok: false, reason: 'The URL must use https.' };
   if (url.username !== '' || url.password !== '') return { ok: false, reason: 'The URL must not contain credentials.' };
   const host = url.hostname.replace(/^\[|\]$/g, '');
@@ -170,6 +176,17 @@ export interface EgressResponse {
 
 const defaultResolve = async (host: string): Promise<ResolvedAddress[]> => dnsLookup(host, { all: true, verbatim: true });
 
+type LookupCallback = (err: Error | null, address: string | Array<{ address: string; family: number }>, family?: number) => void;
+
+/** `net` lookup that always answers with the checked address, in both callback forms (`all: true` and single). */
+export function pinnedLookup(pinned: ResolvedAddress): (host: string, opts: unknown, cb: unknown) => void {
+  return (_host, opts, cb) => {
+    const callback = cb as LookupCallback;
+    if ((opts as { all?: boolean }).all) callback(null, [{ address: pinned.address, family: pinned.family }]);
+    else callback(null, pinned.address, pinned.family);
+  };
+}
+
 /** Guarded outbound POSTs. Redirects are never followed: a 3xx is returned as it is. */
 export class EgressClient {
   constructor(private readonly options: EgressOptions = {}) {}
@@ -181,21 +198,34 @@ export class EgressClient {
     const host = url.hostname.replace(/^\[|\]$/g, '');
     const insecure = url.protocol === 'http:'; // only possible with allowInsecureLoopback (checked above)
 
+    // One deadline bounds DNS + connect + TLS + response.
+    const timeoutMs = req.timeoutMs ?? 5000;
+    const deadline = Date.now() + timeoutMs;
     let addresses: ResolvedAddress[];
     if (isIP(host) !== 0) addresses = [{ address: host, family: isIP(host) }];
     else {
+      let timer: NodeJS.Timeout | undefined;
       try {
-        addresses = await (this.options.resolve ?? defaultResolve)(host);
-      } catch {
-        throw new EgressError('network');
+        addresses = await Promise.race([
+          (this.options.resolve ?? defaultResolve)(host),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new EgressError('timeout')), timeoutMs);
+          }),
+        ]);
+      } catch (err) {
+        throw err instanceof EgressError ? err : new EgressError('network');
+      } finally {
+        clearTimeout(timer);
       }
     }
     if (addresses.length === 0) throw new EgressError('network');
     // Any blocked address among the answers refuses the whole name (a mixed answer is a rebinding trick).
-    if (!insecure && addresses.some((a) => isBlockedAddress(a.address))) throw new EgressError('blocked');
+    // (Test option: a name ending `.loopback.test` may resolve to 127.0.0.1 and nothing else.)
+    const loopbackOnly = insecure && addresses.every((a) => a.address === '127.0.0.1');
+    if (!loopbackOnly && addresses.some((a) => isBlockedAddress(a.address))) throw new EgressError('blocked');
     const pinned = addresses[0]!;
 
-    const timeoutMs = req.timeoutMs ?? 5000;
+    const remainingMs = Math.max(1, deadline - Date.now());
     const body = typeof req.body === 'string' ? Buffer.from(req.body, 'utf8') : req.body;
     return new Promise<EgressResponse>((resolve, reject) => {
       let settled = false;
@@ -215,11 +245,7 @@ export class EgressClient {
           headers: { ...req.headers, 'Content-Length': String(body.length) },
           servername: insecure ? undefined : host,
           // The only address the socket may use is the one that passed the check.
-          lookup: (_h, opts, cb) => {
-            const callback = cb as unknown as (err: Error | null, address: string | Array<{ address: string; family: number }>, family?: number) => void;
-            if ((opts as { all?: boolean }).all) callback(null, [{ address: pinned.address, family: pinned.family }]);
-            else callback(null, pinned.address, pinned.family);
-          },
+          lookup: pinnedLookup(pinned),
         },
         (res) => {
           res.resume();
@@ -230,7 +256,7 @@ export class EgressClient {
       const timer = setTimeout(() => {
         request.destroy();
         done(() => reject(new EgressError('timeout')));
-      }, timeoutMs);
+      }, remainingMs);
       request.on('error', () => done(() => reject(new EgressError('network'))));
       request.end(body);
     });

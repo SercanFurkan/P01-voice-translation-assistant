@@ -27,6 +27,17 @@ export function escapeMrkdwn(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
 
+/** Truncates the raw text first, then escapes; shrinks the raw text until the escaped result fits (a cut never splits an entity). */
+export function truncateEscaped(text: string, max: number): string {
+  let budget = max;
+  for (;;) {
+    const out = escapeMrkdwn(truncate(text, budget));
+    const length = [...out].length;
+    if (length <= max) return out;
+    budget -= length - max;
+  }
+}
+
 const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
 
 /**
@@ -47,7 +58,7 @@ export function buildSlackMessage(notes: MeetingNotes, sessionUrl: string): Slac
   const overview = notes.overview.trim();
   const actions = notes.actionItems.map((a) => `• *${escapeMrkdwn(stated(a.owner))}* — ${escapeMrkdwn(oneLine(a.task))} — ${escapeMrkdwn(stated(a.due))}`);
   return {
-    text: truncate(title, SLACK_SECTION_MAX),
+    text: truncateEscaped(title, SLACK_SECTION_MAX),
     blocks: [
       { type: 'header', text: { type: 'plain_text', text: truncate(title, SLACK_HEADER_MAX), emoji: false } },
       section(l.overview, overview === '' ? escapeMrkdwn(none) : escapeMrkdwn(overview)),
