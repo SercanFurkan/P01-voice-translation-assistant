@@ -151,7 +151,7 @@ export type LocalAction =
   | { type: 'local/notes-failed'; language: LanguageCode; error: ErrorInfo }
   | { type: 'local/session-info'; info: SessionInfoResponse }
   /** REST answer of PATCH / merge: the new full list and whether the notes are now out of date. */
-  | { type: 'local/speakers-changed'; sessionId: SessionId; speakers: Speaker[]; notesStale: boolean }
+  | { type: 'local/speakers-changed'; sessionId: SessionId; speakers: Speaker[]; notesStale: boolean; keepList?: boolean }
   /** REST answer of GET /speakers (a session opened without a live connection). */
   | { type: 'local/speakers-loaded'; sessionId: SessionId; speakers: Speaker[] };
 
@@ -367,7 +367,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
     // REST answers for a session that is no longer the one on screen are dropped.
     case 'local/speakers-changed':
       if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
-      return { ...state, speakers: action.speakers, notesStale: action.notesStale };
+      return { ...state, speakers: action.keepList ? state.speakers : action.speakers, notesStale: action.notesStale };
 
     case 'local/speakers-loaded':
       if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;

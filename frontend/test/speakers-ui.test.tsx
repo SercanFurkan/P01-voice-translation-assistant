@@ -429,7 +429,32 @@ describe('live meeting with speakers', () => {
     type(input, 'Ayşe');
     submit(input);
     await waitFor(() => expect(h.speakersApi.rename).toHaveBeenCalledWith('s1', 'spk-1', 'Ayşe'));
+    // While the socket is live the list comes from speakers.update, not from the REST answer.
+    expect(screen.queryByRole('button', { name: 'Rename Ayşe' })).toBeNull();
+    act(() =>
+      socket.receive({ type: 'speakers.update', sessionId: 's1', speakers: [speaker(1, { displayName: 'Ayşe' })] }),
+    );
     await waitFor(() => expect(screen.getByRole('button', { name: 'Rename Ayşe' })).toBeTruthy());
+  });
+
+  it('a late REST rename answer does not overwrite a newer speakers.update, but notesStale still counts', async () => {
+    const h = await v3Harness();
+    const socket = await goLive(h);
+    let answer: (value: { speakers: Speaker[]; notesStale: boolean }) => void = () => undefined;
+    h.speakersApi.rename.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+    act(() => socket.receive({ type: 'speakers.update', sessionId: 's1', speakers: [speaker(1)] }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Rename Speaker 1' }));
+    const input = screen.getByLabelText('Speaker name');
+    type(input, 'Ayşe');
+    submit(input);
+    await waitFor(() => expect(h.speakersApi.rename).toHaveBeenCalled());
+    // A newer list (another rename) arrives first, then the older REST answer.
+    act(() =>
+      socket.receive({ type: 'speakers.update', sessionId: 's1', speakers: [speaker(1, { displayName: 'Zeynep' })] }),
+    );
+    await act(async () => answer({ speakers: [speaker(1, { displayName: 'Ayşe' })], notesStale: true }));
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rename Zeynep' })).toBeTruthy());
+    expect(screen.queryByRole('button', { name: 'Rename Ayşe' })).toBeNull();
   });
 
   it('merges through the REST API after the permanent confirmation', async () => {
@@ -443,6 +468,13 @@ describe('live meeting with speakers', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Merge Speaker 1 into another speaker' }));
     fireEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Merge permanently' }));
     await waitFor(() => expect(h.speakersApi.merge).toHaveBeenCalledWith('s1', ['spk-1'], 'spk-2'));
+    act(() =>
+      socket.receive({
+        type: 'speakers.update',
+        sessionId: 's1',
+        speakers: [speaker(1, { mergedInto: 'spk-2' }), speaker(2)],
+      }),
+    );
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Rename Speaker 1' })).toBeNull());
     expect(screen.getByRole('button', { name: 'Rename Speaker 2' })).toBeTruthy();
   });
@@ -538,6 +570,37 @@ describe('ended meeting with speakers', () => {
     const table = await screen.findByRole('table');
     expect(within(table).getByText('Speaker 1')).toBeTruthy(); // ownerSpeakerId spk-1, not renamed yet
     expect(screen.getByRole('list', { name: 'Speakers in this meeting' })).toBeTruthy();
+  });
+
+  it('asks for the speakers in parallel with the session and notes', async () => {
+    const h = harness();
+    h.api.getSession.mockReturnValue(new Promise(() => undefined));
+    h.api.getNotes.mockReturnValue(new Promise(() => undefined));
+    h.speakersApi.list.mockResolvedValue([speaker(1)]);
+    renderRoutes(h, '/app/meeting/s1');
+    await waitFor(() => expect(h.speakersApi.list).toHaveBeenCalledWith('s1'));
+    expect(h.api.getSession).toHaveBeenCalledWith('s1');
+  });
+
+  it('never shows the speakers of the previous meeting after switching to another one', async () => {
+    const h = harness();
+    let finishFirst: (speakers: Speaker[]) => void = () => undefined;
+    h.api.getSession.mockImplementation(async (id: string) => sessionInfo({ sessionId: id }));
+    h.api.getNotes.mockResolvedValue({ notes: readyInfo, finalNotes: [ownedNotes], liveNotes: null });
+    h.speakersApi.list.mockImplementation((id: string) =>
+      id === 's1'
+        ? new Promise<Speaker[]>((resolve) => (finishFirst = resolve))
+        : Promise.resolve([speaker(1, { displayName: 'Second meeting' })]),
+    );
+    const router = renderRoutes(h, '/app/meeting/s1');
+    await waitFor(() => expect(h.speakersApi.list).toHaveBeenCalledWith('s1'));
+    await act(async () => {
+      await router.navigate('/app/meeting/s2');
+    });
+    await screen.findByRole('button', { name: 'Rename Second meeting' });
+    await act(async () => finishFirst([speaker(1, { displayName: 'First meeting' })]));
+    expect(screen.queryByText('First meeting')).toBeNull();
+    expect(screen.getByRole('button', { name: 'Rename Second meeting' })).toBeTruthy();
   });
 
   it('works without the speakers route (older server): notes still show', async () => {

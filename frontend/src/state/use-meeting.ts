@@ -335,6 +335,7 @@ export function useMeeting(services: MeetingServices): Meeting {
     [services, notesRequestFailed],
   );
 
+  const loadEndedSeq = useRef(0);
   const loadEnded = useCallback(
     async (id: SessionId): Promise<'ended' | 'live-elsewhere' | 'not-found'> => {
       const current = stateRef.current;
@@ -342,14 +343,27 @@ export function useMeeting(services: MeetingServices): Meeting {
       if (current.phase === 'live' || current.phase === 'starting' || current.phase === 'ending') {
         return 'live-elsewhere';
       }
+      const seq = ++loadEndedSeq.current;
+      // Speakers are optional (older servers, sessions without diarization): their failure never fails the page.
+      const speakersCall = services.speakers.list(id).then(
+        (speakers) => speakers,
+        () => null,
+      );
       let info;
       let notesResponse;
+      let speakers: Speaker[] | null;
       try {
-        [info, notesResponse] = await Promise.all([services.api.getSession(id), services.api.getNotes(id)]);
+        [info, notesResponse, speakers] = await Promise.all([
+          services.api.getSession(id),
+          services.api.getNotes(id),
+          speakersCall,
+        ]);
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) return 'not-found';
         throw e;
       }
+      // A newer load (another meeting) started while this one was in flight: it owns the screen now.
+      if (seq !== loadEndedSeq.current) return 'ended';
       if (info.state !== 'ended' && info.state !== 'failed') return 'live-elsewhere';
       // The meeting may have started in this tab while the requests were in flight.
       const latest = stateRef.current.phase;
@@ -357,12 +371,8 @@ export function useMeeting(services: MeetingServices): Meeting {
       if (stateRef.current.sessionId !== id) dispatch({ type: 'local/reset' });
       dispatch({ type: 'local/session-info', info });
       dispatch({ type: 'local/notes-polled', response: notesResponse });
-      // Speakers are optional (older servers, sessions without diarization): never fail the page on them.
-      try {
-        const speakers = await services.speakers.list(id);
+      if (speakers) {
         dispatch({ type: 'local/speakers-loaded', sessionId: id, speakers });
-      } catch {
-        /* names fall back to the owner text in the notes */
       }
       return 'ended';
     },
@@ -386,7 +396,17 @@ export function useMeeting(services: MeetingServices): Meeting {
       }
       try {
         const answer = await call(id);
-        dispatch({ type: 'local/speakers-changed', sessionId: id, speakers: answer.speakers, notesStale: answer.notesStale });
+        // While a live v3 socket delivers speakers.update, the socket owns the list (a REST answer may be older).
+        const client = clientRef.current;
+        const socketOwnsList =
+          client !== null && client.protocolVersion >= 3 && stateRef.current.connection === 'connected';
+        dispatch({
+          type: 'local/speakers-changed',
+          sessionId: id,
+          speakers: answer.speakers,
+          notesStale: answer.notesStale,
+          keepList: socketOwnsList,
+        });
         return { ok: true, notesStale: answer.notesStale };
       } catch (e) {
         if (e instanceof ApiError) {
