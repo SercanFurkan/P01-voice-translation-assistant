@@ -4,6 +4,7 @@ import type { AuthMode } from './auth/auth-mode';
 import type { AuthService } from './auth/auth-service';
 import { MeetingProvider } from './meeting/meeting-context';
 import { RedirectIfAuthenticated, RequireAuth } from './auth/require-auth';
+import { createPairingApi, type PairingApi } from './net/pairing';
 import type { MeetingServices } from './state/services';
 import AppHomePage from './pages/AppHomePage';
 import AppLayout from './pages/app-layout';
@@ -11,6 +12,7 @@ import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
 import MeetingPage from './pages/MeetingPage';
 import NotFoundPage from './pages/NotFoundPage';
+import PairPage from './pages/PairPage';
 import SetupPage from './pages/SetupPage';
 import SignupPage from './pages/SignupPage';
 
@@ -19,11 +21,14 @@ export interface AppRouterOptions {
   auth: AuthService;
   /** Overrides the mode derived from the service type (mock service means "mock"). */
   authMode?: AuthMode;
+  /** Extension pairing client. Tests pass a fake. */
+  pairing?: PairingApi;
   /** Tests only: render with an in-memory history instead of the browser URL. */
   initialEntries?: string[];
 }
 
 export function createAppRouter(opts: AppRouterOptions) {
+  const pairing = opts.pairing ?? createPairingApi();
   const routes: RouteObject[] = [
     {
       element: (
@@ -61,6 +66,7 @@ export function createAppRouter(opts: AppRouterOptions) {
           children: [
             { index: true, element: <AppHomePage /> },
             { path: 'new', element: <SetupPage /> },
+            { path: 'pair', element: <PairPage api={pairing} /> },
             { path: 'meeting/:sessionId', element: <MeetingPage /> },
           ],
         },

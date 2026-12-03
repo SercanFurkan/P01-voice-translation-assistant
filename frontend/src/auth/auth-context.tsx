@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { bumpAuthEpoch, onUnauthorized } from '../net/http';
 import type { AuthMode } from './auth-mode';
 import type { AuthService, LoginInput, SignupInput, User } from './auth-service';
 import { MockAuthService } from './mock-auth';
@@ -39,14 +40,23 @@ export function AuthProvider({ service, mode, children }: AuthProviderProps) {
     };
   }, [service]);
 
+  const resolvedMode = mode ?? (service instanceof MockAuthService ? 'mock' : 'api');
+
+  // Any 401 from the API means the login is gone: dropping the user makes RequireAuth send
+  // them to /login?next=<current route>, and login brings them back. Mock mode has no backend
+  // cookie, so a 401 there would loop; only api mode listens.
+  useEffect(() => (resolvedMode === 'api' ? onUnauthorized(() => setUser(null)) : undefined), [resolvedMode]);
+
   const signup = useCallback(async (input: SignupInput) => {
     const u = await serviceRef.current.signup(input);
+    bumpAuthEpoch();
     setUser(u);
     return u;
   }, []);
 
   const login = useCallback(async (input: LoginInput) => {
     const u = await serviceRef.current.login(input);
+    bumpAuthEpoch();
     setUser(u);
     return u;
   }, []);
@@ -59,7 +69,6 @@ export function AuthProvider({ service, mode, children }: AuthProviderProps) {
     }
   }, []);
 
-  const resolvedMode = mode ?? (service instanceof MockAuthService ? 'mock' : 'api');
   const value = useMemo<AuthContextValue>(
     () => ({ user, status, signup, login, logout, mode: resolvedMode }),
     [user, status, signup, login, logout, resolvedMode],
