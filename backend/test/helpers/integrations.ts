@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import type { SpeechServices } from '@p01/shared';
 import type { RunningApp } from '../../src/app';
 import { createLogger } from '../../src/log';
 import { startTestApp } from './app';
@@ -22,18 +23,23 @@ export interface IntegrationHarness {
   logLines: string[];
   /** Mutable clock of the integrations. */
   clock: { now: number };
+  /** Every wait the export retries asked for (the fake sleep does not wait). */
+  sleeps: number[];
 }
 
-export async function bootIntegrations(env: Record<string, string> = {}): Promise<IntegrationHarness> {
+export async function bootIntegrations(env: Record<string, string> = {}, services?: SpeechServices): Promise<IntegrationHarness> {
   const fakes = await startFakeProviders();
   const logLines: string[] = [];
   const clock = { now: Date.now() };
-  const app = await startTestApp({ ...INTEGRATION_ENV, ...env }, undefined, {
+  const sleeps: number[] = [];
+  const app = await startTestApp({ ...INTEGRATION_ENV, ...env }, services, {
     logger: createLogger({ level: 'debug', sink: (l) => logLines.push(l) }),
     integrationEndpoints: fakes.endpoints,
     integrationsNow: () => clock.now,
+    integrationsSleep: async (ms) => void sleeps.push(ms),
+    notionGapMs: 0,
   });
-  return { app, fakes, logLines, clock };
+  return { app, fakes, logLines, clock, sleeps };
 }
 
 export async function stopIntegrations(h: IntegrationHarness): Promise<void> {

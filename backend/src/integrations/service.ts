@@ -10,6 +10,7 @@ import { GoogleProvider } from './providers/google';
 import { NotionProvider } from './providers/notion';
 import { ProviderHttpError, type OAuthProvider } from './providers/types';
 import type { TokenAccess } from './http';
+import type { ExportJobRunner } from './jobs';
 import { ExportJobStore, IntegrationStore } from './stores';
 
 /** The integration is missing, was revoked, or its token cannot be renewed: the user must reconnect. */
@@ -42,6 +43,8 @@ export class IntegrationService {
   readonly jobStore: ExportJobStore;
   readonly endpoints: IntegrationEndpoints;
   readonly states: OAuthStateStore;
+  /** Set by the app once the session manager and the gateway exist. */
+  jobs!: ExportJobRunner;
   private readonly providers = new Map<IntegrationProvider, OAuthProvider>();
   private readonly refreshing = new Map<string, Promise<TokenSet>>();
   private readonly now: () => number;
@@ -54,6 +57,9 @@ export class IntegrationService {
     this.jobStore = new ExportJobStore(options.db);
     this.endpoints = resolveEndpoints(options.endpoints);
     this.states = new OAuthStateStore(this.now);
+    // Nothing survives a restart in memory: pending jobs of the previous process can never finish (§18.3).
+    const interrupted = this.jobStore.failPending(this.now());
+    if (interrupted > 0) this.log.warn('export jobs interrupted by restart', { count: interrupted });
     const { config } = options;
     if (config.enabled) {
       if (config.notion) this.providers.set('notion', new NotionProvider(config.notion, this.endpoints.notion, this.now));
