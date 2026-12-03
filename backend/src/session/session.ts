@@ -601,10 +601,15 @@ export class Session {
           this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
           this.announceSpeakers();
         }
-        // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7).
-        this.localUser.add(bound.id, source, event.endMs - event.startMs);
-        const local = this.localUser.candidate((id) => this.speakers.root(id));
-        if (local !== null && this.speakers.markLocalUser(local)) this.announceSpeakers();
+        // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7). Only real level
+        // evidence counts: without levels (or with one source) `source` is just the capture default.
+        if (this.channelSpeakersActive) {
+          this.localUser.add(bound.id, source, event.endMs - event.startMs);
+          const rootOf = (id: SpeakerId) => this.speakers.root(id);
+          const holder = this.speakers.list().find((s) => s.isLocalUser === true)?.id ?? null;
+          const local = this.localUser.candidate(rootOf, holder === null ? null : (rootOf(holder) ?? null));
+          if (local !== null && this.speakers.markLocalUser(local)) this.announceSpeakers();
+        }
       }
     } else if (this.config.diarization !== true && this.channelSpeakersActive) {
       // Diarization off, levels present: synthetic Me / Others by channel; mixed segments get no speaker.
