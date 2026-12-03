@@ -109,6 +109,10 @@
   border-color: var(--color-primary);
   border-width: 2px;
 }
+.mn-field__input[aria-invalid='true']:focus-visible {
+  /* Keep the focus ring; thin the error border so the two don't stack into a heavy double ring. */
+  border-width: 1px;
+}
 .mn-field__input:disabled {
   opacity: 0.6;
 }

@@ -17,7 +17,50 @@ export const languageNames: Record<LanguageCode, string> = {
  * CSS `text-transform: uppercase` uses English casing rules (no Turkish dotted İ). */
 export const UI_LANG = 'en';
 
+/** "in 30 seconds", "in 2 minutes". */
+export function waitPhrase(seconds: number): string {
+  const s = Math.max(1, Math.ceil(seconds));
+  if (s < 60) return `in ${s} second${s === 1 ? '' : 's'}`;
+  const m = Math.ceil(s / 60);
+  return `in ${m} minute${m === 1 ? '' : 's'}`;
+}
+
 export const copy = {
+  authErrors: {
+    emailTaken: 'An account with this email already exists',
+    invalidCredentials: 'Email or password is incorrect',
+    invalidInput: 'Check the details and try again',
+    rateLimited: (retryAfterSec?: number) =>
+      retryAfterSec ? `Too many attempts. Try again ${waitPhrase(retryAfterSec)}` : 'Too many attempts. Wait a moment and try again',
+    unauthenticated: 'Your session has ended. Log in again',
+    network: 'Could not reach the server. Check your connection and try again',
+  },
+  pair: {
+    menuItem: 'Connect the extension',
+    title: 'Connect the extension',
+    intro: 'Type the code the Minuvo extension is showing. It links the extension to your account so it can start meetings for you.',
+    label: 'Pairing code',
+    hint: '6 characters, shown in the extension. Letters and numbers, no spaces needed.',
+    submit: 'Connect',
+    shortCode: 'Enter all 6 characters of the code',
+    badChars: 'Codes use letters A to Z (without I, L, O) and numbers 2 to 9. Check the code in the extension',
+    wrongCode: 'That code is not right. The code locks after 5 wrong tries.',
+    demoTitle: 'Not available in demo mode',
+    demoBody: 'Connecting the extension needs a real account. Demo accounts only live in this browser.',
+    invalid: 'The server did not accept this request. Reload the page, or start pairing again in the extension',
+    failed: 'Something went wrong on our side. Try again in a moment',
+    successTitle: 'Extension connected',
+    successBody: 'You can go back to the extension. It will finish signing in on its own in a few seconds.',
+    expiredTitle: 'This code is no longer valid',
+    expiredBody: 'Codes expire after 5 minutes and lock after 5 wrong tries. Start pairing again in the extension to get a new code.',
+    lockedTitle: 'This code may be locked',
+    lockedBody: "If you've entered 5 wrong codes, this code is locked. Start pairing again in the extension to get a new code.",
+    usedTitle: 'This code was already used',
+    usedBody: 'The extension is connected already. If it is not, start pairing again in the extension.',
+    missingTitle: 'Open the link from the extension',
+    missingBody: 'This page needs the pairing link that the extension shows next to its code. Open that link, then type the code here.',
+    toHome: 'Back to Minuvo',
+  },
   app: {
     name: 'Minuvo',
     skip: 'Skip to main content',

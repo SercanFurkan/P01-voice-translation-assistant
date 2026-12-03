@@ -16,6 +16,7 @@ import {
   type NotesResponse,
   type TranscriptFormat,
 } from '@p01/shared';
+import { apiFetch } from './http';
 
 /** Error thrown for every failed REST call. `info` is always filled in. */
 export class ApiError extends Error {
@@ -52,7 +53,7 @@ export class ApiClient {
 
   constructor(options: ApiClientOptions = {}) {
     this.baseUrl = options.baseUrl ?? '';
-    this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
+    this.fetchImpl = options.fetchImpl ?? apiFetch;
     this.timeoutMs = options.timeoutMs ?? 10_000;
   }
 

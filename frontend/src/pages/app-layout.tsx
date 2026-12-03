@@ -9,7 +9,7 @@ import { LeaveDialog } from '../meeting/leave-dialog';
 import { useMeetingContext } from '../meeting/meeting-context';
 import './app.css';
 
-function UserMenu({ name, email, onLogout }: { name: string; email: string; onLogout: () => void }) {
+function UserMenu({ name, email, canPair, onLogout }: { name: string; email: string; canPair: boolean; onLogout: () => void }) {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -64,6 +64,12 @@ function UserMenu({ name, email, onLogout }: { name: string; email: string; onLo
           }}
         >
           <p className="app-menu__email">{email}</p>
+          {canPair ? (
+            <Link to="/app/pair" role="menuitem" className="app-menu__item" onClick={() => setOpen(false)}>
+              <Icon name="panel-right" size={18} />
+              {copy.pair.menuItem}
+            </Link>
+          ) : null}
           <button
             type="button"
             role="menuitem"
@@ -112,7 +118,7 @@ export default function AppLayout() {
         </Link>
         <div className="app-bar__end">
           {mode === 'mock' ? <StatusChip>Demo accounts</StatusChip> : null}
-          {user ? <UserMenu name={user.name} email={user.email} onLogout={requestLogout} /> : null}
+          {user ? <UserMenu name={user.name} email={user.email} canPair={mode === 'api'} onLogout={requestLogout} /> : null}
         </div>
       </header>
       <main id="main" className="app-main" tabIndex={-1}>

@@ -1449,6 +1449,12 @@ The Minuvo web frontend (`frontend/src/auth/`) reaches the endpoints of §14.1 o
 - The production build (`npm run build:prod`) fails when mock auth is requested, unless `VITE_ALLOW_MOCK_AUTH=true` is set
   on purpose, so mock accounts cannot ship silently.
 - The Vite dev server proxies `/api` to the backend, so the cookie is same-origin in development.
+- All REST calls go through one `apiFetch` layer (`frontend/src/net/http.ts`). Any 401 from an endpoint other than
+  `/api/auth/*` ends the login in the UI and sends the user to `/login?next=<route>`; after login they return to that route.
+  A 401 from a request that started before the latest login is ignored. Only `api` mode listens for 401s (mock mode has no cookie).
+- `/app/pair?id=<pairingId>` claims an extension pairing with `{pairingId, code}`: the id comes from the link the extension
+  shows, the code is typed by the user. The page never shows a try counter (the backend owns it, a locked pairing answers 404).
+  Mock mode hides the menu entry and the page says it is not available in demo mode.
 
 ## 15. Live meeting integration: Chrome extension (skeleton, issue #1)
 
