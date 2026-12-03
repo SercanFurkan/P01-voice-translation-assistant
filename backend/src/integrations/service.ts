@@ -9,6 +9,7 @@ import { OAuthStateStore } from './oauth-state';
 import { GoogleProvider } from './providers/google';
 import { NotionProvider } from './providers/notion';
 import { ProviderHttpError, type OAuthProvider } from './providers/types';
+import type { TokenAccess } from './http';
 import { ExportJobStore, IntegrationStore } from './stores';
 
 /** The integration is missing, was revoked, or its token cannot be renewed: the user must reconnect. */
@@ -147,6 +148,14 @@ export class IntegrationService {
     const expiring = tokens.expiresAt !== undefined && tokens.expiresAt - this.now() < REFRESH_SKEW_MS;
     if (!opts.forceRefresh && !expiring) return tokens.accessToken;
     return (await this.refresh(userId, id, tokens)).accessToken;
+  }
+
+  /** Token access for the export clients (renewal after a 401 and `needs_reauth` handling). */
+  tokenAccess(userId: string, id: IntegrationProvider): TokenAccess {
+    return {
+      get: (forceRefresh) => this.accessToken(userId, id, { forceRefresh }),
+      fail: () => this.markNeedsReauth(userId, id),
+    };
   }
 
   /** Single flight per connection. A rejected grant (400/401, or no refresh token) marks the row `needs_reauth`. */
