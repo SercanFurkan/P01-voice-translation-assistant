@@ -6,7 +6,7 @@ import { exportSpeakerDirectory } from '../../speakers/resolve';
 import type { ExportRequest } from '../../export/service';
 import { sendApiError, sendBuffer } from '../respond';
 import type { Router } from '../router';
-import { findSessionOr404 } from './sessions';
+import { accessibleSession } from '../session-access';
 
 const FORMATS: readonly ExportFormat[] = ['pdf', 'docx', 'zip'];
 const INCLUDES: readonly ExportInclude[] = ['notes', 'transcript'];
@@ -44,7 +44,7 @@ export function registerExportRoute(router: Router): void {
       sendApiError(ctx.res, 400, 'INVALID_MESSAGE', parsed);
       return;
     }
-    const view = await findSessionOr404(ctx);
+    const view = await accessibleSession(ctx);
     if (!view) return;
 
     const { format, lang, preset } = parsed;
