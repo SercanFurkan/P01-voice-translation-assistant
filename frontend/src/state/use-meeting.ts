@@ -18,6 +18,7 @@ import type {
 import { CaptureError } from '../audio/capture';
 import { peakLevel } from '../audio/dsp';
 import { ApiError } from '../net/api';
+import { currentAuthEpoch, reportUnauthorized } from '../net/http';
 import type { ServerEvent, SessionClient } from '../net/ws-client';
 import { buildSpeakerIndex, EMPTY_SPEAKER_INDEX, type SpeakerIndex } from '../speakers/speaker-index';
 import type { SetupValues } from './settings';
@@ -167,10 +168,15 @@ export function useMeeting(services: MeetingServices): Meeting {
         protocolVersion: protocolVersionFor(configRef.current),
       });
       clientRef.current = client;
+      const startEpoch = currentAuthEpoch();
       client.onMessage((message: ServerEvent) => {
         if (clientRef.current !== client) return;
         if (message.type === 'error' && message.error.code === 'INVALID_MESSAGE') {
           console.error('[server] invalid message:', message.error.message);
+        }
+        // Same central path as an HTTP 401; a login since the session started makes this one stale.
+        if (message.type === 'error' && message.fatal && message.error.code === 'UNAUTHENTICATED' && currentAuthEpoch() === startEpoch) {
+          reportUnauthorized();
         }
         dispatch(message);
       });
