@@ -1966,8 +1966,9 @@ data/sessions/<id>/
   of `scheme://` and the dot after a leading `www` are escaped too (`https\://example.com`, `www\.example.com`).
 - `transcript.txt`: `Speakers: …` header line under the same condition; `[00:00:05] Ayşe (tr) Merhaba…`; the
   translation line keeps its indentation (length of `[00:00:05] `).
-- Notes (`notes.md`, notes blocks in the transcripts): action-item owner = `name(ownerSpeakerId)` if present and
-  known, else `owner`, else "Belirtilmedi"/"Not stated". Items with `speakerIds` (names of their roots, de-duplicated):
+- Notes (`notes.md`, notes blocks in the transcripts, PDF, DOCX, the NotebookLM ZIP, Slack, email and Notion shares):
+  action-item owner = `ownerName` (`notes-md.ts`): `name(ownerSpeakerId)` if present and known, else `owner`, else
+  "Belirtilmedi"/"Not stated". Items with `speakerIds` (names of their roots, de-duplicated):
   ```
   notes.md / transcript.md:   - Fiyatlandırma için bir hafta süre verildi. _(Ayşe, Mehmet)_ `00:04:12`
   transcript.txt:               - Fiyatlandırma için bir hafta süre verildi. (Ayşe, Mehmet) [00:04:12]
@@ -1987,10 +1988,10 @@ A malformed id, an unknown id and another user's session all get the same 404 `N
 
 **REST (`backend/src/http/routes/speakers.ts`).** The routes first resolve the session through `accessibleSession`
 (`SessionManager.find`: live or from disk, ownership checked) and then act through the public `SessionManager` methods
-`renameSpeaker` / `mergeSpeakers`, which use the live session or restore an ended one from disk (private `getOrRestore`). Mutating routes additionally require
-`Content-Type: application/json` (415 `INVALID_MESSAGE`), a body ≤ 4 KB (413 `INVALID_MESSAGE`), and an `Origin`
-header, if present, in `ALLOWED_ORIGINS` (403 `INVALID_MESSAGE`; a JSON content type also forces a CORS preflight that
-the server never answers, so cross-site forms can't call them).
+`renameSpeaker` / `mergeSpeakers`, which use the live session or restore an ended one from disk (private
+`getOrRestore`). Mutating routes additionally require `Content-Type: application/json` (415 `INVALID_MESSAGE`), a body
+≤ 4 KB (413 `INVALID_MESSAGE`), and an `Origin` header, if present, in `ALLOWED_ORIGINS` (403 `INVALID_MESSAGE`; a
+JSON content type also forces a CORS preflight that the server never answers, so cross-site forms can't call them).
 
 | Method + path | Success | Errors |
 |---|---|---|
