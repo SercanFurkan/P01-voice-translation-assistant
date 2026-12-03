@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMeetingContext } from '../meeting-context';
+import { SpeakersBar } from '../../speakers/SpeakersBar';
 import { formatClock } from '../../state/session-store';
 import { LiveControls } from './LiveControls';
 import { LiveNotesPanel } from './LiveNotesPanel';
@@ -62,6 +63,12 @@ export function LiveView() {
               reload: () => window.location.reload(),
             }}
           />
+        </div>
+      ) : null}
+
+      {meeting.speakers.roots.length > 0 ? (
+        <div className="live__speakers">
+          <SpeakersBar speakers={meeting.speakers} onRename={meeting.renameSpeaker} onMerge={meeting.mergeSpeakers} />
         </div>
       ) : null}
 

@@ -1,4 +1,5 @@
 import { createContext, useContext, type ReactNode } from 'react';
+import { SpeakersContext } from '../speakers/speakers-context';
 import { useMeeting, type Meeting } from '../state/use-meeting';
 import type { MeetingServices } from '../state/services';
 import { LeaveDialog } from './leave-dialog';
@@ -23,8 +24,10 @@ export function MeetingProvider({ services, children }: MeetingProviderProps) {
   return (
     <ServicesContext.Provider value={services}>
       <MeetingContext.Provider value={meeting}>
-        <RouteLifecycle />
-        {children}
+        <SpeakersContext.Provider value={meeting.speakers}>
+          <RouteLifecycle />
+          {children}
+        </SpeakersContext.Provider>
       </MeetingContext.Provider>
     </ServicesContext.Provider>
   );

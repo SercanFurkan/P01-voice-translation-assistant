@@ -248,3 +248,13 @@
     padding-block: var(--space-2);
   }
 }
+
+/* Speaker name (v3) next to the language tag, on one line when there is room. */
+.ts-cell__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: var(--space-3);
+  row-gap: var(--space-1);
+  min-width: 0;
+}

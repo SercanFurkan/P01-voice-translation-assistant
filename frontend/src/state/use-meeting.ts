@@ -2,21 +2,25 @@
  * Orchestrates one meeting: REST config, WebSocket session, audio capture and the reducer.
  * All side effects live here so the components stay presentational.
  */
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import type {
   AudioSourceKind,
   ConfigResponse,
   ErrorCode,
   ErrorInfo,
   LanguageCode,
+  ProtocolVersion,
   SegmentId,
-  ServerMessage,
   SessionId,
+  Speaker,
+  SpeakerId,
 } from '@p01/shared';
 import { CaptureError } from '../audio/capture';
 import { peakLevel } from '../audio/dsp';
 import { ApiError } from '../net/api';
-import type { SessionClient } from '../net/ws-client';
+import { currentAuthEpoch, reportUnauthorized } from '../net/http';
+import type { ServerEvent, SessionClient } from '../net/ws-client';
+import { buildSpeakerIndex, EMPTY_SPEAKER_INDEX, type SpeakerIndex } from '../speakers/speaker-index';
 import type { SetupValues } from './settings';
 import { pendingLanguages } from './notes';
 import { resolveNotesLanguages } from './notes-language';
@@ -35,8 +39,20 @@ export interface CaptureSources {
   tabRequested: boolean;
 }
 
+/** Outcome of a speaker rename / merge. On failure `error` is ready to map to user text. */
+export type SpeakerChangeResult = { ok: true; notesStale: boolean } | { ok: false; error: ErrorInfo; status: number };
+
+/** Version to ask for: 2 when /api/config says the server does not speak v3, otherwise the newest. */
+export function protocolVersionFor(config: ConfigResponse | null): ProtocolVersion | undefined {
+  if (!config) return undefined;
+  const supported = config.supportedProtocolVersions ?? [config.protocolVersion];
+  return supported.includes(3) ? undefined : 2;
+}
+
 export interface Meeting {
   state: SessionViewState;
+  /** Current speakers (roots, names, colours) derived from `state.speakers`. */
+  speakers: SpeakerIndex;
   config: ConfigResponse | null;
   configError: string | null;
   sources: CaptureSources;
@@ -53,6 +69,10 @@ export interface Meeting {
   regenerateNotes(): void;
   /** Create or retry the notes variant in `language`. */
   requestNotesLanguage(language: LanguageCode): void;
+  /** `displayName: null` resets to the automatic name. */
+  renameSpeaker(speakerId: SpeakerId, displayName: string | null): Promise<SpeakerChangeResult>;
+  /** Permanent. Merges every speaker in `from` into `into`. */
+  mergeSpeakers(from: SpeakerId[], into: SpeakerId): Promise<SpeakerChangeResult>;
   dismiss(code: ErrorCode): void;
   reloadConfig(): void;
   /**
@@ -143,12 +163,20 @@ export function useMeeting(services: MeetingServices): Meeting {
       const wantMic = values.mic && services.browser.canCaptureMic;
       const wantTab = values.tab && services.browser.canCaptureTab;
 
-      const client = services.createClient({ resumeGraceMs: configRef.current?.limits.resumeGraceMs });
+      const client = services.createClient({
+        resumeGraceMs: configRef.current?.limits.resumeGraceMs,
+        protocolVersion: protocolVersionFor(configRef.current),
+      });
       clientRef.current = client;
-      client.onMessage((message: ServerMessage) => {
+      const startEpoch = currentAuthEpoch();
+      client.onMessage((message: ServerEvent) => {
         if (clientRef.current !== client) return;
         if (message.type === 'error' && message.error.code === 'INVALID_MESSAGE') {
           console.error('[server] invalid message:', message.error.message);
+        }
+        // Same central path as an HTTP 401; a login since the session started makes this one stale.
+        if (message.type === 'error' && message.fatal && message.error.code === 'UNAUTHENTICATED' && currentAuthEpoch() === startEpoch) {
+          reportUnauthorized();
         }
         dispatch(message);
       });
@@ -164,9 +192,9 @@ export function useMeeting(services: MeetingServices): Meeting {
 
       const isCurrentCapture = () => clientRef.current === client && captureRef.current === capture;
       const capture = services.createCapture({
-        onFrame: (frame) => {
+        onFrame: (frame, levels) => {
           if (!isCurrentCapture()) return;
-          client.sendAudio(frame);
+          client.sendAudio(frame, levels);
           const now = Date.now();
           const level = peakLevel(new Int16Array(frame));
           const last = levelRef.current;
@@ -313,6 +341,7 @@ export function useMeeting(services: MeetingServices): Meeting {
     [services, notesRequestFailed],
   );
 
+  const loadEndedSeq = useRef(0);
   const loadEnded = useCallback(
     async (id: SessionId): Promise<'ended' | 'live-elsewhere' | 'not-found'> => {
       const current = stateRef.current;
@@ -320,14 +349,27 @@ export function useMeeting(services: MeetingServices): Meeting {
       if (current.phase === 'live' || current.phase === 'starting' || current.phase === 'ending') {
         return 'live-elsewhere';
       }
+      const seq = ++loadEndedSeq.current;
+      // Speakers are optional (older servers, sessions without diarization): their failure never fails the page.
+      const speakersCall = services.speakers.list(id).then(
+        (speakers) => speakers,
+        () => null,
+      );
       let info;
       let notesResponse;
+      let speakers: Speaker[] | null;
       try {
-        [info, notesResponse] = await Promise.all([services.api.getSession(id), services.api.getNotes(id)]);
+        [info, notesResponse, speakers] = await Promise.all([
+          services.api.getSession(id),
+          services.api.getNotes(id),
+          speakersCall,
+        ]);
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) return 'not-found';
         throw e;
       }
+      // A newer load (another meeting) started while this one was in flight: it owns the screen now.
+      if (seq !== loadEndedSeq.current) return 'ended';
       if (info.state !== 'ended' && info.state !== 'failed') return 'live-elsewhere';
       // The meeting may have started in this tab while the requests were in flight.
       const latest = stateRef.current.phase;
@@ -335,9 +377,69 @@ export function useMeeting(services: MeetingServices): Meeting {
       if (stateRef.current.sessionId !== id) dispatch({ type: 'local/reset' });
       dispatch({ type: 'local/session-info', info });
       dispatch({ type: 'local/notes-polled', response: notesResponse });
+      if (speakers) {
+        dispatch({ type: 'local/speakers-loaded', sessionId: id, speakers });
+      }
       return 'ended';
     },
     [services],
+  );
+
+  /* ---------------- speakers ---------------- */
+
+  const speakerIndexRef = useRef<SpeakerIndex>(EMPTY_SPEAKER_INDEX);
+  const speakerIndex = useMemo(() => {
+    const next = buildSpeakerIndex(state.speakers, speakerIndexRef.current);
+    speakerIndexRef.current = next;
+    return next;
+  }, [state.speakers]);
+
+  const changeSpeakers = useCallback(
+    async (call: (sessionId: SessionId) => Promise<{ speakers: Speaker[]; notesStale: boolean }>): Promise<SpeakerChangeResult> => {
+      const id = stateRef.current.sessionId;
+      if (!id) {
+        return { ok: false, status: 404, error: { code: 'NOT_FOUND', message: 'No session.', retryable: false } };
+      }
+      try {
+        const answer = await call(id);
+        // While a live v3 socket delivers speakers.update, the socket owns the list (a REST answer may be older).
+        const client = clientRef.current;
+        const socketOwnsList =
+          client !== null && client.protocolVersion >= 3 && stateRef.current.connection === 'connected';
+        dispatch({
+          type: 'local/speakers-changed',
+          sessionId: id,
+          speakers: answer.speakers,
+          notesStale: answer.notesStale,
+          keepList: socketOwnsList,
+        });
+        return { ok: true, notesStale: answer.notesStale };
+      } catch (e) {
+        if (e instanceof ApiError) {
+          // The speaker may be gone or merged already: refresh the list so the UI shows the truth.
+          if (e.status === 404 || e.status === 409) {
+            services.speakers
+              .list(id)
+              .then((speakers) => dispatch({ type: 'local/speakers-loaded', sessionId: id, speakers }))
+              .catch(() => undefined);
+          }
+          return { ok: false, error: e.info, status: e.status };
+        }
+        return { ok: false, status: 0, error: { code: 'INTERNAL_ERROR', message: errorText(e), retryable: true } };
+      }
+    },
+    [services],
+  );
+
+  const renameSpeaker = useCallback(
+    (speakerId: SpeakerId, displayName: string | null) =>
+      changeSpeakers((id) => services.speakers.rename(id, speakerId, displayName)),
+    [services, changeSpeakers],
+  );
+
+  const mergeSpeakers = useCallback(
+    (from: SpeakerId[], into: SpeakerId) => changeSpeakers((id) => services.speakers.merge(id, from, into)),
+    [services, changeSpeakers],
   );
 
   const dismiss = useCallback((code: ErrorCode) => dispatch({ type: 'local/dismiss', code }), []);
@@ -403,6 +505,7 @@ export function useMeeting(services: MeetingServices): Meeting {
 
   return {
     state,
+    speakers: speakerIndex,
     config,
     configError,
     sources,
@@ -417,6 +520,8 @@ export function useMeeting(services: MeetingServices): Meeting {
     retryTranslation,
     regenerateNotes,
     requestNotesLanguage,
+    renameSpeaker,
+    mergeSpeakers,
     dismiss,
     reloadConfig: loadConfig,
     loadEnded,

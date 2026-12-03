@@ -476,7 +476,9 @@ describe('AudioMixer graph', () => {
     mixer.addSource('tab', {} as MediaStream);
     expect(sourceGains[0]?.gain.value).toBe(0);
     expect(sourceGains[1]?.gain.value).toBe(1);
-    expect(sourceGains[0]?.connect).toHaveBeenCalledWith(worklet);
+    // mic on worklet input 0, tab on input 1: the worklet measures them separately before it sums them
+    expect(sourceGains[0]?.connect).toHaveBeenCalledWith(worklet, 0, 0);
+    expect(sourceGains[1]?.connect).toHaveBeenCalledWith(worklet, 0, 1);
 
     const buf = new ArrayBuffer(3200);
     worklet.port.onmessage?.({ data: buf });
@@ -488,6 +490,22 @@ describe('AudioMixer graph', () => {
     mixer.dispose();
     expect(worklet.port.onmessage).toBeNull();
     expect(mixer.hasSource('mic')).toBe(false);
+  });
+
+  it('attaches the levels the worklet announced to the frame that follows, once', async () => {
+    const ctx = fakeContext();
+    const worklet: WorkletNodeLike = { ...fakeNode(), port: { onmessage: null } };
+    const seen: Array<{ levels: { mic: number; tab: number } | undefined }> = [];
+    const mixer = new AudioMixer(ctx, (_frame, levels) => seen.push({ levels }), () => worklet);
+    await mixer.init('/w.js');
+
+    worklet.port.onmessage?.({ data: { type: 'levels', mic: -42, tab: -100 } });
+    worklet.port.onmessage?.({ data: new ArrayBuffer(3200) });
+    worklet.port.onmessage?.({ data: new ArrayBuffer(3200) }); // no levels announced for this one
+    worklet.port.onmessage?.({ data: { type: 'levels', mic: 'x', tab: 1 } }); // malformed: ignored
+    worklet.port.onmessage?.({ data: new ArrayBuffer(3200) });
+
+    expect(seen.map((s) => s.levels)).toEqual([{ mic: -42, tab: -100 }, undefined, undefined]);
   });
 
   it('refuses sources before init', () => {

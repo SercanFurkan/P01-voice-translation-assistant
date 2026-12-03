@@ -228,3 +228,78 @@ export class PcmEncoder {
     return this.framer.push(floatToInt16(resampled));
   }
 }
+
+/* ------------------------------------------------------------------ */
+/* Per-source levels (audio.levels hint, ARCHITECTURE §17.7)           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Integer dBFS range of an audio.levels value; the floor also means "no signal / not captured".
+ * Mirrors AUDIO_LEVEL_MIN/MAX_DBFS from @p01/shared on purpose: this module is bundled into the
+ * AudioWorklet, which must stay dependency-free. dsp.test.ts asserts the values stay equal.
+ */
+export const LEVEL_MIN_DBFS = -100;
+export const LEVEL_MAX_DBFS = 0;
+
+/** RMS of float samples [-1, 1] as an integer dBFS in [LEVEL_MIN_DBFS, LEVEL_MAX_DBFS]. */
+export function rmsToDbfs(sumSquares: number, sampleCount: number): number {
+  if (sampleCount <= 0 || !(sumSquares > 0)) return LEVEL_MIN_DBFS;
+  const db = 10 * Math.log10(sumSquares / sampleCount);
+  if (!Number.isFinite(db)) return LEVEL_MIN_DBFS;
+  return Math.min(LEVEL_MAX_DBFS, Math.max(LEVEL_MIN_DBFS, Math.round(db)));
+}
+
+export interface MixedInputs {
+  /** Mono sum of both sources (what gets encoded and sent). Same length as the input block. */
+  mixed: Float32Array;
+  mic: Float32Array | null;
+  tab: Float32Array | null;
+}
+
+/**
+ * Worklet inputs: input 0 = microphone, input 1 = tab audio (each may have no channels when the
+ * source is absent). Each source is reduced to mono, then both are summed, which is what the
+ * browser did when both fed one input, so the encoded audio does not change.
+ */
+export function mixSourceInputs(inputs: readonly (readonly Float32Array[])[], blockLength = 128): MixedInputs {
+  const mic = inputs[0]?.length ? downmixToMono(inputs[0]) : null;
+  const tab = inputs[1]?.length ? downmixToMono(inputs[1]) : null;
+  if (mic && !tab) return { mixed: mic, mic, tab };
+  if (tab && !mic) return { mixed: tab, mic, tab };
+  if (!mic || !tab) return { mixed: new Float32Array(blockLength), mic, tab };
+  const mixed = new Float32Array(Math.max(mic.length, tab.length));
+  for (let i = 0; i < mixed.length; i++) mixed[i] = (mic[i] ?? 0) + (tab[i] ?? 0);
+  return { mixed, mic, tab };
+}
+
+/**
+ * Accumulates the energy of the mic and tab inputs (before mixing) between two frames and reports
+ * integer dBFS for both. `take()` resets the window.
+ */
+export class LevelMeter {
+  private micSquares = 0;
+  private tabSquares = 0;
+  private micCount = 0;
+  private tabCount = 0;
+
+  push(mic: Float32Array | null, tab: Float32Array | null): void {
+    if (mic) {
+      for (let i = 0; i < mic.length; i++) this.micSquares += (mic[i] ?? 0) ** 2;
+      this.micCount += mic.length;
+    }
+    if (tab) {
+      for (let i = 0; i < tab.length; i++) this.tabSquares += (tab[i] ?? 0) ** 2;
+      this.tabCount += tab.length;
+    }
+  }
+
+  take(): { mic: number; tab: number } {
+    const levels = {
+      mic: rmsToDbfs(this.micSquares, this.micCount),
+      tab: rmsToDbfs(this.tabSquares, this.tabCount),
+    };
+    this.micSquares = this.tabSquares = 0;
+    this.micCount = this.tabCount = 0;
+    return levels;
+  }
+}

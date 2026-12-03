@@ -24,6 +24,10 @@ export function bumpAuthEpoch(): void {
   authEpoch += 1;
 }
 
+export function currentAuthEpoch(): number {
+  return authEpoch;
+}
+
 export function reportUnauthorized(): void {
   for (const listener of [...listeners]) listener();
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ServerMessage } from '@p01/shared';
+import type { ServerMessage, Speaker } from '@p01/shared';
 import {
   canRetryTranslation,
   formatClock,
@@ -8,7 +8,7 @@ import {
   type SessionAction,
   type SessionViewState,
 } from '../src/state/session-store';
-import { downloads, mockServices, segment, services, sessionConfig, startedMessage, notes, notesEn, liveNotes, readyInfo, pendingInfo, bothInfo } from './fixtures';
+import { downloads, mockServices, segment, services, sessionConfig, startedMessage, notes, notesEn, liveNotes, readyInfo, pendingInfo, bothInfo, speaker } from './fixtures';
 
 function run(actions: SessionAction[], from: SessionViewState = initialSessionState): SessionViewState {
   return actions.reduce(sessionReducer, from);
@@ -550,5 +550,97 @@ describe('formatClock', () => {
     expect(formatClock(65_900)).toBe('01:05');
     expect(formatClock(3_725_000)).toBe('1:02:05');
     expect(formatClock(-5)).toBe('00:00');
+  });
+});
+
+describe('speakers', () => {
+  const update = (speakers: Speaker[], sessionId = 's1'): SessionAction => ({
+    type: 'speakers.update',
+    sessionId,
+    speakers,
+  });
+
+  it('starts with no speakers and no stale hint', () => {
+    expect(live().speakers).toEqual([]);
+    expect(live().notesStale).toBe(false);
+  });
+
+  it('speakers.update replaces the whole list (a missing speaker is gone, not kept)', () => {
+    let state = live([update([speaker(1), speaker(2)])]);
+    expect(state.speakers.map((s) => s.id)).toEqual(['spk-1', 'spk-2']);
+
+    const renamed = speaker(2, { displayName: 'Ayşe' });
+    state = sessionReducer(state, update([speaker(1), renamed, speaker(3)]));
+    expect(state.speakers).toEqual([speaker(1), renamed, speaker(3)]);
+
+    state = sessionReducer(state, update([speaker(3)]));
+    expect(state.speakers.map((s) => s.id)).toEqual(['spk-3']);
+  });
+
+  it('ignores a speakers.update for another session', () => {
+    const state = live([update([speaker(1)])]);
+    expect(sessionReducer(state, update([speaker(9)], 'other'))).toBe(state);
+  });
+
+  it('keeps a segment with an unknown speaker id as it is (nothing to resolve yet)', () => {
+    const state = live([final(1, { speakerId: 'spk-7' })]);
+    expect(state.segments[0]?.speakerId).toBe('spk-7');
+    expect(state.speakers).toEqual([]);
+  });
+
+  it('a later update that introduces the speaker leaves the segments untouched', () => {
+    const before = live([final(1, { speakerId: 'spk-1' })]);
+    const after = sessionReducer(before, update([speaker(1)]));
+    expect(after.segments).toBe(before.segments);
+  });
+
+  it('a snapshot carries the full speaker list and replaces the old one', () => {
+    const snapshot = (speakers?: Speaker[]): ServerMessage =>
+      ({
+        type: 'session.snapshot',
+        sessionId: 's1',
+        state: 'active',
+        config: sessionConfig,
+        startedAt: startedMessage.startedAt,
+        services,
+        downloads,
+        segments: [segment(1, { speakerId: 'spk-2' })],
+        partial: null,
+        notes: pendingInfo,
+        liveNotes: null,
+        finalNotes: [],
+        speakers,
+      }) as ServerMessage;
+    let state = live([update([speaker(1)])]);
+    state = sessionReducer(state, snapshot([speaker(1, { mergedInto: 'spk-2' }), speaker(2)]));
+    expect(state.speakers.map((s) => s.id)).toEqual(['spk-1', 'spk-2']);
+    expect(state.segments[0]?.speakerId).toBe('spk-2');
+    // a v2-style snapshot (no field) means no speakers
+    expect(sessionReducer(state, snapshot(undefined)).speakers).toEqual([]);
+  });
+
+  it('REST answers replace the list and set the stale hint; regenerating clears it', () => {
+    let state = live([update([speaker(1)])]);
+    state = sessionReducer(state, {
+      type: 'local/speakers-changed',
+      sessionId: 's1',
+      speakers: [speaker(1, { displayName: 'Ayşe' })],
+      notesStale: true,
+    });
+    expect(state.speakers[0]?.displayName).toBe('Ayşe');
+    expect(state.notesStale).toBe(true);
+
+    state = sessionReducer(state, { type: 'local/speakers-loaded', sessionId: 's1', speakers: [speaker(1), speaker(2)] });
+    expect(state.speakers).toHaveLength(2);
+    expect(state.notesStale).toBe(true); // loading does not change it
+
+    state = sessionReducer(state, { type: 'local/notes-requested', scope: 'all', language: 'tr' });
+    expect(state.notesStale).toBe(false);
+  });
+
+  it('a new meeting starts clean', () => {
+    const state = live([update([speaker(1)])]);
+    expect(run([{ type: 'local/reset' }], state).speakers).toEqual([]);
+    expect(run([startedMessage], state).speakers).toEqual([]);
   });
 });

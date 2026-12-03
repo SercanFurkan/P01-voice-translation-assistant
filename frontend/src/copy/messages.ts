@@ -126,3 +126,13 @@ export function languageLabel(code: LanguageCode | null, languages?: readonly La
   if (!code) return copy.transcript.unknownLanguage;
   return languageNames[code] ?? languages?.find((item) => item.code === code)?.nativeName ?? code.toUpperCase();
 }
+
+/** Friendly text for a failed speaker rename / merge (the server's own message is never shown raw). */
+export function describeSpeakerError(error: ErrorInfo | null | undefined, status?: number): string {
+  if (error?.code === 'CONNECTION_LOST' || status === 0) return copy.speakers.errorNetwork;
+  if (status === 404 || error?.code === 'NOT_FOUND') return copy.speakers.errorGone;
+  if (status === 409 || error?.code === 'INVALID_STATE') return copy.speakers.errorMerged;
+  // The server refused the name itself (control / bidi characters, no visible character).
+  if (error?.code === 'INVALID_MESSAGE') return copy.speakers.errorBadChars;
+  return copy.speakers.errorGeneric;
+}

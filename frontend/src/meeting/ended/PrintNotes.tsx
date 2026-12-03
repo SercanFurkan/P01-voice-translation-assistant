@@ -1,8 +1,11 @@
 import { createPortal } from 'react-dom';
 import type { MeetingNotes, TranscriptSegment } from '@p01/shared';
 import { Logo } from '../../components/Logo';
-import { copy } from '../../copy/copy';
+import { copy, UI_LANG } from '../../copy/copy';
+import { ownerLabel, speakerNames, type SpeakerIndex } from '../../speakers/speaker-index';
+import { useSpeakerIndex } from '../../speakers/speakers-context';
 import { formatClock } from '../../state/session-store';
+import '../../speakers/speakers.css';
 import '../../styles/print.css';
 
 export interface PrintNotesProps {
@@ -36,14 +39,20 @@ function Missing({ children }: { children: string }) {
   return <span className="pn-missing">{children}</span>;
 }
 
+function itemText(item: { text: string; speakerIds?: string[] }, speakers: SpeakerIndex): string {
+  const who = speakerNames(item.speakerIds, speakers);
+  return who.length > 0 ? `${item.text} (${who.join(', ')})` : item.text;
+}
+
 function NotesSections({ notes }: { notes: MeetingNotes }) {
   const lang = notes.language;
+  const speakers = useSpeakerIndex();
   const keywords = readKeywords(notes);
   return (
     <div className="pn-notes" lang={lang}>
       {notes.overview ? (
         <section className="pn-section">
-          <h2>Summary</h2>
+          <h2 lang={UI_LANG}>Summary</h2>
           <p dir="auto">{notes.overview}</p>
           {keywords.length > 0 ? (
             <ul className="pn-chips" aria-label="Keywords">
@@ -59,11 +68,11 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
 
       {notes.keyPoints.length > 0 ? (
         <section className="pn-section">
-          <h2>Key points</h2>
+          <h2 lang={UI_LANG}>Key points</h2>
           <ul className="pn-list">
             {notes.keyPoints.map((item, index) => (
               <li key={index} dir="auto">
-                {item.text}
+                {itemText(item, speakers)}
               </li>
             ))}
           </ul>
@@ -71,14 +80,14 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
       ) : null}
 
       <section className="pn-section">
-        <h2>{copy.notes.decisions}</h2>
+        <h2 lang={UI_LANG}>{copy.notes.decisions}</h2>
         {notes.decisions.length === 0 ? (
           <p className="pn-empty">{copy.notes.noDecisions}</p>
         ) : (
           <ul className="pn-list">
             {notes.decisions.map((item, index) => (
               <li key={index} dir="auto">
-                {item.text}
+                {itemText(item, speakers)}
               </li>
             ))}
           </ul>
@@ -86,22 +95,22 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
       </section>
 
       <section className="pn-section">
-        <h2>{copy.notes.actionItems}</h2>
+        <h2 lang={UI_LANG}>{copy.notes.actionItems}</h2>
         {notes.actionItems.length === 0 ? (
           <p className="pn-empty">{copy.notes.noActions}</p>
         ) : (
           <table className="pn-actions">
             <thead>
               <tr>
-                <th scope="col">{copy.notes.owner}</th>
-                <th scope="col">{copy.notes.task}</th>
-                <th scope="col">{copy.notes.due}</th>
+                <th scope="col" lang={UI_LANG}>{copy.notes.owner}</th>
+                <th scope="col" lang={UI_LANG}>{copy.notes.task}</th>
+                <th scope="col" lang={UI_LANG}>{copy.notes.due}</th>
               </tr>
             </thead>
             <tbody>
               {notes.actionItems.map((item, index) => (
                 <tr key={index}>
-                  <td>{item.owner ? <bdi>{item.owner}</bdi> : <Missing>{copy.notes.unassigned}</Missing>}</td>
+                  <td>{ownerLabel(item, speakers) ? <bdi>{ownerLabel(item, speakers)}</bdi> : <Missing>{copy.notes.unassigned}</Missing>}</td>
                   <td dir="auto">{item.task}</td>
                   <td>{item.due ? <bdi>{item.due}</bdi> : <Missing>{copy.notes.noDue}</Missing>}</td>
                 </tr>
@@ -112,14 +121,14 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
       </section>
 
       <section className="pn-section">
-        <h2>{copy.notes.openQuestions}</h2>
+        <h2 lang={UI_LANG}>{copy.notes.openQuestions}</h2>
         {notes.openQuestions.length === 0 ? (
           <p className="pn-empty">{copy.notes.noOpenQuestions}</p>
         ) : (
           <ul className="pn-list">
             {notes.openQuestions.map((item, index) => (
               <li key={index} dir="auto">
-                {item.text}
+                {itemText(item, speakers)}
               </li>
             ))}
           </ul>
@@ -131,6 +140,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
 
 /** The designed A4 notes page. Hidden on screen, the only thing that prints (see styles/print.css). */
 export function PrintNotes({ notes, segments, languages, startedAt, durationMs }: PrintNotesProps) {
+  const speakers = useSpeakerIndex();
   const date = formatDate(startedAt);
   const title = notes?.title || (notes ? copy.notes.title : 'Meeting transcript');
   const meta: Array<[string, string]> = [];
@@ -166,7 +176,7 @@ export function PrintNotes({ notes, segments, languages, startedAt, durationMs }
       )}
 
       <section className="pn-section pn-transcript">
-        <h2>Transcript</h2>
+        <h2 lang={UI_LANG}>Transcript</h2>
         {segments.length === 0 ? (
           <p className="pn-empty">{copy.transcript.emptyEnded}</p>
         ) : (
@@ -175,6 +185,11 @@ export function PrintNotes({ notes, segments, languages, startedAt, durationMs }
               <li key={segment.id} className="pn-segment">
                 <time className="pn-time">{formatClock(segment.startMs)}</time>
                 <div>
+                  {speakers.name(segment.speakerId) ? (
+                    <p className="pn-speaker">
+                      <bdi>{speakers.name(segment.speakerId)}</bdi>
+                    </p>
+                  ) : null}
                   <p className="pn-original" lang={segment.language ?? undefined} dir="auto">
                     {segment.text}
                   </p>

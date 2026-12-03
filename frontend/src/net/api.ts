@@ -98,7 +98,13 @@ export class ApiClient {
     return language ? `${base}&lang=${encodeURIComponent(language)}` : base;
   }
 
-  private async json<T>(method: 'GET' | 'POST', path: string, outer?: AbortSignal): Promise<T> {
+  /** Shared JSON request path; `payload` (when given) is sent as a JSON body with a Content-Type. */
+  async json<T>(
+    method: 'GET' | 'POST' | 'PATCH',
+    path: string,
+    outer?: AbortSignal,
+    payload?: unknown,
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const onOuterAbort = () => controller.abort();
@@ -108,7 +114,11 @@ export class ApiClient {
       try {
         response = await this.fetchImpl(`${this.baseUrl}${API_PREFIX}${path}`, {
           method,
-          headers: { Accept: 'application/json' },
+          headers:
+            payload === undefined
+              ? { Accept: 'application/json' }
+              : { Accept: 'application/json', 'Content-Type': 'application/json' },
+          ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
           signal: controller.signal,
         });
       } catch (cause) {

@@ -5,6 +5,7 @@ import { Icon } from '../../components/Icon';
 import { copy } from '../../copy/copy';
 import { endReasonText, languageLabel } from '../../copy/messages';
 import { variantOf, type NotesView } from '../../state/notes';
+import { SpeakersBar } from '../../speakers/SpeakersBar';
 import { formatClock } from '../../state/session-store';
 import { ButtonLink } from '../button-link';
 import { Notices } from '../live/Notices';
@@ -148,6 +149,10 @@ export function EndedView() {
         {ready ? copy.notes.ready : anyPending ? copy.notes.pendingAnnouncement : ''}
       </p>
 
+      {meeting.speakers.roots.length > 0 ? (
+        <SpeakersBar speakers={meeting.speakers} onRename={meeting.renameSpeaker} onMerge={meeting.mergeSpeakers} />
+      ) : null}
+
       <div className="ended__grid">
         <GlassPanel
           as="section"
@@ -165,6 +170,18 @@ export function EndedView() {
               </button>
             ) : null}
           </div>
+          {state.notesStale && anyReady ? (
+            <div className="nfail" data-tone="info" role="status" data-testid="notes-stale">
+              <Icon name="info" size={20} />
+              <div className="nfail__text">
+                <span>{copy.notes.staleSpeakers}</span>
+                <button type="button" className="ended__link" onClick={meeting.regenerateNotes}>
+                  <Icon name="refresh-cw" size={16} />
+                  {copy.notes.staleSpeakersAction}
+                </button>
+              </div>
+            </div>
+          ) : null}
           <NotesLanguageSwitch
             options={offered.map((code) => ({ code, label: languageLabel(code, languages) }))}
             value={view}

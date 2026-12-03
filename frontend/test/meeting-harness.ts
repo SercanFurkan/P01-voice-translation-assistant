@@ -23,6 +23,11 @@ export interface Harness {
     requestNotes: ReturnType<typeof vi.fn>;
     requestNotesLanguage: ReturnType<typeof vi.fn>;
   };
+  speakersApi: {
+    list: ReturnType<typeof vi.fn>;
+    rename: ReturnType<typeof vi.fn>;
+    merge: ReturnType<typeof vi.fn>;
+  };
 }
 
 /** Fake MeetingServices: real SessionClient over FakeWebSocket, mock capture and REST. */
@@ -45,17 +50,28 @@ export function harness(over: { browser?: BrowserSupport; captureStart?: () => P
     requestNotes: vi.fn(async () => ({ notes: pendingInfo })),
     requestNotesLanguage: vi.fn(async () => ({ notes: bothInfo })),
   };
+  const speakersApi = {
+    list: vi.fn(async () => []),
+    rename: vi.fn(async () => ({ speakers: [], notesStale: false })),
+    merge: vi.fn(async () => ({ speakers: [], notesStale: false })),
+  };
   const services: MeetingServices = {
     api: api as unknown as MeetingServices['api'],
+    speakers: speakersApi as unknown as MeetingServices['speakers'],
     browser: over.browser ?? chromium,
-    createClient: ({ resumeGraceMs }) =>
-      new SessionClient({ url: 'ws://test/ws', createSocket: (u) => new FakeWebSocket(u), resumeGraceMs }),
+    createClient: ({ resumeGraceMs, protocolVersion }) =>
+      new SessionClient({
+        url: 'ws://test/ws',
+        createSocket: (u) => new FakeWebSocket(u),
+        resumeGraceMs,
+        protocolVersion,
+      }),
     createCapture: (h) => {
       handlers = h;
       return capture as unknown as AudioCaptureLike;
     },
   };
-  return { services, capture, api, handlers: () => handlers as CaptureHandlers };
+  return { services, capture, api, speakersApi, handlers: () => handlers as CaptureHandlers };
 }
 
 export const fakeServices = (): MeetingServices => harness().services;

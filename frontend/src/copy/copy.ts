@@ -13,6 +13,10 @@ export const languageNames: Record<LanguageCode, string> = {
   ar: 'Arabic',
 };
 
+/** Language of the interface copy. UI labels inside notes written in another language carry this `lang`, so
+ * CSS `text-transform: uppercase` uses English casing rules (no Turkish dotted İ). */
+export const UI_LANG = 'en';
+
 /** "in 30 seconds", "in 2 minutes". */
 export function waitPhrase(seconds: number): string {
   const s = Math.max(1, Math.ceil(seconds));
@@ -242,5 +246,39 @@ export const copy = {
     toggleLive: 'Live notes',
     jumpToSource: (clock: string) => `Jump to ${clock} in the transcript`,
     generatedMeta: (clock: string, languages: string) => `${clock} · ${languages}`,
+    staleSpeakers: 'These notes were written before you changed speaker names. Regenerate them to use the current names.',
+    staleSpeakersAction: 'Regenerate with current names',
+  },
+  speakers: {
+    title: 'Speakers',
+    list: 'Speakers in this meeting',
+    automaticName: (ordinal: number) => `Speaker ${ordinal}`,
+    youBadge: 'You',
+    rename: 'Rename',
+    renameLabel: (name: string) => `Rename ${name}`,
+    renameField: 'Speaker name',
+    renameHint: 'Leave it empty to go back to the automatic name.',
+    save: 'Save',
+    saving: 'Saving...',
+    cancel: 'Cancel',
+    merge: 'Merge',
+    mergeLabel: (name: string) => `Merge ${name} into another speaker`,
+    mergeTitle: 'Merge speakers?',
+    mergeInto: 'Merge into',
+    mergeBody: (from: string, into: string) =>
+      `Everything ${from} said will be shown as ${into} from now on, in the transcript and in the notes.`,
+    mergePermanent: 'This is permanent. Merged speakers cannot be split again.',
+    mergeConfirm: 'Merge permanently',
+    mergeCancel: 'Keep separate',
+    merging: 'Merging...',
+    renamed: (name: string) => `Renamed to ${name}.`,
+    renamedReset: 'Name reset to the automatic name.',
+    merged: (from: string, into: string) => `${from} was merged into ${into}.`,
+    errorTooLong: (max: number) => `Use ${max} characters or fewer.`,
+    errorBadChars: 'This name has characters that are not allowed.',
+    errorGone: 'This speaker no longer exists. The list was refreshed.',
+    errorMerged: 'This speaker was already merged into another one.',
+    errorNetwork: 'Could not reach the server. Try again.',
+    errorGeneric: 'The change could not be saved. Try again.',
   },
 };

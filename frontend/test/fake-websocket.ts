@@ -1,5 +1,4 @@
-import type { ServerMessage } from '@p01/shared';
-import type { WebSocketLike } from '../src/net/ws-client';
+import type { ServerEvent, WebSocketLike } from '../src/net/ws-client';
 
 /** Minimal controllable WebSocket for tests. */
 export class FakeWebSocket implements WebSocketLike {
@@ -14,6 +13,8 @@ export class FakeWebSocket implements WebSocketLike {
   }
 
   readyState = 0;
+  /** Tests set this to simulate bytes still queued when the socket dies. */
+  bufferedAmount = 0;
   binaryType = 'blob';
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: unknown }) => void) | null = null;
@@ -40,7 +41,7 @@ export class FakeWebSocket implements WebSocketLike {
     this.readyState = 1;
     this.onopen?.({});
   }
-  receive(message: ServerMessage | { type: string }): void {
+  receive(message: ServerEvent | { type: string }): void {
     this.onmessage?.({ data: JSON.stringify(message) });
   }
   receiveRaw(data: unknown): void {

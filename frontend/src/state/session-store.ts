@@ -25,6 +25,8 @@ import type {
   SessionId,
   SessionInfoResponse,
   SessionState,
+  Speaker,
+  SpeakersUpdateMessage,
   SttConnectionStatus,
   TranscriptDownloads,
   TranscriptPartial,
@@ -97,6 +99,10 @@ export interface SessionViewState {
   finalNotes: FinalNotesByLanguage;
   liveNotesHealth: LiveNotesHealth | null;
   lastPipelineMs: number | null;
+  /** Every speaker of the session (merged ones included), exactly as the server sent them. v3 only. */
+  speakers: Speaker[];
+  /** A rename/merge happened after the final notes were generated (REST answer, ARCHITECTURE §17.5). */
+  notesStale: boolean;
 }
 
 export const initialSessionState: SessionViewState = {
@@ -122,6 +128,8 @@ export const initialSessionState: SessionViewState = {
   finalNotes: {},
   liveNotesHealth: null,
   lastPipelineMs: null,
+  speakers: [],
+  notesStale: false,
 };
 
 export type LocalAction =
@@ -141,9 +149,13 @@ export type LocalAction =
   | { type: 'local/notes-accepted'; notes: NotesInfo }
   /** A notes request failed before the server could take it, or polling gave up. */
   | { type: 'local/notes-failed'; language: LanguageCode; error: ErrorInfo }
-  | { type: 'local/session-info'; info: SessionInfoResponse };
+  | { type: 'local/session-info'; info: SessionInfoResponse }
+  /** REST answer of PATCH / merge: the new full list and whether the notes are now out of date. */
+  | { type: 'local/speakers-changed'; sessionId: SessionId; speakers: Speaker[]; notesStale: boolean; keepList?: boolean }
+  /** REST answer of GET /speakers (a session opened without a live connection). */
+  | { type: 'local/speakers-loaded'; sessionId: SessionId; speakers: Speaker[] };
 
-export type SessionAction = ServerMessage | LocalAction;
+export type SessionAction = ServerMessage | SpeakersUpdateMessage | LocalAction;
 
 /* ------------------------------------------------------------------ */
 /* helpers                                                             */
@@ -282,7 +294,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       const variants = (state.notes?.variants ?? [{ language: primary, origin: 'generated' as const }]).map((variant) =>
         pendingVariant(variant.language, variant.origin),
       );
-      return { ...state, notes: { variants }, finalNotes: {} };
+      return { ...state, notes: { variants }, finalNotes: {}, notesStale: false };
     }
 
     case 'local/notes-polled': {
@@ -352,7 +364,21 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       };
     }
 
+    // REST answers for a session that is no longer the one on screen are dropped.
+    case 'local/speakers-changed':
+      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      return { ...state, speakers: action.keepList ? state.speakers : action.speakers, notesStale: action.notesStale };
+
+    case 'local/speakers-loaded':
+      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      return { ...state, speakers: action.speakers };
+
     /* ------------ server ------------ */
+    case 'speakers.update':
+      // Full replace. A message for another session (stale socket) is ignored.
+      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      return { ...state, speakers: action.speakers };
+
     case 'session.started':
       return {
         ...initialSessionState,
@@ -388,6 +414,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
         notes: action.notes,
         liveNotes: action.liveNotes,
         finalNotes: toFinalNotes(action.finalNotes),
+        speakers: action.speakers ?? [],
         notices: withoutCodes(state.notices, ['CONNECTION_LOST']),
       };
     }

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { AUDIO_LEVEL_MAX_DBFS, AUDIO_LEVEL_MIN_DBFS } from '@p01/shared';
 import {
   FRAME_SAMPLES,
   Framer,
@@ -7,6 +8,11 @@ import {
   downmixToMono,
   floatToInt16,
   int16ToLittleEndianBuffer,
+  LEVEL_MAX_DBFS,
+  LEVEL_MIN_DBFS,
+  LevelMeter,
+  mixSourceInputs,
+  rmsToDbfs,
   peakLevel,
 } from '../src/audio/dsp';
 
@@ -217,5 +223,95 @@ describe('PcmEncoder', () => {
     const loud = new Float32Array(1600).fill(1.8);
     const [frame] = enc.push([loud]);
     expect(frame?.every((v) => v === 32767)).toBe(true);
+  });
+});
+
+describe('per-source levels (audio.levels)', () => {
+  const block = (value: number, n = 128) => new Float32Array(n).fill(value);
+
+  it('rmsToDbfs gives integer dBFS clamped to [-100, 0]', () => {
+    expect(rmsToDbfs(0, 128)).toBe(LEVEL_MIN_DBFS); // silence
+    expect(rmsToDbfs(5, 0)).toBe(LEVEL_MIN_DBFS); // nothing measured (source absent)
+    expect(rmsToDbfs(128, 128)).toBe(0); // full scale
+    expect(rmsToDbfs(128 * 4, 128)).toBe(0); // above full scale is clamped
+    expect(rmsToDbfs(128 * 0.25, 128)).toBe(-6); // amplitude 0.5
+    expect(rmsToDbfs(128 * 1e-14, 128)).toBe(LEVEL_MIN_DBFS); // below the floor
+    expect(rmsToDbfs(Number.NaN, 128)).toBe(LEVEL_MIN_DBFS);
+    for (const power of [1e-9, 3.3e-5, 0.0123, 0.5, 1]) {
+      const db = rmsToDbfs(power * 128, 128);
+      expect(Number.isInteger(db)).toBe(true);
+      expect(db).toBeGreaterThanOrEqual(-100);
+      expect(db).toBeLessThanOrEqual(0);
+    }
+  });
+
+  it('measures mic and tab separately, before they are mixed', () => {
+    const meter = new LevelMeter();
+    const loud = block(0.5);
+    const quiet = block(0.005);
+    for (let i = 0; i < 10; i++) meter.push(loud, quiet);
+    expect(meter.take()).toEqual({ mic: -6, tab: -46 });
+    // the window is reset by take()
+    expect(meter.take()).toEqual({ mic: LEVEL_MIN_DBFS, tab: LEVEL_MIN_DBFS });
+  });
+
+  it('reports the floor for a source that is not connected', () => {
+    const meter = new LevelMeter();
+    meter.push(block(0.5), null);
+    expect(meter.take()).toEqual({ mic: -6, tab: LEVEL_MIN_DBFS });
+    meter.push(null, block(0.5));
+    expect(meter.take()).toEqual({ mic: LEVEL_MIN_DBFS, tab: -6 });
+  });
+
+  it('mixSourceInputs sums both sources and keeps a single source untouched', () => {
+    const both = mixSourceInputs([[block(0.25)], [block(0.5)]]);
+    expect(both.mixed[0]).toBeCloseTo(0.75);
+    expect(both.mic).not.toBeNull();
+    expect(both.tab).not.toBeNull();
+
+    const mic = block(0.25);
+    expect(mixSourceInputs([[mic], []]).mixed).toBe(mic);
+    expect(mixSourceInputs([[], [mic]]).mixed).toBe(mic);
+
+    const none = mixSourceInputs([[], []], 128);
+    expect(none.mixed).toHaveLength(128);
+    expect(none.mic).toBeNull();
+    expect(none.tab).toBeNull();
+  });
+
+  it('the worklet mix path gives the same bytes as the old single-input path for one source', () => {
+    const left = sine(440, 48_000, 1.2, 0.6);
+    const right = sine(660, 48_000, 1.2, 0.3);
+    for (const channels of [[left], [left, right]]) {
+      const oldPath = new PcmEncoder(48_000);
+      const newPath = new PcmEncoder(48_000);
+      const oldFrames: Int16Array[] = [];
+      const newFrames: Int16Array[] = [];
+      for (let at = 0; at + 128 <= left.length; at += 128) {
+        const block = channels.map((channel) => channel.subarray(at, at + 128));
+        oldFrames.push(...oldPath.push(block, 128));
+        // what the worklet does now: mixSourceInputs([mic, tab]) then push([mixed])
+        newFrames.push(...newPath.push([mixSourceInputs([block, []], 128).mixed], 128));
+      }
+      expect(newFrames.length).toBeGreaterThan(5);
+      expect(newFrames.length).toBe(oldFrames.length);
+      newFrames.forEach((frame, i) => {
+        expect(Array.from(new Uint8Array(int16ToLittleEndianBuffer(frame)))).toEqual(
+          Array.from(new Uint8Array(int16ToLittleEndianBuffer(oldFrames[i] as Int16Array))),
+        );
+      });
+    }
+  });
+
+  it('the level range mirrors the shared protocol constants', () => {
+    expect(LEVEL_MIN_DBFS).toBe(AUDIO_LEVEL_MIN_DBFS);
+    expect(LEVEL_MAX_DBFS).toBe(AUDIO_LEVEL_MAX_DBFS);
+  });
+
+  it('a stereo source is reduced to mono before it is measured', () => {
+    const meter = new LevelMeter();
+    const { mic, tab } = mixSourceInputs([[block(0.5), block(0.5)], []]);
+    meter.push(mic, tab);
+    expect(meter.take().mic).toBe(-6);
   });
 });

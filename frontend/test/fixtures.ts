@@ -8,6 +8,7 @@ import type {
   TranscriptDownloads,
   TranscriptSegment,
   LanguageCode,
+  Speaker,
 } from '@p01/shared';
 import { LANGUAGES } from '@p01/shared';
 
@@ -146,3 +147,16 @@ export const bothInfo: NotesInfo = {
     { language: 'en', origin: 'translated', status: 'ready', error: null },
   ],
 };
+
+/** A diarization speaker `spk-<n>` ("Speaker <n>"), as the server sends it. */
+export function speaker(n: number, over: Partial<Speaker> = {}): Speaker {
+  return {
+    id: `spk-${n}`,
+    ordinal: n,
+    label: `Speaker ${n}`,
+    displayName: null,
+    origin: 'diarization',
+    mergedInto: null,
+    ...over,
+  };
+}
