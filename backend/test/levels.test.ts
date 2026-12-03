@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { LEVEL_RING_FRAMES, LevelTimeline, MAX_LEVELS_AHEAD_MS } from '../src/speakers/levels';
 import { attributeSource, classifyFrame } from '../src/speakers/source-attributor';
 import { LocalUserTracker, channelFor } from '../src/speakers/local-user';
-import { parseClientMessage } from '../src/ws/guards';
+import { levelsRejectionMessage, parseClientMessage } from '../src/ws/guards';
 
 const msg = (over: Record<string, unknown> = {}) => ({
   type: 'audio.levels',
@@ -179,5 +179,44 @@ describe('local user', () => {
     expect(channelFor('mic')).toBe('me');
     expect(channelFor('tab')).toBe('others');
     expect(channelFor('mixed')).toBeNull();
+  });
+});
+
+describe('audio.levels rejection texts', () => {
+  const t = (m: unknown) => (rejected(m).error.message);
+  it('a bad fromMs and a timeline violation have different, accurate texts', () => {
+    expect(t(msg({ fromMs: -1 }))).toBe('audio.levels.fromMs must be an integer >= 0.');
+    expect(t(msg({ fromMs: 1.5 }))).toBe('audio.levels.fromMs must be an integer >= 0.');
+    expect(new LevelTimeline().add({ fromMs: -5, frameMs: 100, mic: [-30], tab: [-30] }, 0)).toBe('not_int');
+    expect(levelsRejectionMessage('order')).toBe('audio.levels.fromMs is before the end of the previous audio.levels message.');
+    expect(levelsRejectionMessage('ahead')).toBe('audio.levels.fromMs is too far ahead of the received audio.');
+  });
+});
+
+describe('echo needs no separate rule', () => {
+  it('a tab 15+ dB above the mic is tab via the dominance rule', () => {
+    expect(classifyFrame({ mic: -45, tab: -30 })).toBe('tab');
+    expect(classifyFrame({ mic: -60, tab: -40 })).toBe('tab');
+  });
+});
+
+describe('LocalUserTracker hysteresis', () => {
+  const root = (id: string) => id;
+  const tracker = (rows: Array<[string, 'mic' | 'tab', number]>) => {
+    const t = new LocalUserTracker();
+    for (const [id, s, ms] of rows) t.add(id, s, ms);
+    return t;
+  };
+  it('keeps the holder unless the challenger leads by >= 10 points', () => {
+    // a 85%, b 95%: lead of 10 points -> switch; a 88%, b 95% -> keep a.
+    const switchAt10 = tracker([['a', 'mic', 17_000], ['a', 'tab', 3_000], ['b', 'mic', 19_000], ['b', 'tab', 1_000]]);
+    expect(switchAt10.candidate(root, 'a')).toBe('b');
+    const keep = tracker([['a', 'mic', 17_600], ['a', 'tab', 2_400], ['b', 'mic', 19_000], ['b', 'tab', 1_000]]);
+    expect(keep.candidate(root, 'a')).toBe('a');
+    expect(keep.candidate(root, null)).toBe('b');
+  });
+  it('a holder that no longer qualifies is replaced', () => {
+    const t = tracker([['a', 'mic', 12_000], ['a', 'tab', 12_000], ['b', 'mic', 25_000]]);
+    expect(t.candidate(root, 'a')).toBe('b');
   });
 });

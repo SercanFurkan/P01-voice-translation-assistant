@@ -128,8 +128,9 @@ const LEVELS_MESSAGES = {
   frame_ms: 'audio.levels.frameMs must be 100.',
   length: 'audio.levels.mic and .tab must be arrays of equal length, 1 to 50 values.',
   range: 'audio.levels values must be integers in [-100, 0].',
-  order: 'audio.levels.fromMs must be an integer >= 0.',
-  ahead: 'audio.levels.fromMs is out of order or too far ahead of the audio.',
+  not_int: 'audio.levels.fromMs must be an integer >= 0.',
+  order: 'audio.levels.fromMs is before the end of the previous audio.levels message.',
+  ahead: 'audio.levels.fromMs is too far ahead of the received audio.',
 } as const;
 
 export function levelsRejectionMessage(reason: keyof typeof LEVELS_MESSAGES): string {

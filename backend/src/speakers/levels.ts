@@ -12,7 +12,7 @@ export interface LevelFrame {
   tab: number;
 }
 
-export type LevelsRejection = 'frame_ms' | 'length' | 'range' | 'order' | 'ahead';
+export type LevelsRejection = 'frame_ms' | 'length' | 'range' | 'not_int' | 'order' | 'ahead';
 
 /** Plain-object shape of an `audio.levels` message body (already type-checked or not: this validates it). */
 export interface LevelsInput {
@@ -33,7 +33,7 @@ export function checkLevelsShape(m: LevelsInput): LevelsRejection | null {
   if (m.mic.length !== m.tab.length || m.mic.length < 1 || m.mic.length > MAX_AUDIO_LEVELS_PER_MESSAGE) return 'length';
   const ok = (v: unknown) => Number.isInteger(v) && (v as number) >= AUDIO_LEVEL_MIN_DBFS && (v as number) <= AUDIO_LEVEL_MAX_DBFS;
   if (!m.mic.every(ok) || !m.tab.every(ok)) return 'range';
-  if (!Number.isInteger(m.fromMs) || (m.fromMs as number) < 0) return 'order';
+  if (!Number.isInteger(m.fromMs) || (m.fromMs as number) < 0) return 'not_int';
   return null;
 }
 

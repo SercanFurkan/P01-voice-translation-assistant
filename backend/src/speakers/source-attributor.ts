@@ -7,11 +7,6 @@ export const VOICED_DBFS = -50;
 export const MIN_COVERAGE = 0.6;
 /** One source must beat the other by this much (dB) for a frame to count for it. */
 export const DOMINANCE_DB = 6;
-/**
- * Echo rule: when the tab is at least this far above the mic (dB), the mic only hears the speakers' echo. The frame
- * is counted as tab and the mic level in it is ignored.
- */
-export const ECHO_DB = 15;
 /** Share of voiced frames one source must dominate. */
 export const DOMINANT_SHARE = 0.7;
 
@@ -19,7 +14,8 @@ export type FrameVerdict = 'mic' | 'tab' | 'mixed';
 
 export function classifyFrame(frame: LevelFrame): FrameVerdict {
   const { mic, tab } = frame;
-  if (tab - mic >= ECHO_DB) return 'tab';
+  // No separate echo rule: a tab at least 15 dB above the mic (the mic only hears the speakers) is already covered by
+  // the 6 dB dominance rule below.
   if (mic > tab + DOMINANCE_DB) return 'mic';
   if (tab > mic + DOMINANCE_DB) return 'tab';
   // Both sources active without either dominating: overlap.
