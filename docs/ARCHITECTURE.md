@@ -2142,6 +2142,13 @@ default decision → (optional) KB7 → KQ2.** File ownership is exclusive while
 | KQ1 | v3 + speakers integration (mock) | `tests/test/protocol-v3.test.ts`, `tests/test/speakers.test.ts`, additive change to `tests/test/meeting-harness.ts` (optional `protocolVersion` parameter, default `PROTOCOL_VERSION`) | `DIARIZATION=true`, MOCK_MODE: a v2 client receives no `speakers.update` and no v3 key in any JSON frame, while its exports contain speaker labels; a v3 client gets `speakers.update` before each referencing final, `speakers` in the resume snapshot, new SpeakerIds after `sttDropAfterMs`, no phantom speakers with `sttSpeakerFlipEvery`; REST rename/merge push to the v3 socket and change the downloads; `notesStale` after notes are ready; version 1/4 rejected. All existing `tests/` files unchanged and green |
 | KQ2 (optional) | Levels integration | `tests/test/audio-levels.test.ts` | After KB7: synthetic levels → `source` and `isLocalUser`; v2 socket rejects `audio.levels` non-fatally |
 
+**Status (levels hint):** KB7 **implemented** (`speakers/levels.ts`, `source-attributor.ts`, `local-user.ts`; guards, gateway and
+session wiring; tests `backend/test/levels.test.ts`, `session-levels.test.ts`). KQ2 **implemented**
+(`tests/test/audio-levels.test.ts`). Notes: the −15 dB echo rule is a frame that is `tab ≥ mic + 15 dB`, counted as `tab`
+(it never counts toward `mic`); the §17.7 6 dB dominance and 70% thresholds are unchanged. `fromMs` is rounded to the
+nearest 100 ms frame. The only rate limit is the timeline itself (monotonic, ≤ 10 s ahead of the audio, ≤ 50 values per
+message, the existing text-frame size cap): the hint can never advance faster than the audio.
+
 **After KQ1:** the lead asks the user to approve the eval (§17.6, ≈ $0.02–0.12) and to provide one labelled recording.
 The result decides `DIARIZATION` (rule in DECISIONS §7.2). Flipping the default is a one-line backend change plus
 `docs/env.example`, done by the backend and the architect.
