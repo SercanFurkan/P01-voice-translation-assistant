@@ -106,7 +106,7 @@ describe('NotebookLM bundle: contents', () => {
   });
 
   it('speaker names reach metadata and the transcript lines', () => {
-    const speakers = { version: 1, nameFor: (id: string) => (id === 'seg-000001' ? 'Ayşe' : null) };
+    const speakers = { version: 1, speakerName: () => undefined, nameFor: (id: string) => (id === 'seg-000001' ? 'Ayşe' : null) };
     const files = unzipSync(new Uint8Array(buildBundle(trOnly(), { lang: 'all', include: ['transcript'], preset: 'notebooklm' }, speakers, UTC)));
     expect((JSON.parse(strFromU8(files['metadata.json']!)) as { speakers: string[] }).speakers).toEqual(['Ayşe']);
     expect(strFromU8(files['transcript-tr.md']!)).toContain('**[00:00:05] Ayşe (tr)**');

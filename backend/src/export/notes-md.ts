@@ -52,11 +52,22 @@ function itemSpeakerNames(item: NoteItem, speakers: SpeakerIndex): string[] {
   return [...new Set(names)];
 }
 
-/** Owner to show for an action item: the speaker's CURRENT name, else the owner text from generation time. */
-function ownerName(a: ActionItem, speakers: SpeakerIndex): { name: string; fromSpeaker: boolean } | null {
+/**
+ * Owner to show for an action item: the speaker's CURRENT name, else the owner text from generation time. Defensive
+ * rule (ARCHITECTURE §17.5): a channel "Others" says where the audio came from, not who owns the task, so when
+ * `ownerSpeakerId` resolves to one and an owner text exists, the text wins.
+ */
+export function ownerName(
+  a: ActionItem,
+  speakers: Pick<SpeakerIndex, 'name'> & { isChannelRemote?(id: string): boolean },
+): { name: string; fromSpeaker: boolean } | null {
+  const text = a.owner !== null && a.owner.trim() !== '' ? { name: a.owner, fromSpeaker: false } : null;
   const fromSpeaker = a.ownerSpeakerId === undefined ? undefined : speakers.name(a.ownerSpeakerId);
-  if (fromSpeaker !== undefined) return { name: fromSpeaker, fromSpeaker: true };
-  return a.owner !== null && a.owner.trim() !== '' ? { name: a.owner, fromSpeaker: false } : null;
+  if (fromSpeaker !== undefined) {
+    if (text && a.ownerSpeakerId !== undefined && speakers.isChannelRemote?.(a.ownerSpeakerId)) return text;
+    return { name: fromSpeaker, fromSpeaker: true };
+  }
+  return text;
 }
 
 function bulletMd(item: NoteItem, segments: readonly TranscriptSegment[], speakers: SpeakerIndex): string {

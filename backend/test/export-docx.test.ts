@@ -57,7 +57,7 @@ describe('DOCX export', () => {
   });
 
   it('shows speakers when present', async () => {
-    const doc = buildExportDocument(trEn(), { lang: 'all', include: ['transcript'], speakers: { version: 1, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe' : null) } });
+    const doc = buildExportDocument(trEn(), { lang: 'all', include: ['transcript'], speakers: { version: 1, speakerName: () => undefined, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe' : null) } });
     const files = unzipSync(new Uint8Array(await buildDocx(doc)));
     expect(strFromU8(files['word/document.xml']!)).toContain('Ayşe: ');
   });

@@ -8,14 +8,6 @@ import { sendApiError, sendJson, sendText } from '../respond';
 import type { Router, RouteContext } from '../router';
 import { accessibleSession } from '../session-access';
 
-/**
- * Looks the session up (memory, then disk) for a caller allowed to see it (§14.4). Answers 401 for anonymous
- * callers when AUTH_REQUIRED=true, and 404 for unknown ids and other users' sessions alike.
- */
-export async function findSessionOr404(ctx: RouteContext): Promise<SessionView | null> {
-  return accessibleSession(ctx);
-}
-
 export function sessionInfo(view: SessionView): SessionInfoResponse {
   return {
     sessionId: view.sessionId,
@@ -33,7 +25,7 @@ export function sessionInfo(view: SessionView): SessionInfoResponse {
 
 export function registerSessionRoutes(router: Router): void {
   router.get('/api/sessions/:id', async (ctx) => {
-    const view = await findSessionOr404(ctx);
+    const view = await accessibleSession(ctx);
     if (view) sendJson(ctx.res, 200, sessionInfo(view));
   });
 
@@ -44,7 +36,7 @@ export function registerSessionRoutes(router: Router): void {
       return;
     }
     const format: TranscriptFormat = raw;
-    const view = await findSessionOr404(ctx);
+    const view = await accessibleSession(ctx);
     if (!view) return;
     const body = format === 'md' ? renderTranscriptMarkdown(view) : renderTranscriptText(view);
     const type = format === 'md' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8';

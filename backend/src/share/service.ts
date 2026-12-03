@@ -9,7 +9,7 @@ import { renderNotesDocument, selectNotes } from '../export/notes-md';
 import { renderTranscriptFiles } from '../export/bundle';
 import { PdfQueueFullError, PdfTimeoutError } from '../export/pdf-renderer';
 import type { ExportService } from '../export/service';
-import { exportSpeakerDirectory } from '../speakers/resolve';
+import { exportSpeakerDirectory, speakerIndex } from '../speakers/resolve';
 import { ExportError } from '../integrations/errors';
 import type { IntegrationService } from '../integrations/service';
 import type { Logger } from '../log';
@@ -160,7 +160,7 @@ export class ShareService {
     const url = this.sessionUrl(input.sessionId);
     const request =
       target.kind === 'slack_webhook'
-        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildSlackMessage(notes, url)) }
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(buildSlackMessage(notes, url, speakerIndex(view.speakers))) }
         : signedWebhook(buildWebhookPayload(view, notes, url), target.secret ?? '', now());
 
     const outcome = await deliver({ egress: this.egress, sleep, log: log.child({ jobId }) }, target.id, target.url, request);

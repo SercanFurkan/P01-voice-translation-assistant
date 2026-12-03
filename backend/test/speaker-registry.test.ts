@@ -491,3 +491,17 @@ describe('toFile / fromFile', () => {
     expect(reg.toFile().speakers[0]!.displayName).toBeNull();
   });
 });
+
+describe('merge and the local-user flag', () => {
+  it('the flag moves to the root and is cleared on the merged speaker', () => {
+    const reg = new SpeakerRegistry();
+    reg.bindFinal(0, '1');
+    reg.bindFinal(0, '2');
+    reg.markLocalUser('spk-2');
+    reg.merge(['spk-2'], 'spk-1');
+    const list = reg.list();
+    expect(list.find((s) => s.id === 'spk-1')!.isLocalUser).toBe(true);
+    expect(list.find((s) => s.id === 'spk-2')!.isLocalUser).toBeUndefined();
+    expect(list.filter((s) => s.isLocalUser)).toHaveLength(1);
+  });
+});

@@ -4,7 +4,7 @@ import {
   MAX_TEXT_MESSAGE_BYTES,
   SUPPORTED_PROTOCOL_VERSIONS,
   type AudioSourceKind,
-  type ClientMessage,
+  type ClientMessageV3,
   type ErrorInfo,
   type LanguageCode,
   type ProtocolVersion,
@@ -12,9 +12,10 @@ import {
 import { errorInfo } from '../errors';
 import { isValidConsent } from '../consent/notices';
 import { resolveNotesLanguages } from '../session/notes-languages';
+import { checkLevelsShape } from '../speakers/levels';
 
 export type ParseResult =
-  | { ok: true; message: ClientMessage }
+  | { ok: true; message: ClientMessageV3 }
   | { ok: false; fatal: boolean; error: ErrorInfo };
 
 const MAX_ID_LENGTH = 200;
@@ -54,8 +55,11 @@ function isShortString(v: unknown): v is string {
  *  - session.start with invalid notesLanguages          -> fatal UNSUPPORTED_LANGUAGE (§12.3)
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
  *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
+ *  - audio.levels on a v2 connection or with a bad shape -> non-fatal INVALID_MESSAGE (§17.7)
+ *
+ * `version` is the protocol version of the connection (2 until a session started as v3).
  */
-export function parseClientMessage(text: string): ParseResult {
+export function parseClientMessage(text: string, version: ProtocolVersion = 2): ParseResult {
   if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_MESSAGE_BYTES) {
     return fail('INVALID_MESSAGE', 'Message too large.', true);
   }
@@ -104,9 +108,33 @@ export function parseClientMessage(text: string): ParseResult {
     case 'session.start':
       return parseStart(raw);
 
+    case 'audio.levels': {
+      // v3 only: on a v2 connection it is as unknown as any other v3 type.
+      if (version !== 3) return fail('INVALID_MESSAGE', 'Unknown message type.');
+      const bad = checkLevelsShape(raw as { fromMs: unknown; frameMs: unknown; mic: unknown; tab: unknown });
+      if (bad) return fail('INVALID_MESSAGE', LEVELS_MESSAGES[bad]);
+      return {
+        ok: true,
+        message: { type: 'audio.levels', fromMs: raw.fromMs as number, frameMs: 100, mic: raw.mic as number[], tab: raw.tab as number[] },
+      };
+    }
+
     default:
       return fail('INVALID_MESSAGE', 'Unknown message type.');
   }
+}
+
+const LEVELS_MESSAGES = {
+  frame_ms: 'audio.levels.frameMs must be 100.',
+  length: 'audio.levels.mic and .tab must be arrays of equal length, 1 to 50 values.',
+  range: 'audio.levels values must be integers in [-100, 0].',
+  not_int: 'audio.levels.fromMs must be an integer >= 0.',
+  order: 'audio.levels.fromMs is before the end of the previous audio.levels message.',
+  ahead: 'audio.levels.fromMs is too far ahead of the received audio.',
+} as const;
+
+export function levelsRejectionMessage(reason: keyof typeof LEVELS_MESSAGES): string {
+  return LEVELS_MESSAGES[reason];
 }
 
 function parseStart(raw: Record<string, unknown>): ParseResult {

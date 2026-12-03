@@ -33,6 +33,9 @@ import type { AppConfig } from '../config';
 import { AppError, errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
+import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
+import { attributeSource } from '../speakers/source-attributor';
+import { channelFor, LocalUserTracker } from '../speakers/local-user';
 import { SpeakerRegistry, type MergeResult, type RenameResult, type SpeakersFile } from '../speakers/registry';
 import { renderTranscriptMarkdown } from '../export/transcript-md';
 import { renderTranscriptText } from '../export/transcript-txt';
@@ -157,6 +160,9 @@ export class Session {
 
   /** Speakers of this session (labels bound per STT stream, names, merges). */
   readonly speakers: SpeakerRegistry;
+  /** audio.levels hint (§17.7): memory only, never stored or logged. */
+  private readonly levels = new LevelTimeline();
+  private readonly localUser = new LocalUserTracker();
 
   private sink: ClientSink | null;
   private supervisor: SttSupervisor | null = null;
@@ -372,6 +378,15 @@ export class Session {
     return this.state === 'active';
   }
 
+  /**
+   * Store one validated audio.levels message (v3 hint, §17.7). Returns the rejection reason for a message that
+   * breaks the timeline rules, otherwise null. Ignored once the session is no longer active.
+   */
+  addLevels(message: { fromMs: number; frameMs: unknown; mic: number[]; tab: number[] }): LevelsRejection | null {
+    if (this.state !== 'active') return null;
+    return this.levels.add(message, this.audioMsReceived);
+  }
+
   /** Accepts a validated PCM frame from the client. */
   writeAudio(pcm: Uint8Array): void {
     if (this.state !== 'active') return;
@@ -576,6 +591,7 @@ export class Session {
 
     // Ordering rule (§17.3): bind the label, persist speakers.json, announce it, and only then append and send the
     // segment that references it. All of this is synchronous, so no other message can slip in between.
+    const source = this.attributeSource(event.startMs, event.endMs);
     let speakerId: SpeakerId | undefined;
     if (this.config.diarization === true && event.speaker !== undefined) {
       const bound = this.speakers.bindFinal(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs));
@@ -585,6 +601,23 @@ export class Session {
           this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
           this.announceSpeakers();
         }
+        // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7). Only real level
+        // evidence counts: without levels (or with one source) `source` is just the capture default.
+        if (this.channelSpeakersActive) {
+          this.localUser.add(bound.id, source, event.endMs - event.startMs);
+          const rootOf = (id: SpeakerId) => this.speakers.root(id);
+          const holder = this.speakers.list().find((s) => s.isLocalUser === true)?.id ?? null;
+          const local = this.localUser.candidate(rootOf, holder === null ? null : (rootOf(holder) ?? null));
+          if (local !== null && this.speakers.markLocalUser(local)) this.announceSpeakers();
+        }
+      }
+    } else if (this.config.diarization !== true && this.channelSpeakersActive) {
+      // Diarization off, levels present: synthetic Me / Others by channel; mixed segments get no speaker.
+      const which = channelFor(source);
+      const bound = which ? this.speakers.channelSpeaker(which) : null;
+      if (bound) {
+        speakerId = bound.id;
+        if (bound.created) this.announceSpeakers();
       }
     }
 
@@ -596,7 +629,7 @@ export class Session {
       language: event.language,
       startMs: event.startMs,
       endMs: event.endMs,
-      source: this.segmentSource(),
+      source,
       translation: plan
         ? { status: 'pending', language: plan.targetLanguage, text: null }
         : { status: 'skipped', language: this.config.targetLanguage, text: null },
@@ -609,6 +642,18 @@ export class Session {
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
 
     if (plan) this.enqueueTranslation(segment);
+  }
+
+  /** True once levels arrived on a session that captures both the mic and the tab. */
+  private get channelSpeakersActive(): boolean {
+    return this.levels.hasLevels && this.config.audioSources.includes('mic') && this.config.audioSources.includes('tab');
+  }
+
+  /** `mic` / `tab` / `mixed` from the level hint when available, else the capture-based default. */
+  private attributeSource(startMs: number, endMs: number): SegmentSource {
+    const fallback = this.segmentSource();
+    if (!this.channelSpeakersActive) return fallback;
+    return attributeSource(this.levels.frames(startMs, endMs), this.config.audioSources, fallback);
   }
 
   private segmentSource(): SegmentSource {

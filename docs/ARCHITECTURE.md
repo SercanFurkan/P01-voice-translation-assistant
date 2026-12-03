@@ -1939,6 +1939,12 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
   it is still built and tested with a small `rotateAfterMs`.
 - Notes wiring: `NotesCoordinator` and `LiveNotesScheduler` pass `speakers = activeSpeakers(...)` (roots), segments
   with `speakerId` resolved to roots (copies; stored segments never change), and `previous` notes with ids resolved.
+  **Channel speakers are excluded** (`origin: "channel"`, §17.7 "Me" / "Others"): they tell where the audio came from,
+  not who spoke, so they are dropped from `speakers`, from the segments' `speakerId` and from the ids inside notes.
+  A session with only channel speakers therefore sends the notes model exactly what a session without speakers
+  sends. A channel speaker the user renamed or merged into a real one (origin no longer `channel`) counts as a real
+  speaker. Defensively, `ownerName` prefers the owner text over a speaker that resolves to a channel "Others" (not the
+  local user), so an export never shows "Others" for a task the text assigns to a named person.
 - **Write race fix:** every persist path renders the files **immediately before** enqueueing the write (no `await`
   between `view()` and the enqueue), so a rename during an await can't be overwritten by a stale render.
 - Logging: speaker events log ids and counts only. **Display names are never logged at `info`** (at most `debug`).
@@ -1966,8 +1972,9 @@ data/sessions/<id>/
   of `scheme://` and the dot after a leading `www` are escaped too (`https\://example.com`, `www\.example.com`).
 - `transcript.txt`: `Speakers: …` header line under the same condition; `[00:00:05] Ayşe (tr) Merhaba…`; the
   translation line keeps its indentation (length of `[00:00:05] `).
-- Notes (`notes.md`, notes blocks in the transcripts): action-item owner = `name(ownerSpeakerId)` if present and
-  known, else `owner`, else "Belirtilmedi"/"Not stated". Items with `speakerIds` (names of their roots, de-duplicated):
+- Notes (`notes.md`, notes blocks in the transcripts, PDF, DOCX, the NotebookLM ZIP, Slack, email and Notion shares):
+  action-item owner = `ownerName` (`notes-md.ts`): `name(ownerSpeakerId)` if present and known, else `owner`, else
+  "Belirtilmedi"/"Not stated". Items with `speakerIds` (names of their roots, de-duplicated):
   ```
   notes.md / transcript.md:   - Fiyatlandırma için bir hafta süre verildi. _(Ayşe, Mehmet)_ `00:04:12`
   transcript.txt:               - Fiyatlandırma için bir hafta süre verildi. (Ayşe, Mehmet) [00:04:12]
@@ -1985,11 +1992,12 @@ is looked at), then id format check and lookup (memory, then disk, so a stored s
 `ownerId` of its `session.json`), then `assertSessionAccess` (`canAccessSession(ownerId, user, authRequired)`).
 A malformed id, an unknown id and another user's session all get the same 404 `NOT_FOUND` body.
 
-**REST (`backend/src/http/routes/speakers.ts`).** Sessions are found live or restored from disk
-(`SessionManager.getOrRestore`). Mutating routes additionally require
-`Content-Type: application/json` (415 `INVALID_MESSAGE`), a body ≤ 4 KB (413 `INVALID_MESSAGE`), and an `Origin`
-header, if present, in `ALLOWED_ORIGINS` (403 `INVALID_MESSAGE`; a JSON content type also forces a CORS preflight that
-the server never answers, so cross-site forms can't call them).
+**REST (`backend/src/http/routes/speakers.ts`).** The routes first resolve the session through `accessibleSession`
+(`SessionManager.find`: live or from disk, ownership checked) and then act through the public `SessionManager` methods
+`renameSpeaker` / `mergeSpeakers`, which use the live session or restore an ended one from disk (private
+`getOrRestore`). Mutating routes additionally require `Content-Type: application/json` (415 `INVALID_MESSAGE`), a body
+≤ 4 KB (413 `INVALID_MESSAGE`), and an `Origin` header, if present, in `ALLOWED_ORIGINS` (403 `INVALID_MESSAGE`; a
+JSON content type also forces a CORS preflight that the server never answers, so cross-site forms can't call them).
 
 | Method + path | Success | Errors |
 |---|---|---|
@@ -2084,7 +2092,11 @@ verdict: on@1000 PASSES the default rule (DECISIONS §7.2)
   if ≥ 80% over ≥ 20 s of speech, gets `isLocalUser: true` (at most one; `speakers.update`). Names are not touched
   (issue #3 names the local user).
 - Diarization off, levels present: synthetic speakers `Me` (`isLocalUser: true`) and `Others`, `origin: "channel"`,
-  created lazily; `mic` → Me, `tab` → Others, `mixed` → no `speakerId`.
+  created lazily; `mic` → Me, `tab` → Others, `mixed` → no `speakerId`. These speakers label the transcript only: they
+  never enter notes attribution (§17.5), so notes, exports and shares name task owners from the text, not "Others".
+- The local-user rule uses real level evidence only: it runs only when the session captures both sources and levels
+  have arrived (a mic-only session's default `source: "mic"` is not evidence). The flag moves from its holder only to
+  a speaker whose mic share is at least 10 percentage points higher (hysteresis); a merge keeps the flag on the root only.
 
 ### 17.8 Stable speaker shape for other issues (#7 exports, #6 DB, #14 web UI)
 Fixed when K0 lands. Build against this:
@@ -2139,6 +2151,13 @@ default decision → (optional) KB7 → KQ2.** File ownership is exclusive while
 |---|---|---|---|
 | KQ1 | v3 + speakers integration (mock) | `tests/test/protocol-v3.test.ts`, `tests/test/speakers.test.ts`, additive change to `tests/test/meeting-harness.ts` (optional `protocolVersion` parameter, default `PROTOCOL_VERSION`) | `DIARIZATION=true`, MOCK_MODE: a v2 client receives no `speakers.update` and no v3 key in any JSON frame, while its exports contain speaker labels; a v3 client gets `speakers.update` before each referencing final, `speakers` in the resume snapshot, new SpeakerIds after `sttDropAfterMs`, no phantom speakers with `sttSpeakerFlipEvery`; REST rename/merge push to the v3 socket and change the downloads; `notesStale` after notes are ready; version 1/4 rejected. All existing `tests/` files unchanged and green |
 | KQ2 (optional) | Levels integration | `tests/test/audio-levels.test.ts` | After KB7: synthetic levels → `source` and `isLocalUser`; v2 socket rejects `audio.levels` non-fatally |
+
+**Status (levels hint):** KB7 **implemented** (`speakers/levels.ts`, `source-attributor.ts`, `local-user.ts`; guards, gateway and
+session wiring; tests `backend/test/levels.test.ts`, `session-levels.test.ts`). KQ2 **implemented**
+(`tests/test/audio-levels.test.ts`). Notes: there is no separate echo rule; a frame with `tab ≥ mic + 15 dB` (echo at −15 dB) is
+already counted as `tab` by the 6 dB dominance rule, and the 6 dB and 70% thresholds are unchanged. `fromMs` is rounded to the
+nearest 100 ms frame. The only rate limit is the timeline itself (monotonic, ≤ 10 s ahead of the audio, ≤ 50 values per
+message, the existing text-frame size cap): the hint can never advance faster than the audio.
 
 **After KQ1:** the lead asks the user to approve the eval (§17.6, ≈ $0.02–0.12) and to provide one labelled recording.
 The result decides `DIARIZATION` (rule in DECISIONS §7.2). Flipping the default is a one-line backend change plus

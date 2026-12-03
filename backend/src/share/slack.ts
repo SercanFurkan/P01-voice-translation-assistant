@@ -1,5 +1,7 @@
 import type { MeetingNotes } from '@p01/shared';
 import { notesLabels } from '../export/notes-labels';
+import { ownerName } from '../export/notes-md';
+import type { SpeakerIndex } from '../speakers/resolve';
 
 /*
  * Slack Block Kit limits (checked 2026-12-03):
@@ -52,7 +54,7 @@ const oneLine = (s: string): string => s.replace(/\s+/g, ' ').trim();
  * Block Kit message of a meeting summary: title, overview, decisions, action items and an "Open in Minuvo" button.
  * Never contains the transcript. All user text is mrkdwn-escaped.
  */
-export function buildSlackMessage(notes: MeetingNotes, sessionUrl: string): SlackMessage {
+export function buildSlackMessage(notes: MeetingNotes, sessionUrl: string, speakers?: Pick<SpeakerIndex, 'name'>): SlackMessage {
   const l = notesLabels(notes.language);
   const none = l.noneMd.replace(/_/g, '');
   // `body` is a function of the budget so plain text is truncated BEFORE escaping; composed markup lines are cut at an entity boundary.
@@ -64,9 +66,13 @@ export function buildSlackMessage(notes: MeetingNotes, sessionUrl: string): Slac
   const bullets = (lines: string[]): string => (lines.length === 0 ? escapeMrkdwn(none) : lines.map((t) => `• ${escapeMrkdwn(oneLine(t))}`).join('\n'));
   const stated = (v: string | null): string => (v !== null && v.trim() !== '' ? oneLine(v) : l.notStated);
 
+  const ownerLabel = (a: MeetingNotes['actionItems'][number]): string => {
+    const o = ownerName(a, speakers ?? { name: () => undefined });
+    return o ? oneLine(o.name) : l.notStated;
+  };
   const title = oneLine(notes.title) || l.notesWord;
   const overview = notes.overview.trim();
-  const actions = notes.actionItems.map((a) => `• *${escapeMrkdwn(stated(a.owner))}* — ${escapeMrkdwn(oneLine(a.task))} — ${escapeMrkdwn(stated(a.due))}`);
+  const actions = notes.actionItems.map((a) => `• *${escapeMrkdwn(ownerLabel(a))}* — ${escapeMrkdwn(oneLine(a.task))} — ${escapeMrkdwn(stated(a.due))}`);
   return {
     text: truncateEscaped(title, SLACK_SECTION_MAX),
     blocks: [

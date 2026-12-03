@@ -11,7 +11,7 @@ import {
   translationLine,
 } from './format';
 import { notesLabels, type NotesLabels } from './notes-labels';
-import { selectNotes, sourceTimeMs } from './notes-md';
+import { ownerName, selectNotes, sourceTimeMs } from './notes-md';
 
 /** Intermediate document consumed by the HTML, DOCX and Markdown-bundle renderers (ARCHITECTURE §13.4). Pure data. */
 
@@ -22,6 +22,9 @@ export interface SpeakerDirectory {
   /** Bumps when a speaker is renamed (cache key). */
   version: number;
   nameFor(segmentId: string): string | null;
+  /** Current name of a speaker id (root resolved); undefined for an unknown id. Used for action-item owners. */
+  speakerName(speakerId: string): string | undefined;
+  isChannelRemote?(speakerId: string): boolean;
 }
 
 export interface ExportNoteItem {
@@ -127,7 +130,7 @@ function noteItems(items: readonly { text: string; sourceSegmentIds: string[] }[
   });
 }
 
-function buildNotesBlock(view: SessionView, notes: MeetingNotes, draft: boolean, timeZone?: string): ExportNotesBlock {
+function buildNotesBlock(view: SessionView, notes: MeetingNotes, draft: boolean, timeZone?: string, speakers: SpeakerDirectory | null = null): ExportNotesBlock {
   const l = notesLabels(notes.language);
   const metaParts = [l.notesWord, formatDateTime(view.startedAt, timeZone), `${l.duration} ${formatClock(view.durationMs)}`, languagePair(view.config)];
   if (notes.origin === 'translated' && notes.translatedFrom) metaParts.push(l.translatedFrom(nativeName(notes.translatedFrom)));
@@ -146,9 +149,11 @@ function buildNotesBlock(view: SessionView, notes: MeetingNotes, draft: boolean,
     decisions: noteItems(notes.decisions, view.segments),
     actionItems: notes.actionItems.map((a) => {
       const t = sourceTimeMs(a.sourceSegmentIds, view.segments);
+      // Same rule as the Markdown notes: the speaker's CURRENT name, else the generation-time owner text.
+      const resolved = ownerName(a, { name: (id) => speakers?.speakerName(id), isChannelRemote: (id) => speakers?.isChannelRemote?.(id) ?? false });
       return {
-        owner: stated(a.owner) ? singleLine(a.owner!) : l.notStated,
-        ownerStated: stated(a.owner),
+        owner: resolved ? singleLine(resolved.name) : l.notStated,
+        ownerStated: resolved !== null,
         task: singleLine(a.task),
         due: stated(a.due) ? singleLine(a.due!) : l.notStated,
         dueStated: stated(a.due),
@@ -190,7 +195,7 @@ function monolingualEntry(s: TranscriptSegment, lang: LanguageCode, speaker: str
 export function buildExportDocument(view: SessionView, options: BuildExportOptions): ExportDocument {
   const { lang, include, speakers = null, timeZone } = options;
   const selection = include.includes('notes') ? selectNotes(view, lang) : null;
-  const notes = selection ? selection.notes.map((n) => buildNotesBlock(view, n, selection.draft, timeZone)) : [];
+  const notes = selection ? selection.notes.map((n) => buildNotesBlock(view, n, selection.draft, timeZone, speakers)) : [];
 
   let transcript: ExportTranscriptEntry[] | null = null;
   if (include.includes('transcript')) {

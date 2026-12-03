@@ -90,7 +90,7 @@ describe('export HTML goldens', () => {
     const doc = buildExportDocument(trOnly(), {
       lang: 'all',
       include: ['transcript'],
-      speakers: { version: 1, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe <b>' : null) },
+      speakers: { version: 1, speakerName: () => undefined, nameFor: (id) => (id === 'seg-000001' ? 'Ayşe <b>' : null) },
       timeZone: 'UTC',
     });
     const out = renderExportHtml(doc);
