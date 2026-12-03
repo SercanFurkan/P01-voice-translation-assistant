@@ -51,9 +51,32 @@ export function classifySmtpError(err: unknown): EmailSendError {
   return new EmailSendError(true, code);
 }
 
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
+
+/**
+ * Transport options for an SMTP URL. `smtps:` is TLS from the start; `smtp:` must upgrade with STARTTLS (`requireTLS`)
+ * before any AUTH, so credentials never cross the network in clear text. Plain SMTP is only allowed to loopback (dev, tests).
+ */
+export function smtpTransportOptions(smtpUrl: string, timeout: number): Record<string, unknown> {
+  const url = new URL(smtpUrl);
+  const secure = url.protocol === 'smtps:';
+  const loopback = LOOPBACK_HOSTS.has(url.hostname);
+  return {
+    host: url.hostname.replace(/^\[|\]$/g, ''),
+    port: url.port !== '' ? Number(url.port) : secure ? 465 : 587,
+    ...(url.username !== '' ? { auth: { user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) } } : {}),
+    connectionTimeout: timeout,
+    greetingTimeout: timeout,
+    socketTimeout: timeout * 3,
+    ...(secure ? { secure: true } : loopback ? {} : { secure: false, requireTLS: true }),
+  };
+}
+
 export interface SmtpOptions {
   /** Connection, greeting and socket timeouts (ms). Default 10 s. */
   timeoutMs?: number;
+  /** Tests only: merged over the transport options (e.g. to reach a local fake for a non-loopback URL). */
+  transportOverrides?: Record<string, unknown>;
 }
 
 /** SMTP through nodemailer. `smtpUrl` carries the credentials and is never logged. */
@@ -62,7 +85,7 @@ export class SmtpEmailSender implements EmailSender {
 
   constructor(smtpUrl: string, options: SmtpOptions = {}) {
     const timeout = options.timeoutMs ?? 10_000;
-    this.transport = createTransport({ url: smtpUrl, connectionTimeout: timeout, greetingTimeout: timeout, socketTimeout: timeout * 3 });
+    this.transport = createTransport({ ...smtpTransportOptions(smtpUrl, timeout), ...options.transportOverrides });
   }
 
   async send(mail: OutgoingEmail): Promise<void> {

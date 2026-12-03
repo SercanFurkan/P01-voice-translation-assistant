@@ -106,7 +106,9 @@ function notesText(b: ExportNotesBlock): string[] {
 export function renderEmail(input: EmailContentInput): EmailContent {
   const s = emailStrings(input.lang);
   const { doc } = input;
-  const subject = input.subject ?? s.subject(doc.title);
+  // The title comes from the notes generator: never let it break the header (CR/LF, control characters, line separators).
+  const cleanTitle = doc.title.replace(new RegExp('[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+', 'g'), ' ').replace(/\s+/g, ' ').trim();
+  const subject = input.subject ?? s.subject(cleanTitle.slice(0, 150));
   const footerLines = [s.sentBy(input.ownerName), s.consent(input.noticeVersion)];
 
   const html = [

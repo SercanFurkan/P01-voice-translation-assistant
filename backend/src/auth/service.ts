@@ -135,12 +135,12 @@ export class AuthService {
     }
   }
 
-  /** The user of a session cookie value, or null (unknown, idle too long, or past its absolute expiry). */
   /** Display name of an account (email footer), or null. */
   nameOf(userId: string): string | null {
     return this.store.findUserById(userId)?.name ?? null;
   }
 
+  /** The user of a session cookie value, or null (unknown, idle too long, or past its absolute expiry). */
   userFromSession(sessionToken: string | undefined): AuthUser | null {
     if (!sessionToken) return null;
     const hash = sha256(sessionToken);
