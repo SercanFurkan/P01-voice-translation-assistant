@@ -112,6 +112,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.integrationEndpoints ? { endpoints: options.integrationEndpoints } : {}),
     ...(options.integrationsNow ? { now: options.integrationsNow } : {}),
   });
+  if (config.sharing.emailDisabledReason) log.warn(`email disabled: ${config.sharing.emailDisabledReason}`);
   if (!config.integrations.enabled) log.warn(`integrations disabled: ${config.integrations.disabledReason}`);
   const share = new ShareService({
     db,
@@ -120,6 +121,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     config,
     exports,
     auth,
+    findSession: (id) => sessions.find(id),
     emailSender: options.emailSender ?? (config.sharing.emailEnabled ? new SmtpEmailSender(config.sharing.smtpUrl!) : null),
     now: options.integrationsNow ?? Date.now,
     sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),

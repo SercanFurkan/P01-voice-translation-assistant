@@ -172,6 +172,9 @@ function parseEmail(env: Env): Pick<SharingConfig, 'emailEnabled' | 'emailDisabl
   try {
     const u = new URL(smtpUrl);
     if ((u.protocol !== 'smtp:' && u.protocol !== 'smtps:') || u.hostname === '') return off('SMTP_URL is not a valid smtp(s) URL');
+    // Credentials are decoded when the transport is built: a bad escape (`%ZZ`) must disable email here, not crash later.
+    decodeURIComponent(u.username);
+    decodeURIComponent(u.password);
   } catch {
     return off('SMTP_URL is not a valid smtp(s) URL');
   }
