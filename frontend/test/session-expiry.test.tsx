@@ -3,6 +3,7 @@ import { RouterProvider } from 'react-router';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiAuthService } from '../src/auth/api-auth';
 import { AuthError } from '../src/auth/auth-service';
+import { apiFetch } from '../src/net/http';
 import { ApiClient } from '../src/net/api';
 import { createPairingApi } from '../src/net/pairing';
 import { createAppRouter } from '../src/router';
@@ -170,6 +171,31 @@ describe('expired session', () => {
     await screen.findByRole('heading', { name: 'Connect the extension' });
     b.loggedIn = false;
     await expect(createPairingApi().claim('pair-1', 'K7M2QX')).resolves.toEqual({ ok: false, reason: 'unauthenticated' });
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
+  });
+
+  it('a 401 for a request that began before a re-login does not log the new session out', async () => {
+    const b = installBackend({ loggedIn: true, users: new Map([['ana@example.com', 'correct horse']]) });
+    const router = mount('/app');
+    await screen.findByRole('button', { name: /Ana Kaya/ });
+    // A slow request starts under the old session ...
+    let release!: (r: Response) => void;
+    const slow = new Promise<Response>((resolve) => (release = resolve));
+    const inner = globalThis.fetch;
+    vi.stubGlobal('fetch', vi.fn((input: string, init?: RequestInit) => (input === '/api/slow' ? slow : inner(input, init))));
+    const pending = apiFetch('/api/slow');
+    // ... the user logs in again (epoch bump) ...
+    const { bumpAuthEpoch } = await import('../src/net/http');
+    bumpAuthEpoch();
+    // ... and the old request finally answers 401.
+    release(err(401, 'UNAUTHENTICATED'));
+    await pending;
+    await new Promise((r) => setTimeout(r, 20));
+    expect(router.state.location.pathname).toBe('/app');
+    expect(b.loggedIn).toBe(true);
+    // A request started after the bump still logs out.
+    b.loggedIn = false;
+    await apiFetch('/api/sessions/s1');
     await waitFor(() => expect(router.state.location.pathname).toBe('/login'));
   });
 
