@@ -27,7 +27,7 @@ export interface CaptureHandlers {
 export interface MeetingServices {
   api: Pick<ApiClient, 'getConfig' | 'getSession' | 'getNotes' | 'requestNotes' | 'requestNotesLanguage'>;
   /** Speaker routes (rename, merge, list). */
-  speakers: SpeakersApi;
+  speakers: Pick<SpeakersApi, 'list' | 'rename' | 'merge'>;
   browser: BrowserSupport;
   createClient(options: { resumeGraceMs?: number; protocolVersion?: ProtocolVersion }): SessionClient;
   createCapture(handlers: CaptureHandlers): AudioCaptureLike;
@@ -37,7 +37,7 @@ export function createDefaultServices(): MeetingServices {
   const api = new ApiClient();
   return {
     api,
-    speakers: new SpeakersApi(),
+    speakers: new SpeakersApi({}, api),
     browser: detectBrowser(),
     createClient: ({ resumeGraceMs, protocolVersion }) =>
       new SessionClient({ url: defaultWsUrl(), resumeGraceMs, protocolVersion }),
