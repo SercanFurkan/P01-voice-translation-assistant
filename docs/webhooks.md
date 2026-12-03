@@ -81,4 +81,4 @@ app.listen(3000);
 * `5xx`, `429` and timeouts are retried 3 times, after 1 s, 5 s and 30 s (a `Retry-After` of up to 30 s is honoured for `429`).
   Other `4xx` answers are final and not retried. **Redirects are not followed** (a `3xx` counts as a failure), so give Minuvo the final URL.
 * The URL must use `https` and resolve to a public address. Private, loopback, link-local and cloud-metadata addresses are refused.
-* A retry carries a new timestamp and signature. Make your handler idempotent: the same `notes.generatedAt` for the same `sessionId` is the same notes version.
+* A retry repeats the same body, timestamp and signature (all inside the 5-minute tolerance). Make your handler idempotent: the same `notes.generatedAt` for the same `sessionId` is the same notes version.
