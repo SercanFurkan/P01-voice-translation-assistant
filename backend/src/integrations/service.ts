@@ -219,11 +219,14 @@ export class IntegrationService {
           throw new IntegrationAuthError('needs_reauth');
         }
         throw err;
-      } finally {
-        this.refreshing.delete(key);
       }
     })();
+    // Registered after the task started and cleaned up on settle, so even a synchronous failure leaves nothing behind.
     this.refreshing.set(key, task);
+    const clear = (): void => {
+      if (this.refreshing.get(key) === task) this.refreshing.delete(key);
+    };
+    task.then(clear, clear);
     return task;
   }
 }
