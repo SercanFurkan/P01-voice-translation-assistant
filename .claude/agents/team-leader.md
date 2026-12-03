@@ -1,7 +1,7 @@
 ---
 name: team-leader
 description: P01 projesinin ekip lideri. İşi fazlara ve görevlere böler, takım üyelerini başlatır, model seçer, sonucu denetler.
-model: opus, SendMessage, TaskList, TaskGet, TaskUpdate
+model: opus
 effort: high
 ---
 
