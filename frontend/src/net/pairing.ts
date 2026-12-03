@@ -4,12 +4,12 @@
  * request body, never stored or logged.
  */
 import { API_PREFIX, type ExtensionPairClaimRequest } from '@p01/shared';
-import { apiFetch } from './http';
+import { apiFetch, readErrorCode, retryAfterSec } from './http';
 
 export const PAIRING_CODE_LENGTH = 6;
 /** Same alphabet as backend/src/auth/tokens.ts (no 0/O, 1/I/L). */
 export const PAIRING_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
-/** The backend deletes a pairing on the 5th wrong code. */
+/** The backend deletes a pairing on the 5th wrong code. Only used for a local, non-authoritative hint. */
 export const PAIRING_MAX_FAILED_ATTEMPTS = 5;
 
 /** Uppercases and drops everything but letters and digits ("abc-123" becomes "ABC123"), at most 6 characters. */
@@ -63,13 +63,7 @@ export function createPairingApi(fetchImpl: FetchLike = apiFetch, baseUrl = ''):
         return { ok: false, reason: 'network' };
       }
       if (response.ok) return { ok: true };
-      let serverCode: string | undefined;
-      try {
-        const data = (await response.json()) as { error?: { code?: unknown } };
-        if (typeof data.error?.code === 'string') serverCode = data.error.code;
-      } catch {
-        /* no JSON body */
-      }
+      const serverCode = await readErrorCode(response);
       switch (response.status) {
         case 400:
           return serverCode === 'INVALID_CREDENTIALS' ? { ok: false, reason: 'wrong-code' } : { ok: false, reason: 'invalid' };
@@ -81,10 +75,8 @@ export function createPairingApi(fetchImpl: FetchLike = apiFetch, baseUrl = ''):
           return { ok: false, reason: 'not-found' };
         case 409:
           return { ok: false, reason: 'already-used' };
-        case 429: {
-          const wait = Number(response.headers.get('retry-after'));
-          return { ok: false, reason: 'rate-limited', retryAfterSec: Number.isFinite(wait) && wait > 0 ? wait : undefined };
-        }
+        case 429:
+          return { ok: false, reason: 'rate-limited', retryAfterSec: retryAfterSec(response) };
         default:
           return { ok: false, reason: response.status >= 500 ? 'failed' : 'invalid' };
       }

@@ -14,6 +14,16 @@ export function onUnauthorized(listener: UnauthorizedListener): () => void {
   };
 }
 
+/**
+ * Bumped on every successful login/signup. A 401 whose request started before the bump belongs to
+ * the old session and must not log the new one out.
+ */
+let authEpoch = 0;
+
+export function bumpAuthEpoch(): void {
+  authEpoch += 1;
+}
+
 export function reportUnauthorized(): void {
   for (const listener of [...listeners]) listener();
 }
@@ -28,7 +38,24 @@ function isCredentialEndpoint(input: string): boolean {
 }
 
 export async function apiFetch(input: string, init?: RequestInit): Promise<Response> {
+  const epoch = authEpoch;
   const response = await fetch(input, init);
-  if (response.status === 401 && !isCredentialEndpoint(input)) reportUnauthorized();
+  if (response.status === 401 && !isCredentialEndpoint(input) && epoch === authEpoch) reportUnauthorized();
   return response;
+}
+
+/** The backend's `error.code` from a JSON error body, or undefined when there is none. */
+export async function readErrorCode(response: Response): Promise<string | undefined> {
+  try {
+    const data = (await response.json()) as { error?: { code?: unknown } };
+    return typeof data.error?.code === 'string' ? data.error.code : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Seconds from a Retry-After header, or undefined when missing or not a positive number. */
+export function retryAfterSec(response: Response): number | undefined {
+  const wait = Number(response.headers.get('retry-after'));
+  return Number.isFinite(wait) && wait > 0 ? wait : undefined;
 }

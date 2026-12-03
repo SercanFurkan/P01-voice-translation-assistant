@@ -1,6 +1,6 @@
 /** Real accounts through the backend contract (docs/ARCHITECTURE.md §14). */
 import { copy } from '../copy/copy';
-import { apiFetch } from '../net/http';
+import { apiFetch, readErrorCode, retryAfterSec } from '../net/http';
 import {
   AuthError,
   type AuthErrorCode,
@@ -12,16 +12,18 @@ import {
 
 export interface ApiAuthOptions {
   baseUrl?: string;
-  fetch?: typeof fetch;
+  fetch?: FetchFn;
 }
+
+type FetchFn = (input: string, init?: RequestInit) => Promise<Response>;
 
 export class ApiAuthService implements AuthService {
   private readonly baseUrl: string;
-  private readonly fetchFn: typeof fetch;
+  private readonly fetchFn: FetchFn;
 
   constructor(options: ApiAuthOptions = {}) {
     this.baseUrl = options.baseUrl ?? '';
-    this.fetchFn = options.fetch ?? (apiFetch as typeof fetch);
+    this.fetchFn = options.fetch ?? apiFetch;
   }
 
   async me(): Promise<User | null> {
@@ -63,23 +65,14 @@ export class ApiAuthService implements AuthService {
 
   /** Maps the backend's error code (status as fallback) to a user-facing AuthError. */
   private async failure(response: Response): Promise<AuthError> {
-    let serverCode: string | undefined;
-    try {
-      const data = (await response.json()) as { error?: { code?: unknown } };
-      if (typeof data.error?.code === 'string') serverCode = data.error.code;
-    } catch {
-      /* no JSON body: fall back to the status */
-    }
-    const code = codeFor(serverCode, response.status);
+    const code = codeFor(await readErrorCode(response), response.status);
     switch (code) {
       case 'EMAIL_TAKEN':
         return new AuthError(code, copy.authErrors.emailTaken, 'email');
       case 'INVALID_CREDENTIALS':
         return new AuthError(code, copy.authErrors.invalidCredentials);
-      case 'RATE_LIMITED': {
-        const wait = Number(response.headers.get('retry-after'));
-        return new AuthError(code, copy.authErrors.rateLimited(Number.isFinite(wait) && wait > 0 ? wait : undefined));
-      }
+      case 'RATE_LIMITED':
+        return new AuthError(code, copy.authErrors.rateLimited(retryAfterSec(response)));
       case 'UNAUTHENTICATED':
         return new AuthError(code, copy.authErrors.unauthenticated);
       case 'INVALID_INPUT':
