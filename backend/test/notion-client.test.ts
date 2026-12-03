@@ -57,15 +57,15 @@ describe('NotionClient', () => {
 
   it('creates, then appends the remaining chunks in order, toggle overflow to the toggle id', async () => {
     const { client } = await setup();
-    h.fakes.notion.on('PATCH', '/v1/blocks/aaaaaaaa-0000-0000-0000-000000000001/children', { json: { results: [{ id: 'toggle-id-9' }] } });
-    h.fakes.notion.on('PATCH', '/v1/blocks/toggle-id-9/children', { json: { results: [] } });
+    h.fakes.notion.on('PATCH', '/v1/blocks/aaaaaaaa-0000-0000-0000-000000000001/children', { json: { results: [{ id: 'cccccccc-0000-0000-0000-000000000009', type: 'toggle' }] } });
+    h.fakes.notion.on('PATCH', '/v1/blocks/cccccccc-0000-0000-0000-000000000009/children', { json: { results: [] } });
     await client.exportDocument(doc(manySegments(250)), PARENT);
     const calls = h.fakes.notion.requests.filter((r) => r.path.startsWith('/v1/pages') || r.path.startsWith('/v1/blocks'));
     expect(calls.map((r) => `${r.method} ${r.path}`)).toEqual([
       'POST /v1/pages',
       'PATCH /v1/blocks/aaaaaaaa-0000-0000-0000-000000000001/children',
-      'PATCH /v1/blocks/toggle-id-9/children',
-      'PATCH /v1/blocks/toggle-id-9/children',
+      'PATCH /v1/blocks/cccccccc-0000-0000-0000-000000000009/children',
+      'PATCH /v1/blocks/cccccccc-0000-0000-0000-000000000009/children',
     ]);
     expect(calls[0]!.json().children.every((b: { type: string }) => b.type !== 'toggle')).toBe(true);
     const toggleHead = calls[1]!.json().children;
@@ -79,7 +79,7 @@ describe('NotionClient', () => {
   it('honours Retry-After on 429 (fake sleep records the wait), then succeeds', async () => {
     const { client, sleeps } = await setup();
     let n = 0;
-    h.fakes.notion.on('POST', '/v1/pages', () => (++n === 1 ? { status: 429, headers: { 'Retry-After': '3' } } : { json: { id: 'p1', url: 'https://notion.so/p1' } }));
+    h.fakes.notion.on('POST', '/v1/pages', () => (++n === 1 ? { status: 429, headers: { 'Retry-After': '3' } } : { json: { id: 'aaaaaaaa-0000-0000-0000-0000000000a1', url: 'https://notion.so/p1' } }));
     expect((await client.exportDocument(doc(), PARENT)).url).toBe('https://notion.so/p1');
     expect(sleeps).toEqual([3000]);
     expect(n).toBe(2);
@@ -124,7 +124,7 @@ describe('NotionClient', () => {
       req.json().grant_type === 'refresh_token' ? { json: { access_token: 'notion-access-2', refresh_token: 'notion-refresh-2' } } : { json: {} },
     );
     h.fakes.notion.on('POST', '/v1/pages', (req) =>
-      req.headers.authorization === 'Bearer notion-access-2' ? { json: { id: 'p1', url: 'https://notion.so/p1' } } : { status: 401 },
+      req.headers.authorization === 'Bearer notion-access-2' ? { json: { id: 'aaaaaaaa-0000-0000-0000-0000000000a1', url: 'https://notion.so/p1' } } : { status: 401 },
     );
     expect((await client.exportDocument(doc(), PARENT)).url).toBe('https://notion.so/p1');
     const refresh = h.fakes.notion.requests.filter((r) => r.path === '/v1/oauth/token').at(-1)!;
@@ -184,5 +184,63 @@ describe('Throttle', () => {
     now += 1000;
     await t.wait();
     expect(sleeps).toHaveLength(2);
+  });
+});
+
+describe('NotionClient: response hardening and Retry-After cap', () => {
+  const PAGE_ID = 'aaaaaaaa-0000-0000-0000-000000000001';
+
+  it('Retry-After above the cap (86400, an HTTP date, garbage) never sleeps long: capped failure or default wait', async () => {
+    const { client, sleeps } = await setup();
+    h.fakes.notion.on('POST', '/v1/pages', { status: 429, headers: { 'Retry-After': '86400' } });
+    expect(await failure(client.exportDocument(doc(), PARENT))).toMatchObject({ code: 'EXPORT_FAILED', retryable: true, httpStatus: 429 });
+    expect(sleeps).toEqual([]);
+    expect(h.fakes.notion.count('POST', '/v1/pages')).toBe(1);
+
+    const future = new Date(Date.now() + 3_600_000).toUTCString();
+    h.fakes.notion.on('POST', '/v1/pages', { status: 429, headers: { 'Retry-After': future } });
+    expect(await failure(client.exportDocument(doc(), PARENT))).toMatchObject({ retryable: true, httpStatus: 429 });
+    expect(sleeps).toEqual([]);
+
+    h.fakes.notion.on('POST', '/v1/pages', { status: 429, headers: { 'Retry-After': 'soon-ish' } });
+    await failure(client.exportDocument(doc(), PARENT));
+    expect(sleeps).toEqual([1000, 1000]);
+    expect(Math.max(...sleeps)).toBeLessThanOrEqual(30_000);
+  });
+
+  it('Retry-After exactly at the cap is honoured', async () => {
+    const { client, sleeps } = await setup();
+    let n = 0;
+    h.fakes.notion.on('POST', '/v1/pages', () => (++n === 1 ? { status: 429, headers: { 'Retry-After': '30' } } : { json: { id: PAGE_ID, url: 'https://notion.so/p' } }));
+    await client.exportDocument(doc(), PARENT);
+    expect(sleeps).toEqual([30_000]);
+  });
+
+  it('page ids from responses must be UUIDs before they go into a URL path', async () => {
+    const { client } = await setup();
+    h.fakes.notion.on('POST', '/v1/pages', { json: { id: '../../v1/users/me', url: 'https://notion.so/p' } });
+    expect(await failure(client.exportDocument(doc(), PARENT))).toMatchObject({ code: 'EXPORT_FAILED' });
+    expect(h.fakes.notion.requests.some((r) => r.method === 'PATCH')).toBe(false);
+  });
+
+  it('result urls must be https', async () => {
+    const { client } = await setup();
+    for (const url of ['javascript:alert(1)', 'http://notion.so/p', 'not a url', 42]) {
+      h.fakes.notion.on('POST', '/v1/pages', { json: { id: PAGE_ID, url } });
+      expect(await failure(client.exportDocument(doc(), PARENT))).toMatchObject({ code: 'EXPORT_FAILED' });
+    }
+  });
+
+  it('the toggle id comes from the LAST appended result and must be a toggle', async () => {
+    const { client } = await setup();
+    const TOGGLE = 'cccccccc-0000-0000-0000-000000000009';
+    const path = `/v1/blocks/${PAGE_ID}/children`;
+    h.fakes.notion.on('PATCH', path, { json: { results: [{ id: PAGE_ID, type: 'paragraph' }, { id: TOGGLE, type: 'toggle' }] } });
+    h.fakes.notion.on('PATCH', `/v1/blocks/${TOGGLE}/children`, { json: { results: [] } });
+    await client.exportDocument(doc(manySegments(250)), PARENT);
+    expect(h.fakes.notion.count('PATCH', `/v1/blocks/${TOGGLE}/children`)).toBe(2);
+
+    h.fakes.notion.on('PATCH', path, { json: { results: [{ id: TOGGLE, type: 'paragraph' }] } });
+    expect(await failure(client.exportDocument(doc(manySegments(250)), PARENT))).toMatchObject({ code: 'EXPORT_FAILED' });
   });
 });

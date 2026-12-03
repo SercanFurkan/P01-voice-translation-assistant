@@ -164,6 +164,19 @@ describe('integrations config (ARCHITECTURE §18.2)', () => {
     expect(c.disabledReason).toBe('OAUTH_REDIRECT_BASE_URL missing');
   });
 
+  it.each(['not a url', 'ftp://x.example', 'localhost:8787', '//x'])('an invalid OAUTH_REDIRECT_BASE_URL (%s) disables integrations and names the variable only', (bad) => {
+    const c = parseConfig({ TOKEN_ENCRYPTION_KEY: key64, OAUTH_REDIRECT_BASE_URL: bad }).integrations;
+    expect(c.enabled).toBe(false);
+    expect(c.disabledReason).toBe('OAUTH_REDIRECT_BASE_URL is not a valid http(s) URL');
+    expect(c.disabledReason).not.toContain(bad);
+  });
+
+  it('an invalid PUBLIC_BASE_URL used as the fallback names PUBLIC_BASE_URL', () => {
+    const c = parseConfig({ TOKEN_ENCRYPTION_KEY: key64, PUBLIC_BASE_URL: 'nope' }).integrations;
+    expect(c.enabled).toBe(false);
+    expect(c.disabledReason).toBe('PUBLIC_BASE_URL is not a valid http(s) URL');
+  });
+
   it('a provider is available only with both client id and secret', () => {
     const c = parseConfig({ NOTION_CLIENT_ID: 'id', GOOGLE_OAUTH_CLIENT_ID: 'g', GOOGLE_OAUTH_CLIENT_SECRET: 's' }).integrations;
     expect(c.notion).toBeNull();

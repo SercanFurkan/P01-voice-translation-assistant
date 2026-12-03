@@ -107,6 +107,10 @@ export function registerExportJobRoutes(router: Router): void {
     }
 
     const { integrations } = ctx.app;
+    if (!integrations.provider(destination)) {
+      sendApiError(ctx.res, 503, 'INTERNAL_ERROR', 'This integration is not configured on this server.', false);
+      return;
+    }
     const connection = integrations.store.find(user.id, destination);
     if (!connection) {
       sendApiError(ctx.res, 409, 'INTEGRATION_NOT_CONNECTED', 'Connect the integration first.');

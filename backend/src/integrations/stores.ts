@@ -59,13 +59,23 @@ export class IntegrationStore {
       .run(randomUUID(), input.userId, input.provider, input.tokenCiphertext, input.scopes.join(' '), input.accountLabel, input.now, input.now);
   }
 
-  /** Replace only the ciphertext (token refresh). */
-  updateCiphertext(userId: string, provider: IntegrationProvider, tokenCiphertext: string, now: number): void {
-    this.db.prepare('UPDATE integrations SET token_ciphertext = ?, updated_at = ? WHERE user_id = ? AND provider = ?').run(tokenCiphertext, now, userId, provider);
+  /** Compare-and-swap: replace the ciphertext only if it still equals `expected` (a reconnect in between wins). */
+  updateCiphertext(userId: string, provider: IntegrationProvider, tokenCiphertext: string, expected: string, now: number): boolean {
+    const res = this.db
+      .prepare('UPDATE integrations SET token_ciphertext = ?, updated_at = ? WHERE user_id = ? AND provider = ? AND token_ciphertext = ?')
+      .run(tokenCiphertext, now, userId, provider, expected);
+    return Number(res.changes) > 0;
   }
 
-  setStatus(userId: string, provider: IntegrationProvider, status: IntegrationStatus, now: number): void {
-    this.db.prepare('UPDATE integrations SET status = ?, updated_at = ? WHERE user_id = ? AND provider = ?').run(status, now, userId, provider);
+  /** With `expectedCiphertext` the status only changes while the row still holds that ciphertext. */
+  setStatus(userId: string, provider: IntegrationProvider, status: IntegrationStatus, now: number, expectedCiphertext?: string): boolean {
+    const res =
+      expectedCiphertext === undefined
+        ? this.db.prepare('UPDATE integrations SET status = ?, updated_at = ? WHERE user_id = ? AND provider = ?').run(status, now, userId, provider)
+        : this.db
+            .prepare('UPDATE integrations SET status = ?, updated_at = ? WHERE user_id = ? AND provider = ? AND token_ciphertext = ?')
+            .run(status, now, userId, provider, expectedCiphertext);
+    return Number(res.changes) > 0;
   }
 
   delete(userId: string, provider: IntegrationProvider): void {

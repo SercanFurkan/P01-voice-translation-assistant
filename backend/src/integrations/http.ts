@@ -1,5 +1,5 @@
 import { authFailed, ExportError } from './errors';
-import { IntegrationAuthError } from './service';
+import { IntegrationAuthError, ProviderNotConfiguredError } from './service';
 import { ProviderHttpError } from './providers/types';
 
 export const sleepMs = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -36,15 +36,43 @@ export interface RetryDeps {
   timeoutMs?: number;
   /** Attempts per request including the first. Default 3. */
   maxAttempts?: number;
+  /** Provider-specific: a 403 that really is a rate limit (treated like 429). Reads the response body itself. */
+  isRateLimited403?: (res: Response) => Promise<boolean>;
 }
+
+/** Longest `Retry-After` wait a job accepts; a larger request fails the job (retryable) instead of sleeping. */
+export const MAX_RETRY_AFTER_MS = 30_000;
 
 const BACKOFF_BASE_MS = 1000;
 const DEFAULT_RETRY_AFTER_MS = 1000;
 
+/** Wait asked for by `Retry-After` (delta-seconds or HTTP-date); 1 s when absent or unparseable. */
 function retryAfterMs(res: Response): number {
-  const raw = res.headers.get('retry-after');
-  const seconds = raw === null ? NaN : Number(raw);
-  return Number.isFinite(seconds) && seconds >= 0 ? Math.ceil(seconds * 1000) : DEFAULT_RETRY_AFTER_MS;
+  const raw = res.headers.get('retry-after')?.trim();
+  if (!raw) return DEFAULT_RETRY_AFTER_MS;
+  if (/^\d+(\.\d+)?$/.test(raw)) return Math.ceil(Number(raw) * 1000);
+  const date = Date.parse(raw);
+  if (Number.isNaN(date)) return DEFAULT_RETRY_AFTER_MS;
+  return Math.max(0, date - Date.now());
+}
+
+/** Reads at most `maxBytes` of a response body as text (the rest is dropped). */
+export async function readBodyCapped(res: Response, maxBytes = 64 * 1024): Promise<string> {
+  const reader = res.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    while (size < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      chunks.push(value);
+      size += value.length;
+    }
+  } finally {
+    await reader.cancel().catch(() => undefined);
+  }
+  return Buffer.concat(chunks).subarray(0, maxBytes).toString('utf8');
 }
 
 async function accessToken(tokens: TokenAccess, force: boolean): Promise<string> {
@@ -52,6 +80,7 @@ async function accessToken(tokens: TokenAccess, force: boolean): Promise<string>
     return await tokens.get(force);
   } catch (err) {
     if (err instanceof IntegrationAuthError) throw authFailed();
+    if (err instanceof ProviderNotConfiguredError) throw new ExportError('EXPORT_FAILED', 'This integration is not configured on this server.', false);
     if (err instanceof ProviderHttpError) throw new ExportError('EXPORT_FAILED', 'The provider could not renew the access token.', true, err.status || undefined);
     throw err;
   }
@@ -77,6 +106,8 @@ export async function callWithRetry(deps: RetryDeps, tokens: TokenAccess, send: 
     }
     if (res?.ok) return res;
     const status = res?.status ?? 0;
+    let rateLimited403 = false;
+    if (res && status === 403 && deps.isRateLimited403) rateLimited403 = await deps.isRateLimited403(res).catch(() => false);
     lastStatus = status;
     if (res) await res.body?.cancel().catch(() => undefined);
 
@@ -89,10 +120,15 @@ export async function callWithRetry(deps: RetryDeps, tokens: TokenAccess, send: 
       token = await accessToken(tokens, true);
       continue; // the renewal retry does not use up an attempt
     }
-    const transient = status === 0 || status === 429 || status >= 500;
+    const transient = status === 0 || status === 429 || status >= 500 || rateLimited403;
     if (!transient) throw new ExportError('EXPORT_FAILED', `The provider rejected the request (HTTP ${status}).`, false, status);
     if (attempt === maxAttempts) break;
-    await deps.sleep(status === 429 && res ? retryAfterMs(res) : BACKOFF_BASE_MS * 2 ** (attempt - 1));
+    let wait = BACKOFF_BASE_MS * 2 ** (attempt - 1);
+    if (status === 429 && res) {
+      wait = retryAfterMs(res);
+      if (wait > MAX_RETRY_AFTER_MS) throw new ExportError('EXPORT_FAILED', 'The provider asked to wait too long. Try again later.', true, 429);
+    }
+    await deps.sleep(wait);
     attempt++;
   }
   throw new ExportError('EXPORT_FAILED', lastStatus === 0 ? 'The provider could not be reached.' : `The provider kept failing (HTTP ${lastStatus}).`, true, lastStatus || undefined);

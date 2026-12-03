@@ -1,8 +1,8 @@
 import { randomBytes } from 'node:crypto';
 import type { ExportDocument } from '../../export/doc-model';
 import { renderExportHtml } from '../../export/html/render';
-import { callWithRetry, type RetryDeps, type TokenAccess } from '../http';
-import { ExportError } from '../errors';
+import { callWithRetry, readBodyCapped, type RetryDeps, type TokenAccess } from '../http';
+import { httpsUrlOrThrow } from '../errors';
 
 export const GOOGLE_DOC_MIME = 'application/vnd.google-apps.document';
 
@@ -46,6 +46,18 @@ export interface GoogleDocsClientOptions {
   retry: RetryDeps;
 }
 
+const RATE_LIMIT_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded']);
+
+/** A Drive 403 whose error reason says "rate limit" (only the reason is read from the body, never logged). */
+export async function isDriveRateLimit(res: Response): Promise<boolean> {
+  try {
+    const body = JSON.parse(await readBodyCapped(res)) as { error?: { errors?: Array<{ reason?: unknown }>; status?: unknown } };
+    return (body.error?.errors ?? []).some((e) => typeof e.reason === 'string' && RATE_LIMIT_REASONS.has(e.reason));
+  } catch {
+    return false;
+  }
+}
+
 export class GoogleDocsClient {
   constructor(private readonly options: GoogleDocsClientOptions) {}
 
@@ -56,7 +68,7 @@ export class GoogleDocsClient {
       ...(input.folderId ? { folderId: input.folderId } : {}),
       html: Buffer.from(renderExportHtml(doc), 'utf8'),
     });
-    const res = await callWithRetry(this.options.retry, this.options.tokens, (token, signal) =>
+    const res = await callWithRetry({ isRateLimited403: isDriveRateLimit, ...this.options.retry }, this.options.tokens, (token, signal) =>
       fetch(`${this.options.uploadUrl}?uploadType=multipart&fields=id,webViewLink`, {
         method: 'POST',
         signal,
@@ -70,7 +82,6 @@ export class GoogleDocsClient {
     } catch {
       url = undefined;
     }
-    if (typeof url !== 'string') throw new ExportError('EXPORT_FAILED', 'The provider answered with an unexpected body.', true);
-    return { url };
+    return { url: httpsUrlOrThrow(url) };
   }
 }

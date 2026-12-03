@@ -5,7 +5,7 @@ import { startTestApp } from './helpers/app';
 import { post, signup, type Account } from './helpers/auth';
 import { createFakeServices, FakeNotesGenerator, FakeNotesTranslator, fakeNotes } from './helpers/fake-services';
 import { CapturingSink, FakeStt, tick } from './helpers/fakes';
-import { bootIntegrations, connect, get, startConnect, stopIntegrations, TEST_KEY, type IntegrationHarness } from './helpers/integrations';
+import { bootIntegrations, connect, get, login, startConnect, stopIntegrations, TEST_KEY, type IntegrationHarness } from './helpers/integrations';
 import { TestClient, startMessage } from './helpers/ws-client';
 
 let h: IntegrationHarness;
@@ -367,5 +367,54 @@ describe('logging (§18.8)', () => {
       );
     }
     expect(jobLines.filter((l) => l.status === 'failed')).toEqual([expect.objectContaining({ errorCode: 'EXPORT_FAILED', httpStatus: 500 })]);
+  });
+});
+
+describe('review fixes', () => {
+  it('503 when the provider of a connected row is not configured any more', async () => {
+    const { stt, ana, base } = await boot();
+    const id = await meeting(stt, ana);
+    await connect(base, 'notion', ana.cookie);
+    await h.app.close();
+    const dataDir = h.app.config.dataDir;
+    // same database, key present, but the Notion credentials were removed
+    const third = await startTestApp({ MOCK_MODE: 'true', DATA_DIR: dataDir, TOKEN_ENCRYPTION_KEY: TEST_KEY, OAUTH_REDIRECT_BASE_URL: 'http://localhost:8787' });
+    try {
+      const cookie = await login(third.url, 'ana@example.com');
+      const res = await exportReq(third.url, id, 'notion', cookie);
+      expect(res.status).toBe(503);
+      const ctx = third.context.integrations;
+      expect(ctx.provider('notion')).toBeNull();
+      await expect(ctx.accessToken(ana.user.id, 'notion', { forceRefresh: true })).rejects.toMatchObject({ name: 'ProviderNotConfiguredError' });
+    } finally {
+      await third.close();
+    }
+  });
+
+  it('an unexpected error is logged as {jobId, errName} only and fails the job retryable', async () => {
+    const { stt, ana, base } = await boot();
+    const id = await meeting(stt, ana);
+    await connect(base, 'google-docs', ana.cookie);
+    h.logLines.length = 0;
+    const jobs = h.app.context.integrations.jobs as unknown as { options: { findSession: (id: string) => Promise<never> } };
+    jobs.options.findSession = async () => {
+      throw new TypeError('boom ' + SENTENCE);
+    };
+    const { jobId } = (await (await exportReq(base, id, 'google-docs', ana.cookie)).json()) as { jobId: string };
+    const job = await finished(base, jobId, ana.cookie);
+    expect(job.error).toMatchObject({ code: 'EXPORT_FAILED', retryable: true });
+    const line = h.logLines.map((l) => JSON.parse(l) as Record<string, unknown>).find((l) => l.msg === 'export job failed unexpectedly')!;
+    expect(line).toMatchObject({ level: 'error', jobId, errName: 'TypeError' });
+    expect(h.logLines.join('\n')).not.toContain('boom');
+    expect(h.logLines.join('\n')).not.toContain(SENTENCE);
+  });
+
+  it('the per-user Notion throttle is dropped once the user has no running job', async () => {
+    const { stt, ana, base } = await boot();
+    const id = await meeting(stt, ana);
+    await connect(base, 'notion', ana.cookie);
+    await exportReq(base, id, 'notion', ana.cookie, { parentPageId: PARENT });
+    await h.app.context.integrations.jobs.whenIdle();
+    expect(h.app.context.integrations.jobs.throttleCount).toBe(0);
   });
 });

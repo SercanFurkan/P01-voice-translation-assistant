@@ -178,6 +178,30 @@ function bigToggle(): NotionBlock {
   return { object: 'block', type: 'toggle', toggle: { rich_text: [], children: Array.from({ length: 100 }, (_, i) => child(i)) } };
 }
 
+describe('control-character payloads (JSON escapes grow 6×)', () => {
+  it('a 100 × 2000 "\\u0001" paragraph is split by size: every request < 450 KB, no non-toggle block has a toggle key', () => {
+    const nasty = '\u0001'.repeat(2000 * 100);
+    const view = sampleView({ segments: [{ ...sampleView().segments[0]!, text: nasty, translation: null }] });
+    const { blocks } = page(view, 'all', ['transcript']);
+    const chunks = chunkBlocks(blocks);
+    for (const c of chunks) {
+      expect(bytes(c.blocks)).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+      for (const o of c.overflow ?? []) expect(bytes(o)).toBeLessThanOrEqual(MAX_PAYLOAD_BYTES);
+      for (const b of c.blocks) if (b.type !== 'toggle') expect(b).not.toHaveProperty('toggle');
+    }
+    const all = JSON.stringify(blocks);
+    expect(all.length).toBeGreaterThan(MAX_PAYLOAD_BYTES);
+    expect(chunks.flatMap((c) => c.blocks).length + chunks.flatMap((c) => c.overflow ?? []).length).toBeGreaterThan(0);
+  });
+
+  it('an oversized non-toggle block is kept as it is, without a toggle key', () => {
+    const wide: NotionBlock = { object: 'block', type: 'paragraph', paragraph: { rich_text: Array.from({ length: 100 }, () => ({ type: 'text', text: { content: '\u0001'.repeat(2000) } })) } };
+    const chunks = chunkBlocks([para('a'), wide, para('b')]);
+    expect(chunks.flatMap((c) => c.blocks).every((b) => !('toggle' in b))).toBe(true);
+    expect(chunks.flatMap((c) => c.blocks)).toHaveLength(3);
+  });
+});
+
 describe('normalizePageId', () => {
   it('accepts 32 hex with or without dashes and returns the dashed lower-case form', () => {
     expect(normalizePageId('0123456789ABCDEF0123456789abcdef')).toBe('01234567-89ab-cdef-0123-456789abcdef');

@@ -150,15 +150,29 @@ const DISABLED_INTEGRATIONS: IntegrationsConfig = {
   google: null,
 };
 
+function isHttpUrl(value: string): boolean {
+  try {
+    const u = new URL(value);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && u.host !== '';
+  } catch {
+    return false;
+  }
+}
+
 function parseIntegrations(env: Env, publicBaseUrl: string | null): IntegrationsConfig {
   const key = parseEncryptionKey(env.TOKEN_ENCRYPTION_KEY);
-  const base = blank(env.OAUTH_REDIRECT_BASE_URL) ? publicBaseUrl : env.OAUTH_REDIRECT_BASE_URL!.trim().replace(/\/+$/, '');
+  const explicit = !blank(env.OAUTH_REDIRECT_BASE_URL);
+  const base = explicit ? env.OAUTH_REDIRECT_BASE_URL!.trim().replace(/\/+$/, '') : publicBaseUrl;
   const pair = (id: string, secret: string): { clientId: string; clientSecret: string } | null =>
     blank(env[id]) || blank(env[secret]) ? null : { clientId: env[id]!.trim(), clientSecret: env[secret]!.trim() };
   const notion = pair('NOTION_CLIENT_ID', 'NOTION_CLIENT_SECRET');
   const google = pair('GOOGLE_OAUTH_CLIENT_ID', 'GOOGLE_OAUTH_CLIENT_SECRET');
   if (!key) return { ...DISABLED_INTEGRATIONS, disabledReason: 'TOKEN_ENCRYPTION_KEY missing or invalid', notion, google };
   if (!base) return { ...DISABLED_INTEGRATIONS, disabledReason: 'OAUTH_REDIRECT_BASE_URL missing', notion, google };
+  if (!isHttpUrl(base)) {
+    const name = explicit ? 'OAUTH_REDIRECT_BASE_URL' : 'PUBLIC_BASE_URL';
+    return { ...DISABLED_INTEGRATIONS, disabledReason: `${name} is not a valid http(s) URL`, notion, google };
+  }
   return { enabled: true, disabledReason: null, encryptionKey: key, redirectBaseUrl: base, notion, google };
 }
 

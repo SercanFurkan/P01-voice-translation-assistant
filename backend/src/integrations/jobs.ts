@@ -59,7 +59,8 @@ export function toExportJob(row: ExportJobRow): ExportJob {
 export class ExportJobRunner {
   private readonly queue: ExportJobParams[] = [];
   private active = 0;
-  private readonly throttles = new Map<string, Throttle>();
+  /** Notion throttle of a user, kept only while that user has a Notion job running. */
+  private readonly throttles = new Map<string, { throttle: Throttle; users: number }>();
   private readonly idle: Array<() => void> = [];
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -101,13 +102,24 @@ export class ExportJobRunner {
     }
   }
 
-  private throttleFor(userId: string): Throttle {
-    let t = this.throttles.get(userId);
-    if (!t) {
-      t = new Throttle(this.options.notionGapMs ?? 334, this.now, this.sleep);
-      this.throttles.set(userId, t);
+  private acquireThrottle(userId: string): Throttle {
+    let entry = this.throttles.get(userId);
+    if (!entry) {
+      entry = { throttle: new Throttle(this.options.notionGapMs ?? 334, this.now, this.sleep), users: 0 };
+      this.throttles.set(userId, entry);
     }
-    return t;
+    entry.users++;
+    return entry.throttle;
+  }
+
+  private releaseThrottle(userId: string): void {
+    const entry = this.throttles.get(userId);
+    if (entry && --entry.users <= 0) this.throttles.delete(userId);
+  }
+
+  /** Number of users with a live throttle (tests). */
+  get throttleCount(): number {
+    return this.throttles.size;
   }
 
   private async execute(p: ExportJobParams): Promise<{ url: string }> {
@@ -120,9 +132,13 @@ export class ExportJobRunner {
       const client = new NotionClient({
         apiBase: service.endpoints.notion.apiBase,
         tokens,
-        retry: { sleep: this.sleep, throttle: this.throttleFor(p.userId) },
+        retry: { sleep: this.sleep, throttle: this.acquireThrottle(p.userId) },
       });
-      return client.exportDocument(doc, p.parentPageId);
+      try {
+        return await client.exportDocument(doc, p.parentPageId);
+      } finally {
+        this.releaseThrottle(p.userId);
+      }
     }
     const client = new GoogleDocsClient({ uploadUrl: service.endpoints.google.uploadUrl, tokens, retry: { sleep: this.sleep } });
     return client.exportDocument(doc, { startedAt: view.startedAt, ...(p.folderId ? { folderId: p.folderId } : {}) });
@@ -139,8 +155,11 @@ export class ExportJobRunner {
       jobStore.markDone(p.jobId, url, this.now());
     } catch (err) {
       status = 'failed';
-      const error =
-        err instanceof ExportError ? err : new ExportError('EXPORT_FAILED', 'The export failed unexpectedly.', true);
+      if (!(err instanceof ExportError)) {
+        // Never the message: it could hold content, paths or provider text.
+        this.options.log.error('export job failed unexpectedly', { jobId: p.jobId, errName: err instanceof Error ? err.name : 'unknown' });
+      }
+      const error = err instanceof ExportError ? err : new ExportError('EXPORT_FAILED', 'The export failed unexpectedly.', true);
       errorCode = error.code;
       httpStatus = error.httpStatus;
       jobStore.markFailed(p.jobId, error.toInfo(), this.now());

@@ -1,7 +1,7 @@
 import type { ExportDocument } from '../../export/doc-model';
 import { NOTION_VERSION } from '../providers/notion';
 import { callWithRetry, type RetryDeps, type TokenAccess } from '../http';
-import { ExportError } from '../errors';
+import { ExportError, httpsUrlOrThrow } from '../errors';
 import { buildNotionBlocks, chunkBlocks, splitText, type NotionRichText } from './blocks';
 
 export interface NotionClientOptions {
@@ -15,6 +15,13 @@ export function normalizePageId(raw: string): string | null {
   if (!/^([0-9a-fA-F]{32}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$/.test(raw)) return null;
   const h = raw.replace(/-/g, '').toLowerCase();
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+/** An id from a provider response goes into URL paths: only the UUID form is accepted. */
+function responseId(value: unknown): string {
+  const id = typeof value === 'string' ? normalizePageId(value) : null;
+  if (!id) throw new ExportError('EXPORT_FAILED', 'The provider answered with an unexpected body.', true);
+  return id;
 }
 
 const NO_PAGE_SHARED = 'Share a Notion page with Minuvo first.';
@@ -60,15 +67,17 @@ export class NotionClient {
       properties: { title: { title } },
       ...(first ? { children: first.blocks } : {}),
     });
-    const pageId = created.id;
-    const url = created.url;
-    if (typeof pageId !== 'string' || typeof url !== 'string') throw new ExportError('EXPORT_FAILED', 'The provider answered with an unexpected body.', true);
+    const pageId = responseId(created.id);
+    const url = httpsUrlOrThrow(created.url);
 
     for (const chunk of chunks) {
       const appended = await this.request('PATCH', `/v1/blocks/${pageId}/children`, { children: chunk.blocks });
       if (!chunk.overflow) continue;
-      const toggleId = (appended.results as Array<{ id?: unknown }> | undefined)?.[0]?.id;
-      if (typeof toggleId !== 'string') throw new ExportError('EXPORT_FAILED', 'The provider answered with an unexpected body.', true);
+      // The appended toggle is the last result and must really be a toggle block.
+      const results = appended.results as Array<{ id?: unknown; type?: unknown }> | undefined;
+      const last = results?.[results.length - 1];
+      if (!last || last.type !== 'toggle') throw new ExportError('EXPORT_FAILED', 'The provider answered with an unexpected body.', true);
+      const toggleId = responseId(last.id);
       for (const children of chunk.overflow) await this.request('PATCH', `/v1/blocks/${toggleId}/children`, { children });
     }
     return { url };

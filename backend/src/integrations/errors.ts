@@ -18,3 +18,15 @@ export class ExportError extends Error {
 }
 
 export const authFailed = (): ExportError => new ExportError('INTEGRATION_AUTH_FAILED', 'The connection was rejected. Reconnect the integration.', false, 401);
+
+/** A result link is only trusted when it parses as an https URL (it is shown to the user as a link). */
+export function httpsUrlOrThrow(value: unknown): string {
+  if (typeof value === 'string') {
+    try {
+      if (new URL(value).protocol === 'https:') return value;
+    } catch {
+      /* fall through */
+    }
+  }
+  throw new ExportError('EXPORT_FAILED', 'The provider answered with an unexpected body.', true);
+}

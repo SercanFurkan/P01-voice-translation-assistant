@@ -7,6 +7,8 @@ export const MAX_CHILDREN_PER_REQUEST = 100;
 export const MAX_BLOCKS_PER_REQUEST = 1000;
 /** Real limit is 500 KB; chunks stay below this budget. */
 export const MAX_PAYLOAD_BYTES = 450 * 1024;
+/** A single text block stays well below the payload budget (room for its siblings and the request envelope). */
+export const MAX_BLOCK_BYTES = 200 * 1024;
 
 export interface NotionRichText {
   type: 'text';
@@ -53,7 +55,21 @@ type TextBlockType = 'paragraph' | 'heading_1' | 'heading_2' | 'bulleted_list_it
 function textBlocks(type: TextBlockType, text: string, extra: Record<string, unknown> = {}): NotionBlock[] {
   const parts = splitText(text);
   const groups: string[][] = [];
-  for (let i = 0; i < parts.length; i += MAX_RICH_TEXT_ITEMS) groups.push(parts.slice(i, i + MAX_RICH_TEXT_ITEMS));
+  // A new block starts every 100 rich-text items or when the serialized text would exceed the payload budget
+  // (JSON escapes make control characters up to 6 bytes each).
+  let group: string[] = [];
+  let bytes = 0;
+  for (const part of parts) {
+    const size = Buffer.byteLength(JSON.stringify(part), 'utf8') + 40;
+    if (group.length > 0 && (group.length >= MAX_RICH_TEXT_ITEMS || bytes + size > MAX_BLOCK_BYTES)) {
+      groups.push(group);
+      group = [];
+      bytes = 0;
+    }
+    group.push(part);
+    bytes += size;
+  }
+  if (group.length > 0) groups.push(group);
   if (groups.length === 0) groups.push([]);
   return groups.map((g) => ({ object: 'block', type, [type]: { rich_text: richText(g), ...extra } }));
 }
@@ -159,7 +175,7 @@ export function chunkBlocks(blocks: NotionBlock[], limits: { maxBytes?: number }
     const n = countOf(b);
     const children = toggleChildren(b);
     const oversized = children.length > MAX_CHILDREN_PER_REQUEST || n > MAX_BLOCKS_PER_REQUEST || size > maxBytes;
-    if (oversized) {
+    if (oversized && b.type === 'toggle') {
       flush();
       // The toggle's own text is tiny; the children are batched so that the toggle with its first batch fits.
       const [first = [], ...rest] = groupBlocks(children, MAX_CHILDREN_PER_REQUEST, maxBytes);

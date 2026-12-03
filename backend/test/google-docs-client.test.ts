@@ -179,3 +179,87 @@ describe('GoogleDocsClient', () => {
     expect(sleeps).toEqual([]);
   });
 });
+
+describe('GoogleDocsClient: 403 rate limits and result url', () => {
+  const START = { startedAt: '2026-11-20T14:03:00.000Z' };
+  const forbidden = (reason: string) => ({ status: 403, json: { error: { code: 403, errors: [{ reason }], status: 'PERMISSION_DENIED' } } });
+
+  it.each(['rateLimitExceeded', 'userRateLimitExceeded'])('403 %s is backed off like 429, then retryable', async (reason) => {
+    const { client, sleeps } = await setup();
+    h.fakes.google.on('POST', '/upload/drive/v3/files', forbidden(reason));
+    expect(await fail(client.exportDocument(goldenDoc(), START))).toMatchObject({ code: 'EXPORT_FAILED', retryable: true, httpStatus: 403 });
+    expect(upload()).toHaveLength(3);
+    expect(sleeps).toEqual([1000, 2000]);
+  });
+
+  it('403 rateLimitExceeded that recovers succeeds', async () => {
+    const { client } = await setup();
+    let n = 0;
+    h.fakes.google.on('POST', '/upload/drive/v3/files', () => (++n === 1 ? forbidden('rateLimitExceeded') : { json: { id: 'd', webViewLink: 'https://docs.google.com/d' } }));
+    expect((await client.exportDocument(goldenDoc(), START)).url).toBe('https://docs.google.com/d');
+  });
+
+  it('other 403s (forbidden, unparseable body) are not retryable', async () => {
+    const { client, sleeps } = await setup();
+    h.fakes.google.on('POST', '/upload/drive/v3/files', forbidden('forbidden'));
+    expect(await fail(client.exportDocument(goldenDoc(), START))).toMatchObject({ code: 'EXPORT_FAILED', retryable: false, httpStatus: 403 });
+    h.fakes.google.on('POST', '/upload/drive/v3/files', { status: 403 });
+    expect(await fail(client.exportDocument(goldenDoc(), START))).toMatchObject({ retryable: false });
+    expect(sleeps).toEqual([]);
+    expect(upload()).toHaveLength(2);
+  });
+
+  it('Retry-After above the cap on a 429 fails at once (retryable) without sleeping', async () => {
+    const { client, sleeps } = await setup();
+    h.fakes.google.on('POST', '/upload/drive/v3/files', { status: 429, headers: { 'Retry-After': '86400' } });
+    expect(await fail(client.exportDocument(goldenDoc(), START))).toMatchObject({ retryable: true, httpStatus: 429 });
+    expect(sleeps).toEqual([]);
+  });
+
+  it('only an https webViewLink is accepted', async () => {
+    const { client } = await setup();
+    for (const link of ['javascript:alert(1)', 'http://docs.google.com/d', 'x']) {
+      h.fakes.google.on('POST', '/upload/drive/v3/files', { json: { id: 'd', webViewLink: link } });
+      expect(await fail(client.exportDocument(goldenDoc(), START))).toMatchObject({ code: 'EXPORT_FAILED' });
+    }
+  });
+});
+
+describe('token refresh races (compare-and-swap)', () => {
+  it('a reconnect during a refresh keeps the new connection untouched and not needs_reauth', async () => {
+    const { ana } = await setup();
+    const svc = h.app.context.integrations;
+    const access = svc.tokenAccess(ana.user.id, 'google-docs');
+    await access.get(false);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    h.fakes.google.on('POST', '/token', async (req) => {
+      if (new URLSearchParams(req.text()).get('grant_type') === 'refresh_token') await gate;
+      return { json: { access_token: 'google-access-NEW', refresh_token: 'google-refresh-NEW', expires_in: 3600 } };
+    });
+    const refreshing = access.get(true).then(() => null, (e: unknown) => e);
+    await new Promise((r) => setTimeout(r, 50));
+    // the user reconnects while the refresh is in flight
+    const cookie = ana.cookie;
+    await connect(h.app.url, 'google-docs', cookie, 'code-2');
+    const reconnected = svc.store.find(ana.user.id, 'google-docs')!;
+    release();
+    expect(await refreshing).toMatchObject({ name: 'IntegrationAuthError' });
+    const after = svc.store.find(ana.user.id, 'google-docs')!;
+    expect(after.tokenCiphertext).toBe(reconnected.tokenCiphertext);
+    expect(after.status).toBe('connected');
+    // a late "provider rejected the token" from the old job does not mark the new connection either
+    access.fail();
+    expect(svc.store.find(ana.user.id, 'google-docs')!.status).toBe('connected');
+  });
+
+  it('a refresh after a disconnect does not resurrect or touch anything', async () => {
+    const { ana } = await setup();
+    const svc = h.app.context.integrations;
+    const access = svc.tokenAccess(ana.user.id, 'google-docs');
+    await access.get(false);
+    svc.store.delete(ana.user.id, 'google-docs');
+    access.fail();
+    expect(svc.store.find(ana.user.id, 'google-docs')).toBeNull();
+  });
+});

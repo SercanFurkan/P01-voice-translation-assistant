@@ -21,6 +21,14 @@ export class IntegrationAuthError extends Error {
   }
 }
 
+/** The provider of a stored connection is not configured on this server any more (client id/secret removed). */
+export class ProviderNotConfiguredError extends Error {
+  constructor() {
+    super('The provider is not configured on this server.');
+    this.name = 'ProviderNotConfiguredError';
+  }
+}
+
 export interface IntegrationServiceOptions {
   config: IntegrationsConfig;
   db: Database;
@@ -46,7 +54,7 @@ export class IntegrationService {
   /** Set by the app once the session manager and the gateway exist. */
   jobs!: ExportJobRunner;
   private readonly providers = new Map<IntegrationProvider, OAuthProvider>();
-  private readonly refreshing = new Map<string, Promise<TokenSet>>();
+  private readonly refreshing = new Map<string, Promise<{ tokens: TokenSet; ciphertext: string }>>();
   private readonly now: () => number;
   private readonly log: Logger;
 
@@ -133,9 +141,25 @@ export class IntegrationService {
     this.log.info('integration disconnected', { provider: id, revokeStatus });
   }
 
-  markNeedsReauth(userId: string, id: IntegrationProvider): void {
-    this.store.setStatus(userId, id, 'needs_reauth', this.now());
-    this.log.warn('integration needs reauth', { provider: id });
+  /** Marks the connection; with `ciphertext` only while the row still holds it (CAS, §18.3). */
+  markNeedsReauth(userId: string, id: IntegrationProvider, ciphertext?: string): void {
+    if (this.store.setStatus(userId, id, 'needs_reauth', this.now(), ciphertext)) this.log.warn('integration needs reauth', { provider: id });
+  }
+
+  /** A usable access token together with the ciphertext it came from. See {@link accessToken}. */
+  private async currentToken(userId: string, id: IntegrationProvider, forceRefresh: boolean): Promise<{ token: string; ciphertext: string }> {
+    const row = this.store.find(userId, id);
+    if (!row) throw new IntegrationAuthError('not_connected');
+    if (row.status === 'needs_reauth') throw new IntegrationAuthError('needs_reauth');
+    const tokens = decryptTokens(this.options.config.encryptionKey!, userId, id, row.tokenCiphertext);
+    if (!tokens) {
+      this.markNeedsReauth(userId, id, row.tokenCiphertext);
+      throw new IntegrationAuthError('needs_reauth');
+    }
+    const expiring = tokens.expiresAt !== undefined && tokens.expiresAt - this.now() < REFRESH_SKEW_MS;
+    if (!forceRefresh && !expiring) return { token: tokens.accessToken, ciphertext: row.tokenCiphertext };
+    const next = await this.refresh(userId, id, tokens, row.tokenCiphertext);
+    return { token: next.tokens.accessToken, ciphertext: next.ciphertext };
   }
 
   /**
@@ -143,40 +167,42 @@ export class IntegrationService {
    * Throws IntegrationAuthError when the user has to reconnect; ProviderHttpError for other refresh failures.
    */
   async accessToken(userId: string, id: IntegrationProvider, opts: { forceRefresh?: boolean } = {}): Promise<string> {
-    const row = this.store.find(userId, id);
-    if (!row) throw new IntegrationAuthError('not_connected');
-    if (row.status === 'needs_reauth') throw new IntegrationAuthError('needs_reauth');
-    const tokens = decryptTokens(this.options.config.encryptionKey!, userId, id, row.tokenCiphertext);
-    if (!tokens) {
-      this.markNeedsReauth(userId, id);
-      throw new IntegrationAuthError('needs_reauth');
-    }
-    const expiring = tokens.expiresAt !== undefined && tokens.expiresAt - this.now() < REFRESH_SKEW_MS;
-    if (!opts.forceRefresh && !expiring) return tokens.accessToken;
-    return (await this.refresh(userId, id, tokens)).accessToken;
+    return (await this.currentToken(userId, id, opts.forceRefresh ?? false)).token;
   }
 
   /** Token access for the export clients (renewal after a 401 and `needs_reauth` handling). */
   tokenAccess(userId: string, id: IntegrationProvider): TokenAccess {
+    let ciphertext: string | undefined;
     return {
-      get: (forceRefresh) => this.accessToken(userId, id, { forceRefresh }),
-      fail: () => this.markNeedsReauth(userId, id),
+      get: async (forceRefresh) => {
+        const current = await this.currentToken(userId, id, forceRefresh);
+        ciphertext = current.ciphertext;
+        return current.token;
+      },
+      // CAS on the ciphertext this job used: a reconnect in between is never marked.
+      fail: () => this.markNeedsReauth(userId, id, ciphertext),
     };
   }
 
-  /** Single flight per connection. A rejected grant (400/401, or no refresh token) marks the row `needs_reauth`. */
-  private refresh(userId: string, id: IntegrationProvider, tokens: TokenSet): Promise<TokenSet> {
-    const key = `${userId}:${id}`;
+  /**
+   * Single flight per connection. A rejected grant (400/401, or no refresh token) marks the row `needs_reauth`,
+   * and the new ciphertext is stored only if the row was not replaced meanwhile (reconnect/disconnect wins).
+   */
+  private refresh(userId: string, id: IntegrationProvider, tokens: TokenSet, oldCiphertext: string): Promise<{ tokens: TokenSet; ciphertext: string }> {
+    const key = `${userId}:${id}:${oldCiphertext}`;
     const running = this.refreshing.get(key);
     if (running) return running;
     const task = (async () => {
+      const provider = this.providers.get(id);
+      if (!provider) throw new ProviderNotConfiguredError();
       try {
-        const next = await this.providers.get(id)!.refresh(tokens);
-        this.store.updateCiphertext(userId, id, encryptTokens(this.options.config.encryptionKey!, userId, id, next), this.now());
-        return next;
+        const next = await provider.refresh(tokens);
+        const ciphertext = encryptTokens(this.options.config.encryptionKey!, userId, id, next);
+        if (!this.store.updateCiphertext(userId, id, ciphertext, oldCiphertext, this.now())) throw new IntegrationAuthError('needs_reauth');
+        return { tokens: next, ciphertext };
       } catch (err) {
         if (err instanceof ProviderHttpError && (err.status === 400 || err.status === 401)) {
-          this.markNeedsReauth(userId, id);
+          this.markNeedsReauth(userId, id, oldCiphertext);
           throw new IntegrationAuthError('needs_reauth');
         }
         throw err;
