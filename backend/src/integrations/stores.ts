@@ -150,6 +150,9 @@ export class ExportJobStore {
     const res = this.db
       .prepare("UPDATE export_jobs SET status = 'failed', error_code = 'EXPORT_FAILED', error_message = ?, retryable = 1, updated_at = ? WHERE status = 'pending'")
       .run(RESTART_MESSAGE, now);
+    // Sharing rows of those jobs can never finish either; a pending email row would use up a limit for ever (§19.3).
+    this.db.prepare("UPDATE email_sends SET status = 'failed', updated_at = ? WHERE status = 'pending'").run(now);
+    this.db.prepare("UPDATE share_deliveries SET status = 'failed', updated_at = ? WHERE status = 'pending'").run(now);
     return Number(res.changes);
   }
 }
