@@ -118,3 +118,15 @@ describe('sharing redaction (ARCHITECTURE §19.7)', () => {
     expect(out.toolName).toBe('t');
   });
 });
+
+describe('meeting text redaction (ARCHITECTURE §20.14)', () => {
+  it.each(['q', 'query', 'snippet', 'title'])('redacts the key %s, also nested', (key) => {
+    const { lines, log } = capture();
+    log.info('search', { [key]: 'İstanbul toplantısı', nested: { [key]: 'gizli metin' }, sessionId: 'abc' });
+    const out = lines.join('\n');
+    expect(out).not.toContain('İstanbul');
+    expect(out).not.toContain('gizli');
+    expect(out).toContain(REDACTED);
+    expect(out).toContain('abc');
+  });
+});
