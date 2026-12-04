@@ -3237,8 +3237,23 @@ object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'[;
 - Refusals increment `metrics.sessions.refusedTotal[code]` and log `info` `session refused {code}` (no user id at
   info; `debug` may carry it).
 - All per-user and per-IP counters are in memory (single instance, §21.12). Usage minutes survive restarts via the
-  DB (§21.7). The login/signup per-IP limit (§14.2) is keyed by `ipLimitKey(clientIp)` (IPv6 /64), like pairing and WS. Limiter design: see §21.6a (pending).
+  DB (§21.7). The login/signup per-IP limit (§14.2) is keyed by `ipLimitKey(clientIp)` (IPv6 /64), like pairing and WS. Limiter design: §21.6a.
 - Frontend: the new codes fall into the generic message today. Optional task F1 of the plan (§21.16) adds proper copy.
+
+### 21.6a Rate limiter (`FixedWindowLimiter`, sec)
+Two tiers inside one limiter, so a flood of single-use keys cannot lock real users out:
+- **`fresh` map:** keys seen once in their window. Bounded (default 50 000 keys); when full the oldest entry is
+  forgotten, so a new key is always admitted. Forgetting a single-use key costs at most one extra attempt.
+- **`protected` map:** a key is promoted on its 2nd hit in the window. Bounded (default 100 000 keys) and never evicted
+  before its window ends, so a flood cannot reset a victim's counter.
+- **Fail closed only when the `protected` map is full of live windows:** then a new key's 1st attempt is admitted and
+  its 2nd is refused (and not counted). Triggering this needs about 200 000 distinct keys in one 15-min window.
+- Eviction order uses a separate FIFO queue (O(1) amortised). The `protected` map is swept at most once per second.
+- Memory: worst case ≈ 20–24 MB per full limiter, ≈ 65 MB for all three instances below.
+
+Instances: login/signup use **separate** limiters for email keys and IP keys (`ipLimitKey`, IPv6 /64). The IP check
+runs **before** the email check, so an IP-limited request never creates email windows. An email-limited request still
+counts against the IP. Pairing (§21.6) has its own per-IP instance.
 
 ### 21.7 Usage records (migration `006_usage.sql`, ops)
 ```sql
