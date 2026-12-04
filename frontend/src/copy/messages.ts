@@ -39,7 +39,13 @@ export function describeError(error: ErrorInfo, fatal = false): NoticeText {
     case 'SESSION_ENDED':
       return notice('info', 'This meeting has already ended', 'Start a new meeting to continue.', ['new-session']);
     case 'SESSION_LIMIT_REACHED':
-      return notice('error', 'Active meeting limit reached', 'End another meeting and try again.', ['retry']);
+      return error.retryable
+        ? notice('warning', 'Minuvo is busy right now', 'Too many meetings are running at the moment. Try again in a few minutes.', ['retry'])
+        : notice('error', 'Active meeting limit reached', 'End another meeting and try again.', ['retry']);
+    case 'USAGE_LIMIT_REACHED':
+      return notice('error', 'Daily meeting time used up', 'You have used all of your meeting minutes for today. The limit resets at 00:00 UTC, then you can start a new meeting.');
+    case 'CAPACITY_REACHED':
+      return notice('error', 'Minuvo has reached its capacity for today', 'New meetings can start again tomorrow. Meetings that are already running are not affected.');
     case 'UNSUPPORTED_LANGUAGE':
       return notice('error', 'Language not supported', 'Pick another language pair and try again.', ['retry']);
     case 'UNSUPPORTED_PROTOCOL_VERSION':

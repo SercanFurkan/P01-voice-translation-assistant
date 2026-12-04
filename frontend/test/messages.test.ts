@@ -33,7 +33,7 @@ describe('copy', () => {
     const codes = [
       'AUDIO_PERMISSION_DENIED', 'AUDIO_DEVICE_NOT_FOUND', 'AUDIO_CAPTURE_FAILED', 'TAB_AUDIO_NOT_SHARED',
       'TAB_AUDIO_ENDED', 'BROWSER_UNSUPPORTED', 'CONNECTION_LOST', 'SESSION_NOT_FOUND', 'SESSION_ENDED',
-      'SESSION_LIMIT_REACHED', 'UNSUPPORTED_LANGUAGE', 'UNSUPPORTED_PROTOCOL_VERSION', 'STT_AUTH_FAILED',
+      'SESSION_LIMIT_REACHED', 'USAGE_LIMIT_REACHED', 'CAPACITY_REACHED', 'UNSUPPORTED_LANGUAGE', 'UNSUPPORTED_PROTOCOL_VERSION', 'STT_AUTH_FAILED',
       'STT_QUOTA_EXCEEDED', 'STT_UNAVAILABLE', 'STT_BAD_REQUEST', 'TRANSLATION_FAILED', 'LLM_AUTH_FAILED',
       'AUDIO_BUFFER_OVERFLOW', 'STORAGE_FAILED', 'INVALID_STATE', 'INTERNAL_ERROR',
     ] as const;
@@ -48,5 +48,22 @@ describe('copy', () => {
       expect(`${n.title} ${n.body}`).not.toMatch(/—|[çğıöşüÇĞİÖŞÜ]/);
     }
     expect(endReasonText('max_duration')).toMatch(/^[^—çğıöşü]*$/);
+  });
+
+  it('maps launch-limit errors to specific messages with the right retry behaviour', () => {
+    const usage = describeError({ code: 'USAGE_LIMIT_REACHED', message: 'm', retryable: false, retryAfterMs: 1000 }, true);
+    expect(usage.title).toBe('Daily meeting time used up');
+    expect(usage.body).toContain('00:00 UTC');
+    expect(usage.actions).not.toContain('retry');
+
+    const cap = describeError({ code: 'CAPACITY_REACHED', message: 'm', retryable: false }, true);
+    expect(cap.body).toContain('already running are not affected');
+    expect(cap.actions).not.toContain('retry');
+
+    const busy = describeError({ code: 'SESSION_LIMIT_REACHED', message: 'm', retryable: true }, true);
+    expect(busy.title).toBe('Minuvo is busy right now');
+    expect(busy.actions).toContain('retry');
+    const perUser = describeError({ code: 'SESSION_LIMIT_REACHED', message: 'm', retryable: false }, true);
+    expect(perUser.title).toBe('Active meeting limit reached');
   });
 });
