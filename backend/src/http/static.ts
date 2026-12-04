@@ -34,8 +34,16 @@ async function fileInfo(path: string): Promise<{ size: number } | null> {
   }
 }
 
-function send(res: ServerResponse, method: string, path: string, size: number, cacheControl: string): void {
+export interface StaticOptions {
+  /** Security headers for `.html` responses (incl. the SPA fallback). */
+  htmlHeaders?: Record<string, string>;
+  /** Security headers for every other file. */
+  assetHeaders?: Record<string, string>;
+}
+
+function send(res: ServerResponse, method: string, path: string, size: number, cacheControl: string, extra: Record<string, string> = {}): void {
   res.writeHead(200, {
+    ...extra,
     'Content-Type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream',
     'Content-Length': size,
     'Cache-Control': cacheControl,
@@ -55,7 +63,10 @@ function send(res: ServerResponse, method: string, path: string, size: number, c
  * Unknown paths without a file extension fall back to index.html (single-page app).
  * Returns false (-> 404) when the folder does not exist, the file is missing, or the path escapes the root.
  */
-export function createStaticHandler(rootDir: string): FallbackHandler {
+export function createStaticHandler(rootDir: string, options: StaticOptions = {}): FallbackHandler {
+  const htmlHeaders = options.htmlHeaders ?? {};
+  const assetHeaders = options.assetHeaders ?? {};
+  const headersFor = (path: string) => (extname(path).toLowerCase() === '.html' ? htmlHeaders : assetHeaders);
   const root = resolve(rootDir);
   return async (req, res, url) => {
     let pathname: string;
@@ -75,14 +86,14 @@ export function createStaticHandler(rootDir: string): FallbackHandler {
     if (direct) {
       const immutable = pathname.startsWith('/assets/');
       const isIndex = candidate.endsWith(`${sep}index.html`);
-      send(res, method, candidate, direct.size, immutable ? 'public, max-age=31536000, immutable' : isIndex ? 'no-cache' : 'public, max-age=3600');
+      send(res, method, candidate, direct.size, immutable ? 'public, max-age=31536000, immutable' : isIndex ? 'no-cache' : 'public, max-age=3600', headersFor(candidate));
       return true;
     }
     if (extname(pathname) === '') {
       const index = join(root, 'index.html');
       const info = await fileInfo(index);
       if (info) {
-        send(res, method, index, info.size, 'no-cache');
+        send(res, method, index, info.size, 'no-cache', htmlHeaders);
         return true;
       }
     }
