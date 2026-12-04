@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { AuthError, AuthService, MAX_PENDING_PAIRINGS, PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_RATE_LIMIT_WINDOW_MS, PAIRING_TTL_MS, type AuthSettings } from '../src/auth/service';
+import { FixedWindowLimiter } from '../src/auth/rate-limiter';
 import { SqliteUserStore } from '../src/auth/user-store';
 import { openDatabase, type Database } from '../src/db/database';
 import { createLogger, silentLogger } from '../src/log';
@@ -383,5 +384,55 @@ describe('pairing start limits (ARCHITECTURE §21.6)', () => {
     expect(out).not.toContain('203.0.113.77');
     expect(out).not.toContain(first.code);
     expect(out).not.toContain(first.pollToken);
+  });
+});
+
+describe('login/signup IP limit buckets', () => {
+  it('addresses of one IPv6 /64 share a bucket; another /64 does not', async () => {
+    const { auth } = setup({ rateLimitMax: 100, rateLimitIpMax: 2 });
+    await auth.signup({ ...ANA, email: 'a1@example.com' }, '2001:db8:1:2::1');
+    await auth.signup({ ...ANA, email: 'a2@example.com' }, '2001:db8:1:2:ffff::2');
+    await expectAuthError(auth.signup({ ...ANA, email: 'a3@example.com' }, '2001:db8:1:2:abcd::3'), 429, 'RATE_LIMITED');
+    await auth.signup({ ...ANA, email: 'a4@example.com' }, '2001:db8:1:3::1');
+  });
+});
+
+describe('FixedWindowLimiter bounds', () => {
+  it('never tracks more than maxKeys and evicts the oldest window first', () => {
+    let t = 0;
+    const l = new FixedWindowLimiter(60_000, () => t, 3);
+    for (const k of ['a', 'b', 'c', 'd']) {
+      l.hit(k, 1);
+      t += 10;
+    }
+    expect((l as unknown as { windows: Map<string, unknown> }).windows.size).toBe(3);
+    // 'a' was evicted: its counter starts fresh, 'd' keeps its count.
+    expect(l.hit('a', 1)).toBe(0);
+    expect(l.hit('d', 1)).toBeGreaterThan(0);
+  });
+
+  it('prunes expired windows at most once per second', () => {
+    let t = 0;
+    const l = new FixedWindowLimiter(1000, () => t, 10);
+    const size = () => (l as unknown as { windows: Map<string, unknown> }).windows.size;
+    for (let i = 0; i < 6; i++) l.hit(`k${i}`, 1);
+    t = 2000; // all expired; this hit triggers the prune (size 6 > 5)
+    l.hit('fresh', 1);
+    expect(size()).toBe(1);
+    for (let i = 0; i < 6; i++) l.hit(`m${i}`, 1);
+    t = 4000;
+    l.hit('x', 1);
+    expect(size()).toBeLessThanOrEqual(2);
+  });
+
+  it('warns about the pairing limit at most once per minute', async () => {
+    const lines: string[] = [];
+    const { auth, clock } = setup({ pairingRateLimitIpMax: 1 }, lines);
+    auth.startPairing('203.0.113.5');
+    for (let i = 0; i < 4; i++) await expectAuthError(() => auth.startPairing('203.0.113.5'), 429, 'RATE_LIMITED');
+    expect(lines.filter((l) => l.includes('pairing rate limited')).length).toBe(1);
+    clock.t += 61_000;
+    for (let i = 0; i < 2; i++) await expectAuthError(() => auth.startPairing('203.0.113.5'), 429, 'RATE_LIMITED');
+    expect(lines.filter((l) => l.includes('pairing rate limited')).length).toBe(2);
   });
 });

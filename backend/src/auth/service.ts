@@ -88,6 +88,7 @@ export class AuthService {
   private readonly limiter: FixedWindowLimiter;
   private readonly pairingLimiter: FixedWindowLimiter;
   private lastPairingCapacityWarnAt = -Infinity;
+  private lastPairingLimitWarnAt = -Infinity;
   private readonly pairings = new Map<string, Pairing>();
   private dummyHash: Promise<string> | null = null;
 
@@ -234,7 +235,11 @@ export class AuthService {
     if (ip !== undefined) {
       const wait = this.pairingLimiter.hit(`ip:${ipLimitKey(ip)}`, this.settings.pairingRateLimitIpMax ?? PAIRING_RATE_LIMIT_IP_MAX_DEFAULT);
       if (wait > 0) {
-        this.log.warn('pairing rate limited', { scope: 'ip' });
+        const t = this.now();
+        if (t - this.lastPairingLimitWarnAt >= 60_000) {
+          this.lastPairingLimitWarnAt = t;
+          this.log.warn('pairing rate limited', { scope: 'ip' });
+        }
         throw new AuthError(429, 'RATE_LIMITED', 'Too many pairing attempts. Try again later.', wait);
       }
     }
@@ -299,7 +304,7 @@ export class AuthService {
 
   private checkRateLimit(email: string, ip: string): void {
     const byEmail = this.limiter.hit(`email:${email}`, this.settings.rateLimitMax);
-    const byIp = this.limiter.hit(`ip:${ip}`, this.settings.rateLimitIpMax);
+    const byIp = this.limiter.hit(`ip:${ipLimitKey(ip)}`, this.settings.rateLimitIpMax);
     const wait = Math.max(byEmail, byIp);
     if (wait > 0) {
       this.log.warn('auth rate limited', { scope: byEmail > 0 ? 'email' : 'ip' });

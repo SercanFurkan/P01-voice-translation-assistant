@@ -2,9 +2,13 @@
 export class FixedWindowLimiter {
   private readonly windows = new Map<string, { start: number; count: number }>();
 
+  private lastPruneAt = -Infinity;
+
   constructor(
     private readonly windowMs: number,
     private readonly now: () => number = Date.now,
+    /** Hard bound of tracked keys; the oldest window is evicted when full. */
+    private readonly maxKeys: number = 10_000,
   ) {}
 
   /**
@@ -16,6 +20,7 @@ export class FixedWindowLimiter {
     let w = this.windows.get(key);
     if (!w || t - w.start >= this.windowMs) {
       w = { start: t, count: 0 };
+      this.windows.delete(key); // re-insert so Map order stays oldest-window-first
       this.windows.set(key, w);
     }
     w.count++;
@@ -27,8 +32,16 @@ export class FixedWindowLimiter {
     this.windows.delete(key);
   }
 
+  /** Drops expired windows at most once per second, then evicts the oldest windows beyond `maxKeys`. */
   private prune(t: number): void {
-    if (this.windows.size < 10_000) return;
-    for (const [k, w] of this.windows) if (t - w.start >= this.windowMs) this.windows.delete(k);
+    if (this.windows.size > this.maxKeys / 2 && t - this.lastPruneAt >= 1000) {
+      this.lastPruneAt = t;
+      for (const [k, w] of this.windows) if (t - w.start >= this.windowMs) this.windows.delete(k);
+    }
+    while (this.windows.size > this.maxKeys) {
+      const oldest = this.windows.keys().next();
+      if (oldest.done) break;
+      this.windows.delete(oldest.value);
+    }
   }
 }
