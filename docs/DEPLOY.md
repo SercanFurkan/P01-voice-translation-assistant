@@ -57,10 +57,10 @@ on the server: systemd passes the file as the environment.
 | Variable | Production value | Notes |
 |---|---|---|
 | `NODE_ENV` | `production` | Turns on the startup check (ARCHITECTURE §21.2): the server refuses to start with unsafe settings |
-| `HOST` / `PORT` | `127.0.0.1` / `8787` | Behind the local proxy |
+| `HOST` / `PORT` | `127.0.0.1` / `8787` | Behind the local proxy. A non-loopback `HOST` is a startup warning (W7, ARCHITECTURE §21.2) |
 | `PUBLIC_BASE_URL` | `https://app.example.com` | Origin only; makes the cookie `Secure`, sends HSTS |
-| `ALLOWED_ORIGINS` | `https://app.example.com,chrome-extension://<published id>` | Must contain the `PUBLIC_BASE_URL` origin. Remove the dev extension id |
-| `TRUST_PROXY` | `loopback` | The proxy runs on the same machine |
+| `ALLOWED_ORIGINS` | `https://app.example.com,chrome-extension://<published id>` | Must contain the `PUBLIC_BASE_URL` origin. Remove the dev extension id. Entries are origins only: a path is refused. http(s) entries are normalised (lower-case host, default port and trailing slash dropped) |
+| `TRUST_PROXY` | `loopback` | The proxy runs on the same machine. An entry with prefix `/0` (`0.0.0.0/0`, `::/0`) is refused in production (P14), naming the variable only. P14 does not catch split full ranges such as `0.0.0.0/1` + `128.0.0.0/1`: list only your proxy addresses |
 | `AUTH_REQUIRED` | `true` | Required |
 | `REQUIRE_CONSENT` | empty or `true` | `false` is refused in production |
 | `MOCK_MODE` | `false` | `true` is refused |
@@ -71,7 +71,7 @@ on the server: systemd passes the file as the environment.
 | `SESSION_RETENTION_DAYS` | the value in the privacy notice (e.g. 365) | Empty = keep forever (startup warning) |
 | `DAILY_COST_LIMIT_USD` | e.g. `20` | Required. The user decides the amount (DECISIONS §9.4) |
 | `SESSION_LIMIT`, `USER_SESSION_LIMIT`, `USER_DAILY_MINUTES`, `WS_CONNECTIONS_PER_IP`, `PAIRING_RATE_LIMIT_IP_MAX` | defaults 5 / 2 / 480 / 20 / 10 | Raise `SESSION_LIMIT` after the load check (§10) |
-| `METRICS_TOKEN` | random ≥ 32 chars, or empty | Empty = metrics only via `curl` on the server itself |
+| `METRICS_TOKEN` | random ≥ 32 chars with no whitespace, or empty | Empty = metrics only from the server itself: `curl` to `127.0.0.1` with no proxy headers. Whitespace is a config error |
 | `BACKUP_DIR`, `BACKUP_KEEP` | `/var/lib/minuvo/backups`, `14` | |
 | `LOG_LEVEL` | `info` | `debug` is refused (it logs transcript text) |
 | `TOKEN_ENCRYPTION_KEY` | secret, 32 random bytes | Only for Notion/Google/Slack/webhooks. **Keep a copy in a password manager**: losing it makes stored connections unreadable; it is not in the DB backup |
@@ -167,6 +167,10 @@ resume, §10).
   `x-content-type-options: nosniff`, `referrer-policy: no-referrer`.
 - `curl -s -o /dev/null -w '%{http_code}' https://app.example.com/api/metrics` → `404`.
 - Open the app, start a meeting, watch the status pill stay green for 5 minutes of silence (idle timeout check).
+- `curl -s -o /dev/null -w '%{http_code}' https://app.example.com/assets/<name>.js.map` → `404` (source maps are not
+  served in production). Non-HTML assets carry no `content-security-policy` header.
+- The CSP browser check ran over `http`, so `strict-transport-security`, `upgrade-insecure-requests` and the `wss://`
+  entry in `connect-src` must be checked on the real host (no `securitypolicyviolation` events, mobile and desktop).
 
 ## 5. Process manager (systemd) and SIGTERM drain
 
@@ -225,7 +229,7 @@ Persistent=true
 WantedBy=timers.target
 ```
 `npm run db:backup -w backend` (ARCHITECTURE §21.14) writes `BACKUP_DIR/minuvo-<YYYYMMDD-HHMMSS>Z.db` with
-`VACUUM INTO` from its own process (the server keeps running), verifies it and keeps the newest `BACKUP_KEEP`.
+`VACUUM INTO` from its own process (the server keeps running), runs with `umask 077`, fsyncs the temp file before the rename, verifies it and keeps the newest `BACKUP_KEEP`.
 Exit code 1 = failed: let the timer's failure reach you (e.g. `OnFailure=` to a mail/notification unit).
 
 ### 6.2 Off-host copy
@@ -239,7 +243,7 @@ must say so (`PRIVACY-DRAFT.md`). `TOKEN_ENCRYPTION_KEY` is not in the backup; k
 1. `systemctl stop minuvo`
 2. `mv /var/lib/minuvo/data/minuvo.db{,-wal,-shm} /var/lib/minuvo/data/broken-$(date -u +%Y%m%dT%H%M%SZ)/` (keep them)
 3. `cp /var/lib/minuvo/backups/minuvo-<stamp>Z.db /var/lib/minuvo/data/minuvo.db && chown minuvo: … && chmod 600 …`
-4. `sudo -u minuvo npm run db:verify -w backend -- /var/lib/minuvo/data/minuvo.db` → exit 0, prints schema version and counts
+4. `sudo -u minuvo npm run db:verify -w backend -- /var/lib/minuvo/data/minuvo.db` → exit 0, prints schema version and counts. A wrong path prints `file not found` and exits 1 (verify never creates the file)
 5. `systemctl start minuvo`, then `curl -s http://127.0.0.1:8787/readyz` → `ready`; log in and open a recent meeting.
 If the backup's schema version is older than the code, the server migrates it at start (forward only).
 
@@ -259,7 +263,7 @@ load. Note date, file, duration and result in the ops log. The automated version
    backend runs with `tsx`); `VITE_AUTH_MODE=api npm run build:prod` (builds `frontend/dist`; refuses mock auth).
 2. `npm test` in that folder (mock mode, no network) must pass.
 3. Pick a quiet time. Check running meetings:
-   `curl -s http://127.0.0.1:8787/api/metrics | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const m=JSON.parse(s).sessions;console.log(m.active+m.detached+m.ending)})"`
+   `curl -s -H "Authorization: Bearer $METRICS_TOKEN" http://127.0.0.1:8787/api/metrics | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const m=JSON.parse(s).sessions;console.log(m.active+m.detached+m.ending)})"`
    Wait until it prints 0 (or accept that running meetings end with their transcripts saved).
 4. Pre-deploy backup: `sudo -u minuvo npm run db:backup -w backend` (from the **current** release).
 5. Switch: `ln -sfn /opt/minuvo/releases/<sha> /opt/minuvo/current && systemctl restart minuvo`.
@@ -267,9 +271,9 @@ load. Note date, file, duration and result in the ops log. The automated version
 6. `curl -s http://127.0.0.1:8787/readyz` → ready; open the app; start and stop a short meeting.
 
 ### 7.3 Rollback
-- **Code:** point `current` back to the previous release and `systemctl restart minuvo`. Migrations `006_usage` and
-  `007_search_scope` are additive: the previous release ignores the usage tables, and its unqualified FTS query still
-  works on the two-column index. Rule for future releases: a migration that the previous release cannot read must be
+- **Code:** point `current` back to the previous release and `systemctl restart minuvo`. Migration `006_usage` is additive: the previous release ignores the usage tables.
+  Migration `007_search_scope` is not: it rebuilds the search index with an owner scope column, so rolling back past it
+  means restoring the pre-deploy backup (§6.3). Rule for future releases: a migration that the previous release cannot read must be
   named in the release notes, and its rollback is "restore the pre-deploy backup" (§6.3, data since the deploy is lost).
 - **Storage switch (#6):** `STORAGE_BACKEND=files` brings back folder storage for one release. In production it
   disables past meetings, search, account deletion and account export (GDPR/KVKK rights!), so use it only as a short
@@ -280,7 +284,7 @@ load. Note date, file, duration and result in the ops log. The automated version
 
 - **Liveness** `GET /healthz` (200 while the process runs) and **readiness** `GET /readyz` (503 while draining or when
   the DB fails). Platform or uptime checks use `https://app.example.com/healthz` from outside every 1–5 min.
-- **Metrics** `GET /api/metrics` (loopback, or `Authorization: Bearer $METRICS_TOKEN`): running sessions,
+- **Metrics** `GET /api/metrics` (loopback without proxy headers, or `Authorization: Bearer $METRICS_TOKEN`): running sessions,
   `pipelineMs` p50/p95, STT reconnects, error codes, HTTP status classes, today's cost estimate, event-loop delay p95.
   No personal data. Watch: `pipelineMs.p95 > 3000`, `process.eventLoopDelayP95Ms > 100`, `cost.limitReached`.
 - **Logs** (JSON lines in the journal, no meeting text at `info`): alert on `"level":"error"` lines, especially
@@ -322,6 +326,17 @@ Script (QA): `tests/scripts/load-check.ts`, run with `npx tsx tests/scripts/load
    while down, no duplicate segment ids), backend RSS and event-loop delay p95 (from `/api/metrics`), errors by code.
 5. Pass criteria (mock): 100 % resumed; `pipelineMs` p95 < 3000; event-loop delay p95 < 100 ms; no `error` log lines.
    Copy the table into the PR and set `SESSION_LIMIT` in production with headroom below the largest passing N.
+
+**Results (mock mode, built-in proxy, 5 s outage)**
+
+| N (sessions) | Resumed | Duplicate / missing finals | pipelineMs p95 (outage removed) | Resume p95 | RSS peak | Event-loop p95 |
+|---|---|---|---|---|---|---|
+| 10 | 100 % | 0 | 681 ms | 1803 ms | 211 MB | ≤ 22 ms |
+| 25 | 100 % | 0 | 1029 ms | 1506 ms | 208 MB | ≤ 22 ms |
+| 50 | 100 % | 0 | 1687 ms | 1611 ms | 228 MB | ≤ 22 ms |
+
+The external-proxy path was tested only with the bundled tcp-proxy CLI, not with Caddy or nginx; a run with the real
+proxy of §4 is still open. `pipelineMs` figures exclude outage time (ARCHITECTURE §21.17 (a)).
 
 ## 11. Chrome extension in production (not part of #11)
 The published extension needs `https://app.example.com/*` in `host_permissions`, the production server URL, and its

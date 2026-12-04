@@ -563,6 +563,8 @@ cost accounting. The row has numbers only (no text, no title, no names). It is p
 (`user_id → NULL`), included in the account export, and deleted after 400 days. Daily server totals carry no personal
 data and are kept.
 
+**Shared `translation_estimated` flag (decided):** one flag for translations and notes calls. It is 1 when any call was counted with the input-token estimate (unreported, failed, timed-out or aborted notes calls, and failed translations), so cost stays conservative and the flag shows which numbers are estimates.
+
 ### 9.6 Provider data retention and training (API traffic) — checked 2026-12-04
 | Provider | Training on our API data | Retention of content | Location | Settings to apply | Confidence |
 |---|---|---|---|---|---|
@@ -591,6 +593,8 @@ the full match list).
 Besides the issue's `MOCK_MODE`/`AUTH_REQUIRED` rules the server refuses blank provider keys (they silently fall back
 to mocks), `LOG_LEVEL=debug` (debug logs transcript text), `REQUIRE_CONSENT=false` (the privacy position relies on the
 recording notice), a missing `TRUST_PROXY` (per-IP limits would be useless) and a missing `DAILY_COST_LIMIT_USD`.
+- **P14 (decided):** a `TRUST_PROXY` entry with prefix length 0 (`0.0.0.0/0`, `::/0`) is refused in production, because it trusts every peer and lets clients spoof their IP; the message names the variable only. Split full ranges are not detected, so operators list proxy addresses only.
+- **W7 (decided):** a non-loopback `HOST` in production is a warning, not an error, because the backend is meant to sit behind the local proxy.
 `STORAGE_BACKEND=files` is only a warning so the #6 rollback switch stays usable in an emergency.
 
 ### 9.10 Email provider for share emails and the DNS records — **pending user approval**
