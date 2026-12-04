@@ -57,7 +57,7 @@ describe('foldWithOffsets', () => {
     const m = foldWithOffsets(s);
     expect(m.text).toBe('x😀y');
     expect(m.starts).toEqual([0, 1, 1, 4]);
-    expect(m.ends).toEqual([1, 3, 3, 5]);
+    expect(m.ends).toEqual([1, 4, 4, 5]); // the dropped tatweel is covered by the emoji's range
     expect(m.starts.length).toBe(m.text.length);
   });
 
@@ -65,7 +65,23 @@ describe('foldWithOffsets', () => {
     const m = foldWithOffsets('İz');
     expect(m.text).toBe('iz');
     expect(m.starts).toEqual([0, 2]);
-    expect(m.ends).toEqual([1, 3]);
+    expect(m.ends).toEqual([2, 3]); // the combining dot belongs to the I
+  });
+
+  it('covers a dropped mark at the end of a word (decomposed "KILIÇ")', () => {
+    const s = 'KILIC\u0327 x';
+    const m = foldWithOffsets(s);
+    expect(m.text).toBe('kilic x');
+    expect(m.ends[4]).toBe(6); // the C reaches past U+0327
+    expect(s.slice(m.starts[4]!, m.ends[4]!)).toBe('C\u0327');
+    expect(m.starts.length).toBe(m.text.length);
+    expect(m.ends.every((e, i) => e > m.starts[i]!)).toBe(true);
+  });
+
+  it('keeps a leading dropped mark harmless', () => {
+    const m = foldWithOffsets('\u0327a');
+    expect(m.text).toBe('a');
+    expect(m.starts).toEqual([1]);
   });
 });
 

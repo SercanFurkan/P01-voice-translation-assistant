@@ -168,6 +168,34 @@ describe('importLegacySessions', () => {
   });
 });
 
+describe('importLegacySessions: edge cases', () => {
+  it('an empty ownerId is imported as ownerless, not failed', async () => {
+    const t = setup({ v1: false });
+    const path = join(t.dataDir, 'sessions', 'bbbbbbbb-0000-4000-8000-000000000004', 'session.json');
+    const record = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify({ ...record, ownerId: '' }));
+    expect(await t.run()).toEqual({ imported: 4, alreadyImported: 0, failed: 0, ownerMissing: 0 });
+    expect(t.db.prepare('SELECT owner_id FROM sessions WHERE id = ?').get('bbbbbbbb-0000-4000-8000-000000000004')!.owner_id).toBeNull();
+  });
+
+  it('a folder another importer finished meanwhile counts as alreadyImported, not failed', async () => {
+    const t = setup({ v1: false });
+    const racing = 'bbbbbbbb-0000-4000-8000-000000000002';
+    const real = t.dbStore.importView.bind(t.dbStore);
+    const dbStore = {
+      importView: (view: Parameters<typeof real>[0], layout: 'v1' | 'v2') => {
+        if (view.sessionId === racing) {
+          real(view, layout); // the concurrent process wins
+          return real(view, layout); // our own insert then hits the primary key
+        }
+        return real(view, layout);
+      },
+    };
+    const report = await importLegacySessions({ dataDir: t.dataDir, fileStore: t.fileStore, dbStore, db: t.db, log: silentLogger });
+    expect(report).toEqual({ imported: 3, alreadyImported: 1, failed: 0, ownerMissing: 0 });
+  });
+});
+
 describe('npm run data:import (CLI)', () => {
   it('prints the report line, exits 0, and a second run reports everything as already imported', async () => {
     const dataDir = makeTmpDir('p01-cli-');

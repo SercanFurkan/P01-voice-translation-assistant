@@ -39,7 +39,8 @@ export function openBackend(name: BackendName, opts: { hooks?: StoreHooks; log?:
     root,
     db,
     store: new DbSessionStore(db, log, opts.hooks),
-    reopen: (hooks) => new DbSessionStore(db, log, hooks),
+    // A NEW connection to the same file: "after a restart" cases prove the data is persisted, not just cached.
+    reopen: (hooks) => new DbSessionStore(openDatabase(join(root, 'minuvo.db')), log, hooks),
   };
 }
 

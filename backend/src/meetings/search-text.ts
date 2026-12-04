@@ -34,6 +34,10 @@ export function foldWithOffsets(text: string): FoldMap {
   for (const cp of text) {
     const end = pos + cp.length;
     const folded = foldCodePoint(cp);
+    if (folded === '' && starts.length > 0) {
+      // A dropped mark or tatweel belongs to the unit before it, so a highlight never ends inside a letter.
+      for (let j = ends.length - 1; j >= 0 && ends[j] === pos; j--) ends[j] = end;
+    }
     for (let i = 0; i < folded.length; i++) {
       starts.push(pos);
       ends.push(end);

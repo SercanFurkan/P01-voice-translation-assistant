@@ -6,7 +6,7 @@ import { openDatabase } from '../src/db/database';
 import { renderNotesDocument, selectNotes } from '../src/export/notes-md';
 import { renderTranscriptMarkdown } from '../src/export/transcript-md';
 import { renderTranscriptText } from '../src/export/transcript-txt';
-import { silentLogger } from '../src/log';
+import { createLogger, silentLogger } from '../src/log';
 import type { SessionView } from '../src/session/view';
 import { SpeakerRegistry } from '../src/speakers/registry';
 import { DbSessionStore } from '../src/storage/db-session-store';
@@ -67,6 +67,8 @@ describe('DbSessionStore equivalence with FileSessionStore', () => {
     expect(b).toStrictEqual(a);
   });
 
+  // Note: the views below are patched (speakers cleared, pending translation restored) to match the golden files, so
+  // this test checks rendering of loaded data. The real File <-> Db equivalence is the direct comparison above.
   it('renders byte-identical golden transcript and notes', async () => {
     const { a, b } = await both();
     for (const v of [a, b]) {
@@ -108,7 +110,8 @@ describe('DbSessionStore writes', () => {
     expect(kinds('segment')[2]).toMatchObject({ ord: 4, language: 'tr' });
     const notes = kinds('notes');
     expect(notes.length).toBe(2 * 8); // 8 docs per variant
-    expect(notes.every((r) => r.ord === -1)).toBe(true);
+    expect(notes.every((r) => Number(r.ord) < 0 && Number(r.ord) > -1_000_000)).toBe(true); // after the title doc, before segments
+    expect(new Set(notes.map((r) => r.ref)).size).toBe(notes.length);
     expect(notes.find((r) => r.notes_field === 'actionItem')).toMatchObject({
       ref: 'notes:0:actionItem:0',
       segment_id: 'seg-000004',
@@ -189,15 +192,130 @@ describe('DbSessionStore writes', () => {
     expect(db.prepare('SELECT state FROM sessions').get()!.state).toBe('ended');
   });
 
-  it('a failing write logs no row content', async () => {
-    const lines: unknown[] = [];
-    const log = { ...silentLogger, error: (...a: unknown[]) => lines.push(a), debug: () => {}, info: () => {}, warn: () => {}, child: () => log } as never;
+  it('a failing write logs no transcript text (only error name and code)', async () => {
+    const lines: string[] = [];
+    const log = createLogger({ level: 'debug', sink: (l) => lines.push(l) });
     const db = openDatabase(':memory:');
     const store = new DbSessionStore(db, log);
     await store.init(sampleView());
-    await store.writeRecord(sampleView({ state: 'bogus' as never }));
-    expect(JSON.stringify(lines)).not.toContain('Merhaba');
-    expect(JSON.stringify(lines)).toContain('errName');
+    // SQLite quotes the offending data in its message; the store must not log it.
+    db.exec("CREATE TRIGGER leak BEFORE INSERT ON segments BEGIN SELECT RAISE(ABORT, 'bad ' || new.segment_json); END");
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(false);
+    const out = lines.join('\n');
+    expect(out).toContain('storage write failed');
+    expect(out).toContain('errName');
+    expect(out).not.toContain('Merhaba');
+    expect(out).not.toContain('good morning');
+  });
+});
+
+describe('DbSessionStore: init failure', () => {
+  it('later writes report failure, and writeRecord / rewriteSegments recreate the meeting', async () => {
+    const onWriteError = vi.fn();
+    const root = makeTmpDir();
+    const db = openDatabase(join(root, 'm.db'));
+    const store = new DbSessionStore(db, silentLogger, { onWriteError });
+    const consent = { noticeVersion: 'v1', method: 'user_confirmed', confirmedAt: '2026-11-20T14:02:00.000Z', userId: 'late', recordedAt: '2026-11-20T14:03:00.000Z' } as const;
+    const view = sampleView({ state: 'active', endedAt: null, ownerId: 'late', consent });
+    expect(await store.init(view)).toBe(false); // owner account does not exist yet: foreign key
+    expect(store.isDirty(SAMPLE_ID)).toBe(true);
+
+    // writes in between must not claim success
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(false);
+    expect(await store.appendTranslation(SAMPLE_ID, 'seg-000001', { status: 'done', language: 'en', text: 'x' })).toBe(false);
+    expect(await store.writeNotes(SAMPLE_ID, { live: null, final: [] })).toBe(false);
+    expect(onWriteError).toHaveBeenCalledTimes(4);
+    expect(count(db, 'sessions')).toBe(0);
+
+    seedUser(db, 'late'); // the cause went away
+    expect(await store.rewriteSegments(SAMPLE_ID, SAMPLE_SEGMENTS)).toBe(true); // repair recreates the row from the init view
+    expect(store.isDirty(SAMPLE_ID)).toBe(false);
+    expect(await store.writeRecord(sampleView({ ownerId: 'late', consent }))).toBe(true);
+    const loaded = (await store.load(SAMPLE_ID))!;
+    expect(loaded.segments).toHaveLength(6);
+    expect(loaded.state).toBe('ended');
+    expect(loaded.ownerId).toBe('late');
+    expect(loaded.consent).toMatchObject({ noticeVersion: 'v1' });
+    // the row exists now: later writes work normally
+    expect(await store.writeNotes(SAMPLE_ID, { live: SAMPLE_LIVE, final: [] })).toBe(true);
+  });
+
+  it('writeRecord alone also recreates the row from its view; a failing recovery stays failed', async () => {
+    const db = openDatabase(':memory:');
+    const store = new DbSessionStore(db, silentLogger);
+    expect(await store.init(sampleView({ ownerId: 'late' }))).toBe(false);
+    expect(await store.writeRecord(sampleView({ ownerId: 'late' }))).toBe(false);
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(false);
+    seedUser(db, 'late');
+    expect(await store.writeRecord(sampleView({ ownerId: 'late' }))).toBe(true);
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(true);
+    expect(count(db, 'segments')).toBe(1);
+  });
+
+  it('a deleted meeting stays a no-op (true, not dirty) and is not resurrected', async () => {
+    const { db, store } = dbHandle();
+    await store.init(sampleView());
+    store.clearDirty(SAMPLE_ID);
+    db.prepare('DELETE FROM sessions').run();
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(true);
+    expect(await store.writeRecord(sampleView())).toBe(true);
+    expect(await store.rewriteSegments(SAMPLE_ID, SAMPLE_SEGMENTS)).toBe(true);
+    expect(count(db, 'sessions')).toBe(0);
+    expect(store.isDirty(SAMPLE_ID)).toBe(false);
+  });
+
+  it('a late write of a deleted session clears its stale dirty flag', async () => {
+    const db = openDatabase(':memory:');
+    const store = new DbSessionStore(db, silentLogger);
+    await store.init(sampleView());
+    db.exec("CREATE TRIGGER t BEFORE INSERT ON segments BEGIN SELECT RAISE(ABORT, 'x'); END");
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(false);
+    expect(store.isDirty(SAMPLE_ID)).toBe(true);
+    db.exec('DROP TRIGGER t');
+    db.prepare('DELETE FROM sessions').run();
+    await store.writeRecord(sampleView());
+    expect(store.isDirty(SAMPLE_ID)).toBe(false);
+  });
+
+  it('an empty owner id is stored as no owner', async () => {
+    const { db, store } = dbHandle();
+    expect(await store.init(sampleView({ ownerId: '' }))).toBe(true);
+    expect(db.prepare('SELECT owner_id FROM sessions').get()!.owner_id).toBeNull();
+  });
+});
+
+describe('DbSessionStore: search docs stay consistent', () => {
+  it('appendSegment with translation null removes the translation doc', async () => {
+    const { db, store } = dbHandle();
+    await store.init(sampleView());
+    await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!);
+    expect(docs(db).filter((r) => r.kind === 'translation')).toHaveLength(1);
+    await store.appendSegment(SAMPLE_ID, { ...SAMPLE_SEGMENTS[0]!, translation: null });
+    expect(docs(db).filter((r) => r.kind === 'translation')).toHaveLength(0);
+    expect(count(db, 'translations')).toBe(0);
+    // the English text exists nowhere any more, so the index must not find it
+    expect(db.prepare('SELECT COUNT(*) AS n FROM search_fts WHERE search_fts MATCH ?').get('"morning"*')!.n).toBe(0);
+  });
+
+  it('notes docs keep their ids across a notes rewrite (stable cursors); rewriteSegments too', async () => {
+    const { db, store } = dbHandle();
+    await store.init(sampleView({ notes: structuredClone(READY_INFO) }));
+    await store.rewriteSegments(SAMPLE_ID, SAMPLE_SEGMENTS);
+    await store.writeNotes(SAMPLE_ID, { live: null, final: [SAMPLE_NOTES_TR, SAMPLE_NOTES_EN] });
+    const ids = () => db.prepare('SELECT ref, id, ord FROM search_docs WHERE session_id = ? ORDER BY ref').all(SAMPLE_ID).map((r) => `${r.ref}#${r.id}@${r.ord}`);
+    const before = ids();
+    await store.writeNotes(SAMPLE_ID, { live: SAMPLE_LIVE, final: [SAMPLE_NOTES_TR, SAMPLE_NOTES_EN] });
+    await store.rewriteSegments(SAMPLE_ID, SAMPLE_SEGMENTS);
+    expect(ids()).toEqual(before);
+    // item ords are distinct and ordered by variant, field and index
+    const notesOrds = db.prepare("SELECT ord FROM search_docs WHERE kind = 'notes' ORDER BY ord, id").all().map((r) => Number(r.ord));
+    expect(new Set(notesOrds).size).toBe(notesOrds.length);
+    // leftovers are removed: fewer items -> fewer docs, FTS stays consistent
+    await store.writeNotes(SAMPLE_ID, { live: null, final: [{ ...SAMPLE_NOTES_TR, keyPoints: [] }] });
+    expect(docs(db).filter((r) => r.kind === 'notes')).toHaveLength(6);
+    await store.rewriteSegments(SAMPLE_ID, [SAMPLE_SEGMENTS[0]!]);
+    expect(docs(db).filter((r) => r.kind === 'segment')).toHaveLength(1);
+    db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
   });
 });
 

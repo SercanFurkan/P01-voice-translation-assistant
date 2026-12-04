@@ -1,6 +1,7 @@
 import type { LanguageCode, NotesInfo, NotesStatus, SearchHitKind, SearchNotesField, SessionId, SessionListItem, SessionState } from '@p01/shared';
 import type { Database } from '../db/database';
-import { putTitleDoc, withTransaction } from '../storage/db-session-store';
+import { putTitleDoc } from '../db/search-docs';
+import { withTransaction } from '../db/tx';
 import { toFtsQuery } from './search-text';
 import type {
   ListCursor,
@@ -22,6 +23,15 @@ const MAX_SPEAKER_NAMES = 20;
 const LIVE_STATES: ReadonlySet<string> = new Set(['active', 'detached', 'ending']);
 
 const str = (v: unknown): string => String(v);
+const TOKEN_RE = /^[\p{L}\p{N}]{2,}$/u;
+
+/** `search` got tokens that did not come from `searchTokens` (a programming error, never user input). */
+export class InvalidSearchTokensError extends Error {
+  constructor() {
+    super('search tokens must be 1..8 folded words of letters and digits');
+    this.name = 'InvalidSearchTokensError';
+  }
+}
 
 /** SQL fragment + parameters limiting `owner_id` of `column` to what the caller may see (mirrors canAccessSession). */
 function scopeClause(scope: OwnerScope, column: string): { sql: string; params: Param[] } {
@@ -79,6 +89,7 @@ export class SqliteMeetingRepository implements MeetingRepository {
 
   search(query: SearchQuery): SearchPage {
     if (query.tokens.length === 0) return { rows: [], next: null };
+    if (query.tokens.length > 8 || !query.tokens.every((t) => TOKEN_RE.test(t))) throw new InvalidSearchTokensError();
     const scope = scopeClause(query.scope, 's.owner_id');
     const where: string[] = ['search_fts MATCH ?', scope.sql];
     const params: Param[] = [toFtsQuery(query.tokens), ...scope.params];
@@ -195,6 +206,14 @@ export class SqliteMeetingRepository implements MeetingRepository {
       : Math.max(Number(r.duration_ms), r.last_end_ms === null ? 0 : Number(r.last_end_ms));
     let notesStatus = str(r.primary_notes_status) as NotesStatus;
     if (!loaded && notesStatus === 'pending') notesStatus = 'failed';
+    if (!loaded && notesStatus === 'ready') {
+      // Like a load: a ready primary variant without its stored final notes cannot be served.
+      const primary = (JSON.parse(str(r.notes_info_json)) as NotesInfo).variants[0];
+      const row = primary
+        ? this.db.prepare("SELECT 1 AS x FROM notes WHERE session_id = ? AND kind = 'final' AND language = ?").get(id, primary.language)
+        : undefined;
+      if (!row) notesStatus = 'failed';
+    }
     const { title, custom } = this.displayTitle(id, r.title === null ? null : str(r.title), JSON.parse(str(r.notes_info_json)) as NotesInfo);
     return {
       sessionId: id,
@@ -224,7 +243,11 @@ export class SqliteMeetingRepository implements MeetingRepository {
     const roots = new Set<string>();
     for (const r of this.db.prepare('SELECT DISTINCT speaker_id FROM segments WHERE session_id = ? AND speaker_id IS NOT NULL').all(sessionId)) {
       let cur = byId.get(str(r.speaker_id));
-      for (let hops = 0; cur && cur.merged_into !== null && hops < speakers.length; hops++) cur = byId.get(str(cur.merged_into));
+      for (let hops = 0; cur && cur.merged_into !== null && hops < speakers.length; hops++) {
+        const next = byId.get(str(cur.merged_into));
+        if (!next) break; // dangling merge target: the speaker counts as itself
+        cur = next;
+      }
       if (cur) roots.add(str(cur.id));
     }
     return speakers

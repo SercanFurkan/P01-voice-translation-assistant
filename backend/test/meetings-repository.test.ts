@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionId } from '@p01/shared';
 import type { SearchQuery, SessionListQuery } from '../src/meetings/repository';
 import { searchTokens } from '../src/meetings/search-text';
-import { SqliteMeetingRepository } from '../src/meetings/sqlite-repository';
+import { InvalidSearchTokensError, SqliteMeetingRepository } from '../src/meetings/sqlite-repository';
 import { SpeakerRegistry } from '../src/speakers/registry';
 import { openBackend, seedUser } from './helpers/store-backends';
 import { READY_INFO, SAMPLE_LIVE, SAMPLE_NOTES_EN, SAMPLE_NOTES_TR, SAMPLE_SEGMENTS, sampleView } from './helpers/sample';
@@ -408,5 +408,54 @@ describe('SqliteMeetingRepository: meta, delete, ownership, expiry', () => {
     expect(c.repo.expiredSessionIds(T0 + 1001, 10)).toEqual([old2, old1]);
     expect(c.repo.expiredSessionIds(T0 + 5001, 10)).toEqual([old2, old1, edge]);
     expect(c.repo.expiredSessionIds(T0 + 5001, 2)).toEqual([old2, old1]);
+  });
+});
+
+describe('SqliteMeetingRepository: consistency with load', () => {
+  it('a ready primary notes status without stored final notes is failed (like restore) unless the session is loaded', async () => {
+    const c = setup();
+    const id = await make(c, 1);
+    await c.store.writeRecord(sampleView({ sessionId: id, startedAt: iso(T0 + HOUR), endedAt: iso(T0 + HOUR + 1_800_000), notes: structuredClone(READY_INFO) }));
+    expect(list(c).items[0]!.notesStatus).toBe('failed');
+    expect(list(c, { loadedIds: new Set([id]) }).items[0]!.notesStatus).toBe('ready');
+    await c.store.writeNotes(id, { live: null, final: [SAMPLE_NOTES_TR, SAMPLE_NOTES_EN] });
+    expect(list(c).items[0]!.notesStatus).toBe('ready');
+    // and the real load agrees
+    expect((await c.store.load(id))!.notes.variants[0]!.status).toBe('ready');
+  });
+
+  it('a speaker with a dangling merged_into counts as itself (like resolve.ts)', async () => {
+    const c = setup();
+    const id = await make(c, 1, { segments: 0 });
+    const reg = new SpeakerRegistry();
+    reg.bindFinal(0, '1');
+    reg.bindFinal(0, '2');
+    await c.store.writeSpeakers(id, reg.toFile());
+    c.db.prepare("UPDATE speakers SET merged_into = 'spk-gone' WHERE id = 'spk-2'").run();
+    await c.store.appendSegment(id, { ...SAMPLE_SEGMENTS[0]!, id: 'x1', index: 0, speakerId: 'spk-2' });
+    expect(list(c).items[0]!.speakerNames).toEqual(['Speaker 2']);
+  });
+
+  it('a search cursor taken before a notes rewrite yields no duplicates', async () => {
+    const c = setup();
+    const id = await make(c, 1, { segments: 0 });
+    await c.store.writeRecord(sampleView({ sessionId: id, startedAt: iso(T0 + HOUR), endedAt: iso(T0 + HOUR + 1_800_000), notes: structuredClone(READY_INFO) }));
+    const notes = { ...SAMPLE_NOTES_TR, keyPoints: [1, 2, 3, 4].map((n) => ({ text: `needle point ${n}`, sourceSegmentIds: [] })), decisions: [] };
+    await c.store.writeNotes(id, { live: null, final: [notes] });
+    const tokens = ['needle'];
+    const scope = { userId: 'u1', includeOwnerless: false };
+    const p1 = c.repo.search({ scope, tokens, limit: 2, after: null });
+    await c.store.writeNotes(id, { live: null, final: [notes] }); // regenerated notes
+    const p2 = c.repo.search({ scope, tokens, limit: 10, after: p1.next });
+    const texts = [...p1.rows, ...p2.rows].map((r) => r.text);
+    expect(texts).toEqual([1, 2, 3, 4].map((n) => `needle point ${n}`));
+  });
+
+  it('rejects tokens that did not come from searchTokens', () => {
+    const c = setup();
+    const scope = { userId: 'u1', includeOwnerless: false };
+    for (const tokens of [['a'], ['"x"*'], ['ok', 'a b'], Array.from({ length: 9 }, (_, i) => `tok${i}`)]) {
+      expect(() => c.repo.search({ scope, tokens, limit: 5, after: null })).toThrow(InvalidSearchTokensError);
+    }
   });
 });

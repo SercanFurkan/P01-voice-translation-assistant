@@ -63,6 +63,11 @@ export async function importLegacySessions(deps: ImportDeps): Promise<ImportRepo
       deps.dbStore.importView(view, layout);
       report.imported++;
     } catch (err) {
+      // A concurrent importer (server + CLI) may have won the race for this folder.
+      if (known.get(id, id) !== undefined) {
+        report.alreadyImported++;
+        continue;
+      }
       report.failed++;
       deps.log.warn('legacy import failed', { sessionId: id, ...errInfo(err) });
     }

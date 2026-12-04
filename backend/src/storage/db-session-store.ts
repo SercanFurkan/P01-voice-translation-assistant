@@ -1,15 +1,14 @@
 import type {
   ConsentRecord,
   MeetingNotes,
-  SearchHitKind,
-  SearchNotesField,
   SegmentTranslation,
   SessionId,
   TranscriptSegment,
 } from '@p01/shared';
 import type { Database } from '../db/database';
+import { notesDocs, putSearchDoc, removeSearchDoc, replaceSearchDocs } from '../db/search-docs';
+import { withTransaction } from '../db/tx';
 import type { Logger } from '../log';
-import { foldForSearch } from '../meetings/search-text';
 import type { SessionView } from '../session/view';
 import type { SpeakersFile } from '../speakers/registry';
 import { buildRestoredView, normalizeNotes, normalizeSegments } from './restore';
@@ -18,111 +17,6 @@ import { isValidSessionId, type SessionStore, type StoreHooks } from './session-
 // ---------------------------------------------------------------------------------------------------------------
 // Shared helpers (also used by sqlite-repository.ts and the importer)
 // ---------------------------------------------------------------------------------------------------------------
-
-const txDepth = new WeakMap<Database, number>();
-
-/** Run `fn` in a transaction; nested calls join the outer one. Rolls back and rethrows on error. */
-export function withTransaction<T>(db: Database, fn: () => T, mode: 'IMMEDIATE' | 'DEFERRED' = 'IMMEDIATE'): T {
-  const depth = txDepth.get(db) ?? 0;
-  if (depth > 0) return fn();
-  db.exec(`BEGIN ${mode}`);
-  txDepth.set(db, 1);
-  try {
-    const result = fn();
-    db.exec('COMMIT');
-    return result;
-  } catch (err) {
-    try {
-      db.exec('ROLLBACK');
-    } catch {
-      /* the transaction is already gone */
-    }
-    throw err;
-  } finally {
-    txDepth.set(db, 0);
-  }
-}
-
-export interface SearchDocInput {
-  sessionId: SessionId;
-  kind: SearchHitKind;
-  ref: string;
-  ord: number;
-  segmentId?: string | null;
-  startMs?: number | null;
-  language?: string | null;
-  notesField?: SearchNotesField | null;
-  body: string;
-}
-
-/** Insert or replace one search document; an empty or whitespace-only body removes it (ARCHITECTURE 20.3). */
-export function putSearchDoc(db: Database, doc: SearchDocInput): void {
-  if (doc.body.trim() === '') {
-    removeSearchDoc(db, doc.sessionId, doc.kind, doc.ref);
-    return;
-  }
-  db.prepare(
-    `INSERT INTO search_docs (session_id, kind, ref, ord, segment_id, start_ms, language, notes_field, body, body_norm)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT (session_id, kind, ref) DO UPDATE SET
-       ord = excluded.ord, segment_id = excluded.segment_id, start_ms = excluded.start_ms, language = excluded.language,
-       notes_field = excluded.notes_field, body = excluded.body, body_norm = excluded.body_norm`,
-  ).run(
-    doc.sessionId,
-    doc.kind,
-    doc.ref,
-    doc.ord,
-    doc.segmentId ?? null,
-    doc.startMs ?? null,
-    doc.language ?? null,
-    doc.notesField ?? null,
-    doc.body,
-    foldForSearch(doc.body),
-  );
-}
-
-export function removeSearchDoc(db: Database, sessionId: SessionId, kind: SearchHitKind, ref: string): void {
-  db.prepare('DELETE FROM search_docs WHERE session_id = ? AND kind = ? AND ref = ?').run(sessionId, kind, ref);
-}
-
-/** Set or clear the user-title document of a session. */
-export function putTitleDoc(db: Database, sessionId: SessionId, title: string | null): void {
-  if (title === null) removeSearchDoc(db, sessionId, 'title', 'title');
-  else putSearchDoc(db, { sessionId, kind: 'title', ref: 'title', ord: -2, body: title });
-}
-
-function notesDocs(
-  sessionId: SessionId,
-  position: number,
-  notes: MeetingNotes,
-  startMsOf: (segmentId: string) => number | null,
-): SearchDocInput[] {
-  const docs: SearchDocInput[] = [];
-  const add = (field: SearchNotesField, body: string, n: number | null, sourceIds: readonly string[]): void => {
-    const first = sourceIds[0] ?? null;
-    docs.push({
-      sessionId,
-      kind: 'notes',
-      ref: `notes:${position}:${field}${n === null ? '' : `:${n}`}`,
-      ord: -1,
-      segmentId: first,
-      startMs: first === null ? null : startMsOf(first),
-      language: notes.language,
-      notesField: field,
-      body,
-    });
-  };
-  add('title', notes.title, null, []);
-  add('overview', notes.overview, null, []);
-  notes.keyPoints.forEach((it, i) => add('keyPoint', it.text, i, it.sourceSegmentIds));
-  notes.decisions.forEach((it, i) => add('decision', it.text, i, it.sourceSegmentIds));
-  notes.openQuestions.forEach((it, i) => add('openQuestion', it.text, i, it.sourceSegmentIds));
-  notes.actionItems.forEach((it, i) => {
-    const body = [it.task, it.owner, it.due].filter((p): p is string => typeof p === 'string' && p.trim() !== '').join(' · ');
-    add('actionItem', body, i, it.sourceSegmentIds);
-  });
-  return docs;
-}
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
 const str = (v: unknown): string => String(v);
@@ -142,6 +36,8 @@ export interface ImportOptions {
  */
 export class DbSessionStore implements SessionStore {
   private readonly dirty = new Set<SessionId>();
+  /** Sessions whose `init` failed (view kept): later writes must not pretend success; writeRecord/rewriteSegments recreate the row. */
+  private readonly initFailed = new Map<SessionId, SessionView>();
 
   constructor(
     private readonly db: Database,
@@ -162,49 +58,66 @@ export class DbSessionStore implements SessionStore {
   }
 
   init(view: SessionView): Promise<boolean> {
-    return this.run(view.sessionId, false, () => {
-      this.upsertSession(view, null);
-      this.putConsent(view.sessionId, view.consent ?? null);
-    });
+    return this.run(
+      view.sessionId,
+      'init',
+      () => {
+        this.upsertSession(view, null);
+        this.putConsent(view.sessionId, view.consent ?? null);
+      },
+      view,
+    );
   }
 
   writeRecord(view: SessionView): Promise<boolean> {
-    return this.run(view.sessionId, true, () => {
-      this.db
-        .prepare(
-          `UPDATE sessions SET state = ?, config_json = ?, source_language = ?, target_language = ?, ended_at = ?, ended_at_ms = ?,
-             end_reason = ?, duration_ms = ?, notes_info_json = ?, primary_notes_status = ?, updated_at = ? WHERE id = ?`,
-        )
-        .run(
-          view.state,
-          JSON.stringify(view.config),
-          view.config.sourceLanguage,
-          view.config.targetLanguage,
-          view.endedAt,
-          view.endedAt === null ? null : Date.parse(view.endedAt),
-          view.endReason,
-          view.durationMs,
-          JSON.stringify(view.notes),
-          view.notes.variants[0]?.status ?? 'none',
-          Date.now(),
-          view.sessionId,
-        );
-    });
+    return this.run(
+      view.sessionId,
+      'recover',
+      () => {
+        this.db
+          .prepare(
+            `UPDATE sessions SET state = ?, config_json = ?, source_language = ?, target_language = ?, ended_at = ?, ended_at_ms = ?,
+               end_reason = ?, duration_ms = ?, notes_info_json = ?, primary_notes_status = ?, updated_at = ? WHERE id = ?`,
+          )
+          .run(
+            view.state,
+            JSON.stringify(view.config),
+            view.config.sourceLanguage,
+            view.config.targetLanguage,
+            view.endedAt,
+            view.endedAt === null ? null : Date.parse(view.endedAt),
+            view.endReason,
+            view.durationMs,
+            JSON.stringify(view.notes),
+            view.notes.variants[0]?.status ?? 'none',
+            Date.now(),
+            view.sessionId,
+          );
+      },
+      view,
+    );
   }
 
   appendSegment(id: SessionId, segment: TranscriptSegment): Promise<boolean> {
-    return this.run(id, true, () => this.putSegment(id, segment));
+    return this.run(id, 'write', () => this.putSegment(id, segment));
   }
 
   appendTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean> {
-    return this.run(id, true, () => this.putTranslation(id, segmentId, translation));
+    return this.run(id, 'write', () => this.putTranslation(id, segmentId, translation));
   }
 
   rewriteSegments(id: SessionId, segments: readonly TranscriptSegment[]): Promise<boolean> {
-    return this.run(id, true, () => {
-      this.db.prepare('DELETE FROM segments WHERE session_id = ?').run(id);
-      this.db.prepare("DELETE FROM search_docs WHERE session_id = ? AND kind IN ('segment','translation')").run(id);
-      for (const s of segments) this.putSegment(id, s);
+    return this.run(id, 'recover', () => {
+      // Replace in place: ids of unchanged segments and their docs survive, only leftovers go.
+      const keep = new Set(segments.map((x) => x.id));
+      for (const r of this.db.prepare('SELECT id FROM segments WHERE session_id = ?').all(id)) {
+        const sid = str(r.id);
+        if (keep.has(sid)) continue;
+        this.db.prepare('DELETE FROM segments WHERE session_id = ? AND id = ?').run(id, sid);
+        removeSearchDoc(this.db, id, 'segment', sid);
+        removeSearchDoc(this.db, id, 'translation', sid);
+      }
+      for (const seg of segments) this.putSegment(id, seg, true);
       this.dirty.delete(id);
     });
   }
@@ -218,7 +131,7 @@ export class DbSessionStore implements SessionStore {
   }
 
   writeSpeakers(id: SessionId, file: SpeakersFile): Promise<boolean> {
-    return this.run(id, true, () => this.replaceSpeakers(id, file));
+    return this.run(id, 'write', () => this.replaceSpeakers(id, file));
   }
 
   writeNotes(
@@ -227,7 +140,7 @@ export class DbSessionStore implements SessionStore {
     _markdown: string | null = null,
   ): Promise<boolean> {
     void _markdown;
-    return this.run(id, true, () => this.replaceNotes(id, file));
+    return this.run(id, 'write', () => this.replaceNotes(id, file));
   }
 
   /**
@@ -264,18 +177,31 @@ export class DbSessionStore implements SessionStore {
 
   // ------------------------------------------------------------------------------------------------------------
 
-  private run(id: SessionId, requireRow: boolean, op: () => void): Promise<boolean> {
+  private run(id: SessionId, mode: 'init' | 'recover' | 'write', op: () => void, view?: SessionView): Promise<boolean> {
+    let recovered = false;
     try {
       withTransaction(this.db, () => {
-        if (requireRow && !this.exists(id)) {
-          this.log.debug('storage write skipped: session is gone', { sessionId: id });
-          return;
+        if (mode !== 'init' && !this.exists(id)) {
+          const pending = this.initFailed.get(id);
+          if (!pending) {
+            // Deleted meeting: a late write is a no-op and must not leave the session dirty.
+            this.log.debug('storage write skipped: session is gone', { sessionId: id });
+            this.dirty.delete(id);
+            return;
+          }
+          if (mode === 'write') throw new SessionRowMissingError();
+          const base = view ?? pending;
+          this.upsertSession(base, null);
+          this.putConsent(id, base.consent ?? null);
+          recovered = true;
         }
         op();
       });
+      if (mode === 'init' || recovered) this.initFailed.delete(id);
       return Promise.resolve(true);
     } catch (err) {
       this.dirty.add(id);
+      if (mode === 'init' && view) this.initFailed.set(id, view);
       this.log.error('storage write failed', { sessionId: id, ...errInfo(err) });
       try {
         this.hooks.onWriteError?.(id, err);
@@ -305,7 +231,7 @@ export class DbSessionStore implements SessionStore {
       )
       .run(
         view.sessionId,
-        view.ownerId ?? null,
+        view.ownerId || null,
         view.state,
         JSON.stringify(view.config),
         view.config.sourceLanguage,
@@ -335,12 +261,12 @@ export class DbSessionStore implements SessionStore {
   }
 
   /** Upsert a segment (fields merge like the file store's later events) and its search docs. */
-  private putSegment(id: SessionId, segment: TranscriptSegment): void {
+  private putSegment(id: SessionId, segment: TranscriptSegment, replace = false): void {
     const { translation, ...rest } = segment as TranscriptSegment & { translation?: SegmentTranslation | null };
     // A null translation stays in the json (lossless round trip); a real one lives in `translations`.
     const incoming: Record<string, unknown> = { ...rest, ...(translation === null ? { translation: null } : {}) };
     const existing = this.db.prepare('SELECT segment_json FROM segments WHERE session_id = ? AND id = ?').get(id, segment.id);
-    const merged = existing ? { ...(JSON.parse(str(existing.segment_json)) as object), ...incoming } : incoming;
+    const merged = existing && !replace ? { ...(JSON.parse(str(existing.segment_json)) as object), ...incoming } : incoming;
     const m = merged as unknown as TranscriptSegment;
     this.db
       .prepare(
@@ -360,8 +286,10 @@ export class DbSessionStore implements SessionStore {
       language: m.language ?? null,
       body: m.text,
     });
-    if (translation === null) this.db.prepare('DELETE FROM translations WHERE session_id = ? AND segment_id = ?').run(id, m.id);
-    else if (translation !== undefined) this.putTranslation(id, m.id, translation);
+    if (translation === null || (replace && translation === undefined)) {
+      this.db.prepare('DELETE FROM translations WHERE session_id = ? AND segment_id = ?').run(id, m.id);
+      this.syncTranslationDoc(id, m.id);
+    } else if (translation !== undefined) this.putTranslation(id, m.id, translation);
     else this.syncTranslationDoc(id, m.id);
   }
 
@@ -433,15 +361,12 @@ export class DbSessionStore implements SessionStore {
       .prepare('UPDATE sessions SET notes_speakers_revision = ?, updated_at = ? WHERE id = ?')
       .run(file.speakersRevision ?? null, Date.now(), id);
     // Search docs: ready finals only, live drafts are not indexed.
-    this.db.prepare("DELETE FROM search_docs WHERE session_id = ? AND kind = 'notes'").run(id);
     const startStmt = this.db.prepare('SELECT start_ms FROM segments WHERE session_id = ? AND id = ?');
     const startMsOf = (segmentId: string): number | null => {
       const r = startStmt.get(id, segmentId);
       return r ? Number(r.start_ms) : null;
     };
-    file.final.forEach((n, i) => {
-      for (const doc of notesDocs(id, i, n, startMsOf)) putSearchDoc(this.db, doc);
-    });
+    replaceSearchDocs(this.db, id, 'notes', file.final.flatMap((n, i) => notesDocs(id, i, n, startMsOf)));
   }
 
   private loadSync(id: SessionId): SessionView | null {
@@ -502,6 +427,14 @@ export class DbSessionStore implements SessionStore {
 }
 
 /** Error name and code only: SQLite messages can quote meeting data. */
+/** A write reached a session whose `init` never succeeded. */
+export class SessionRowMissingError extends Error {
+  constructor() {
+    super('session row was never created');
+    this.name = 'SessionRowMissingError';
+  }
+}
+
 export function errInfo(err: unknown): { errName: string; errCode?: string } {
   const e = err as { name?: unknown; code?: unknown } | null;
   return {
