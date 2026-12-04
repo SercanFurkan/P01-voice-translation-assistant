@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "live": null,
+  "final": [
+    {
+      "sessionId": "cccccccc-0000-4000-8000-000000000001",
+      "kind": "final",
+      "language": "tr",
+      "origin": "generated",
+      "translatedFrom": null,
+      "title": "Bütçe toplantısı",
+      "overview": "İstanbul ofisi bütçe onayını görüştü.",
+      "keywords": [
+        "bütçe"
+      ],
+      "keyPoints": [
+        {
+          "text": "Ofis hava durumu ılık",
+          "sourceSegmentIds": [
+            "seg-000001"
+          ]
+        }
+      ],
+      "decisions": [
+        {
+          "text": "Bütçe cuma günü onaylanacak",
+          "sourceSegmentIds": [
+            "seg-000002"
+          ]
+        }
+      ],
+      "actionItems": [
+        {
+          "owner": "Ayşe",
+          "task": "Bütçe dosyasını gönder",
+          "due": "Cuma",
+          "sourceSegmentIds": [
+            "seg-000002"
+          ]
+        }
+      ],
+      "openQuestions": [],
+      "coveredSegmentCount": 2,
+      "generatedAt": "2026-12-01T09:10:05.000Z",
+      "model": "fixture"
+    }
+  ],
+  "speakersRevision": 0
+}

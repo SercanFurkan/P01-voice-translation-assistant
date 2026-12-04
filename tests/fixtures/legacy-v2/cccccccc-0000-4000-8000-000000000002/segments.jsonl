@@ -1,0 +1,2 @@
+{"kind":"segment","id":"seg-000001","index":0,"text":"Quarterly numbers look fine.","language":"en","startMs":0,"endMs":3000,"source":"mic","translation":{"status":"pending","language":"tr","text":null},"finalizedAt":"2026-12-02T10:00:03.000Z"}
+{"kind":"translation","segmentId":"seg-000001","status":"streaming","language":"tr","text":"Üçer aylık"}

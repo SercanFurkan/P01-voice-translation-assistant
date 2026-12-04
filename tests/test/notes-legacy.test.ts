@@ -99,11 +99,35 @@ it('turns an interrupted pending v1 summary into a retryable failure', async () 
   expect(await hashFolder(dataDir, INTERRUPTED)).toEqual(before);
 });
 
-it('rewrites a v1 folder as v2 only on a POST, keeping summary.json byte-identical', async () => {
+it('never rewrites a v1 folder on the db backend: a POST regenerates in the database only', async () => {
+  const dataDir = await legacyDataDir();
+  const failedBefore = await hashFolder(dataDir, FAILED);
+  const readyBefore = await hashFolder(dataDir, READY);
+  const { app } = await boot({ dataDir });
+  const base = `/api/sessions/${FAILED}/notes`;
+
+  expect((await request(app, base, 'POST')).status).toBe(202);
+  await expect.poll(async () => (await getJson<NotesResponse>(app, base)).notes.variants[0]?.status).toBe('ready');
+  expect((await getDownload(app, `${base}?format=md`, 'text/markdown')).body).toContain('# Mock notes');
+
+  const readyBase = `/api/sessions/${READY}/notes`;
+  expect((await request(app, readyBase, 'POST')).status).toBe(202);
+  await expect.poll(async () => (await getJson<NotesResponse>(app, readyBase)).finalNotes[0]?.title).toBe('Mock notes');
+  expect((await request(app, `${readyBase}/tr`, 'POST')).status).toBe(202);
+  await expect.poll(async () => (await getJson<NotesResponse>(app, readyBase)).finalNotes.map(({ language }) => language))
+    .toEqual(['en', 'tr']);
+
+  // Give any stray late write a chance to land, then compare every source file byte for byte.
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  expect(await hashFolder(dataDir, FAILED)).toEqual(failedBefore);
+  expect(await hashFolder(dataDir, READY)).toEqual(readyBefore);
+});
+
+it('rewrites a v1 folder as v2 only on a POST, keeping summary.json byte-identical (files storage)', async () => {
   const dataDir = await legacyDataDir();
   const before = await hashFolder(dataDir, FAILED);
   const readyBefore = await hashFolder(dataDir, READY);
-  const { app } = await boot({ dataDir });
+  const { app } = await boot({ dataDir, env: { STORAGE_BACKEND: 'files' } });
   const base = `/api/sessions/${FAILED}/notes`;
 
   expect((await request(app, base, 'POST')).status).toBe(202);

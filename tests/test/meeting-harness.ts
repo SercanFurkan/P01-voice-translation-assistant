@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createApp, type AppHandle } from '@p01/backend';
+import { createApp, type AppHandle, type CreateAppOptions } from '@p01/backend';
 import {
   AUDIO_FORMAT,
   AUDIO_FRAME_BYTES,
@@ -54,7 +54,7 @@ afterEach(async () => {
 /** Live notes tuned for tests: first run ~1 s after start, one new final is enough. */
 export const FAST_LIVE_NOTES = { LIVE_NOTES_INTERVAL_MS: '1000', LIVE_NOTES_MIN_NEW_SEGMENTS: '1' } as const;
 
-export async function boot({ faults, graceMs, dataDir, env, services }: {
+export async function boot({ faults, graceMs, dataDir, env, services, logger, meetingsClock }: {
   faults?: MockFaults;
   graceMs?: number;
   dataDir?: string;
@@ -62,6 +62,10 @@ export async function boot({ faults, graceMs, dataDir, env, services }: {
   env?: Record<string, string>;
   /** Replace the speech services (e.g. counting wrappers around the mocks). */
   services?: SpeechServices;
+  /** Replace the logger (log capture tests). */
+  logger?: CreateAppOptions['logger'];
+  /** Test clock of the retention job. */
+  meetingsClock?: CreateAppOptions['meetingsClock'];
 } = {}) {
   const dir = dataDir ?? await mkdtemp(join(tmpdir(), 'p01-integration-'));
   dataDirs.add(dir);
@@ -78,6 +82,8 @@ export async function boot({ faults, graceMs, dataDir, env, services }: {
       ...env,
     },
     ...(services ? { services } : {}),
+    ...(logger ? { logger } : {}),
+    ...(meetingsClock ? { meetingsClock } : {}),
   });
   apps.add(app);
   return { app, dataDir: dir };
@@ -118,9 +124,10 @@ export class MeetingClient {
     });
   }
 
-  static async connect(app: AppHandle) {
+  static async connect(app: AppHandle, headers: Record<string, string> = {}) {
     const socket = new WebSocket(app.url.replace(/^http/, 'ws') + WS_PATH, {
       origin: ORIGIN,
+      headers,
       handshakeTimeout: WAIT_MS,
     });
     clients.add(socket);
@@ -179,9 +186,9 @@ export class MeetingClient {
 export async function startMeeting(
   app: AppHandle,
   notesLanguages?: LanguageCode[],
-  { protocolVersion = PROTOCOL_VERSION, diarization }: { protocolVersion?: number; diarization?: boolean } = {},
+  { protocolVersion = PROTOCOL_VERSION, diarization, cookie }: { protocolVersion?: number; diarization?: boolean; cookie?: string } = {},
 ) {
-  const client = await MeetingClient.connect(app);
+  const client = await MeetingClient.connect(app, cookie ? { cookie } : {});
   client.send({
     type: 'session.start',
     protocolVersion,
@@ -197,4 +204,45 @@ export async function startMeeting(
   } as ClientMessage);
   const started = await client.waitFor('session.started');
   return { client, started };
+}
+
+/** Fetch with an optional session cookie / bearer token; JSON bodies are serialised. */
+export function api(
+  app: AppHandle,
+  path: string,
+  { method = 'GET', cookie, bearer, body }: { method?: string; cookie?: string; bearer?: string; body?: unknown } = {},
+) {
+  return fetch(`${app.url}${path}`, {
+    method,
+    headers: {
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    signal: AbortSignal.timeout(WAIT_MS),
+  });
+}
+
+/** Sign up and return the user plus the `name=value` cookie. */
+export async function signup(app: AppHandle, name: string, email: string, password = 'password-123') {
+  const response = await api(app, '/api/auth/signup', { method: 'POST', body: { name, email, password } });
+  expect(response.status).toBe(201);
+  const { user } = await response.json() as { user: { id: string } };
+  return { user, cookie: (response.headers.get('set-cookie') ?? '').split(';')[0]!, password, email };
+}
+
+/** Run a complete mock meeting (audio, N finals, end, notes ready). Returns the session id and the final segment texts. */
+export async function runMeeting(app: AppHandle, { cookie, sentences = 1 }: { cookie?: string; sentences?: number } = {}) {
+  const { client, started } = await startMeeting(app, undefined, cookie ? { cookie } : {});
+  const texts: string[] = [];
+  for (let i = 0; i < sentences; i++) {
+    client.sendAudio(30);
+    const { segment } = await client.waitFor('transcript.final', ({ segment: s }) => s.index === i);
+    texts.push(segment.text);
+    await client.waitFor('translation.final', (message) => message.segmentId === segment.id);
+  }
+  client.send({ type: 'session.end' });
+  await client.waitFor('notes.status', ({ notes }) => notes.variants.every(({ status }) => status === 'ready'));
+  return { client, sessionId: started.sessionId, texts, started };
 }

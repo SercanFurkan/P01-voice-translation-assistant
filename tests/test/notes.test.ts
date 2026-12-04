@@ -8,8 +8,9 @@ const SENTENCE_FRAMES = 30;
 /** The live scheduler ticks every few seconds, so live notes need more than the default wait. */
 const LIVE_WAIT_MS = 15_000;
 
-it('runs the v2 notes flow: live draft, primary + translated final notes, files and downloads', async () => {
-  const { app, dataDir } = await boot({ env: FAST_LIVE_NOTES });
+it.each(['db', 'files'] as const)('runs the v2 notes flow: live draft, primary + translated final notes, files and downloads (%s storage)', async (backend) => {
+  const files = backend === 'files';
+  const { app, dataDir } = await boot({ env: { ...FAST_LIVE_NOTES, STORAGE_BACKEND: backend } });
   const { client, started } = await startMeeting(app, ['tr', 'en']);
   const { sessionId } = started;
   const sessionDir = join(dataDir, 'sessions', sessionId);
@@ -54,16 +55,19 @@ it('runs the v2 notes flow: live draft, primary + translated final notes, files 
   expect(afterPrimary.some((message) => message.type === 'notes.live')).toBe(false);
   expect(client.ofType('error')).toEqual([]);
 
-  // Files.
-  for (const file of ['session.json', 'segments.jsonl', 'notes.json', 'notes.md', 'transcript.md', 'transcript.txt']) {
-    await access(join(sessionDir, file));
+  // Files (files backend only; the db backend never creates a folder).
+  if (!files) await expect(access(sessionDir)).rejects.toThrow();
+  if (files) {
+    for (const file of ['session.json', 'segments.jsonl', 'notes.json', 'notes.md', 'transcript.md', 'transcript.txt']) {
+      await access(join(sessionDir, file));
+    }
+    const stored = JSON.parse(await readFile(join(sessionDir, 'notes.json'), 'utf8'));
+    expect(stored).toMatchObject({ version: 1 });
+    expect(stored.final.map((notes: { language: string }) => notes.language)).toEqual(['tr', 'en']);
+    expect(JSON.parse(await readFile(join(sessionDir, 'session.json'), 'utf8')).notes.variants).toMatchObject([
+      { status: 'ready' }, { status: 'ready' },
+    ]);
   }
-  const stored = JSON.parse(await readFile(join(sessionDir, 'notes.json'), 'utf8'));
-  expect(stored).toMatchObject({ version: 1 });
-  expect(stored.final.map((notes: { language: string }) => notes.language)).toEqual(['tr', 'en']);
-  expect(JSON.parse(await readFile(join(sessionDir, 'session.json'), 'utf8')).notes.variants).toMatchObject([
-    { status: 'ready' }, { status: 'ready' },
-  ]);
 
   // REST JSON.
   const notesPath = `/api/sessions/${sessionId}/notes`;
@@ -79,7 +83,7 @@ it('runs the v2 notes flow: live draft, primary + translated final notes, files 
   expect(all.filename).toMatch(/^notes-\d{4}-\d{2}-\d{2}-\d{4}-[0-9a-f]{8}\.md$/);
   expect((await getDownload(app, `${notesPath}?format=md`, 'text/markdown')).body).toBe(all.body);
   expect((await getDownload(app, ended.downloads.notes, 'text/markdown')).body).toBe(all.body);
-  expect(all.body).toBe(await readFile(join(sessionDir, 'notes.md'), 'utf8'));
+  if (files) expect(all.body).toBe(await readFile(join(sessionDir, 'notes.md'), 'utf8'));
   const tr = await getDownload(app, `${notesPath}?format=md&lang=tr`, 'text/markdown');
   const en = await getDownload(app, `${notesPath}?format=md&lang=en`, 'text/markdown');
   expect(tr.filename).toMatch(/-tr\.md$/);
@@ -91,7 +95,7 @@ it('runs the v2 notes flow: live draft, primary + translated final notes, files 
 
   // transcript.md / .txt contain both notes sections and the transcript.
   const transcript = await getDownload(app, ended.downloads.markdown, 'text/markdown');
-  expect(transcript.body).toBe(await readFile(join(sessionDir, 'transcript.md'), 'utf8'));
+  if (files) expect(transcript.body).toBe(await readFile(join(sessionDir, 'transcript.md'), 'utf8'));
   expect(transcript.body).toContain('Toplantı notları');
   expect(transcript.body).toContain('Meeting notes');
   expect(transcript.body).toContain('## Transcript');
