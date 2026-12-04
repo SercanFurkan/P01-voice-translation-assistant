@@ -2,6 +2,7 @@ import type { Router } from '../router';
 import { registerConfigRoute } from './config';
 import { registerHealthRoute } from './health';
 import { registerMeetingRoutes } from './meetings';
+import { registerAccountRoutes } from './account';
 import { registerSessionRoutes } from './sessions';
 import { registerNotesRoutes } from './notes';
 import { registerExportRoute } from './export';
@@ -20,6 +21,7 @@ export function registerRoutes(router: Router): void {
   registerConfigRoute(router);
   // Before the session routes: `/api/sessions/search` must not reach `/api/sessions/:id`.
   registerMeetingRoutes(router);
+  registerAccountRoutes(router);
   registerSessionRoutes(router);
   registerNotesRoutes(router);
   registerExportRoute(router);

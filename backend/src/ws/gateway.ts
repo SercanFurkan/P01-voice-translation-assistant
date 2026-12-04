@@ -80,6 +80,13 @@ export class WsGateway {
     return sent;
   }
 
+  /** Close every socket of `userId` with 1008 (account deleted, ARCHITECTURE §20.12). Returns how many were closed. */
+  closeUser(userId: string, reason: string): number {
+    let closed = 0;
+    for (const c of [...this.connections]) if (c.closeIfUser(userId, 1008, reason)) closed++;
+    return closed;
+  }
+
   get connectionCount(): number {
     return this.connections.size;
   }
@@ -174,6 +181,12 @@ class Connection implements ClientSink {
   deliverToUser(userId: string, message: ServerMessageV3): boolean {
     if (this.auth.user?.id !== userId || this.version !== 3 || this.ws.readyState !== this.ws.OPEN) return false;
     this.send(message);
+    return true;
+  }
+
+  closeIfUser(userId: string, code: number, reason: string): boolean {
+    if (this.auth.user?.id !== userId) return false;
+    this.closeSocket(code, reason);
     return true;
   }
 

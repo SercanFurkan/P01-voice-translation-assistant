@@ -41,6 +41,9 @@ export interface UserStore {
 
   /** Drop expired login sessions and tokens. */
   purgeExpired(now: number): void;
+
+  /** Deletes the account; ON DELETE CASCADE removes its login sessions, tokens, integrations, jobs, destinations and email log. */
+  deleteUser(userId: string): boolean;
 }
 
 const num = (v: unknown): number => Number(v);
@@ -106,6 +109,10 @@ export class SqliteUserStore implements UserStore {
 
   deleteExtensionTokensForUser(userId: string): number {
     return Number(this.db.prepare('DELETE FROM extension_tokens WHERE user_id = ?').run(userId).changes);
+  }
+
+  deleteUser(userId: string): boolean {
+    return Number(this.db.prepare('DELETE FROM users WHERE id = ?').run(userId).changes) > 0;
   }
 
   purgeExpired(now: number): void {

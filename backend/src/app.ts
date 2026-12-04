@@ -20,6 +20,7 @@ import { ShareService } from './share/service';
 import type { EgressOptions } from './share/egress';
 import { SmtpEmailSender, type EmailSender } from './share/email/sender';
 import { openDatabase } from './db/database';
+import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
 import type { MeetingRepository } from './meetings/repository';
 import { SessionManager } from './session/session-manager';
@@ -142,7 +143,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     exportCache: exports.cache,
     log: log.child({ component: 'meetings' }),
   });
-  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, auth, integrations, share, startedAtMs: Date.now() };
+  const accounts = meetings
+    ? new AccountService({
+        repository: meetings,
+        sessions,
+        deletion: meetingDeletion,
+        auth,
+        integrations,
+        closeUserSockets: (userId) => void gateway.closeUser(userId, 'account deleted'),
+        log: log.child({ component: 'account' }),
+      })
+    : null;
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));

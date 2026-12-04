@@ -135,6 +135,36 @@ export class AuthService {
     }
   }
 
+  /**
+   * Password re-check for a destructive action (ARCHITECTURE §20.12). Uses the login rate limiter (key
+   * `email:<email>`): throws AuthError 429 when the limit is hit; a correct password resets the counter.
+   */
+  async verifyPassword(userId: string, password: string): Promise<boolean> {
+    const user = this.store.findUserById(userId);
+    if (!user) return false;
+    const wait = this.limiter.hit(`email:${user.email}`, this.settings.rateLimitMax);
+    if (wait > 0) {
+      this.log.warn('auth rate limited', { scope: 'email' });
+      throw new AuthError(429, 'RATE_LIMITED', 'Too many attempts. Try again later.', wait);
+    }
+    const ok = await this.hasher.verify(password, user.passwordHash);
+    if (ok) this.limiter.reset(`email:${user.email}`);
+    return ok;
+  }
+
+  /** Public account data for the data export, or null. */
+  accountOf(userId: string): { id: string; name: string; email: string; createdAt: number } | null {
+    const u = this.store.findUserById(userId);
+    return u ? { id: u.id, name: u.name, email: u.email, createdAt: u.createdAt } : null;
+  }
+
+  /** Deletes the account and (by cascade) everything that hangs on it. Returns false if it did not exist. */
+  deleteUser(userId: string): boolean {
+    const deleted = this.store.deleteUser(userId);
+    if (deleted) this.log.info('account deleted', { userId });
+    return deleted;
+  }
+
   /** Display name of an account (email footer), or null. */
   nameOf(userId: string): string | null {
     return this.store.findUserById(userId)?.name ?? null;
