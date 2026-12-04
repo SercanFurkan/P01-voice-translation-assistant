@@ -53,9 +53,38 @@ Rough cost for a 60-minute meeting: about $0.37 in total, of which notes are abo
 
 ## Sessions, saved data, and downloads
 
-Sessions run in memory while active. Transcript events and session metadata are written under `./data/sessions/<session-id>/` by default. When a session ends, the app creates Markdown and plain-text transcript downloads; if final notes generation succeeds, it also saves them as `notes.json` and a downloadable `notes.md`. Audio is not stored. Set `DATA_DIR` to choose another storage directory. The default `data/` directory is gitignored.
+Sessions run in memory while active. Transcript events and session metadata are stored in SQLite by default (see Storage below; the older `./data/sessions/<session-id>/` folders are only imported). When a session ends, the app creates Markdown and plain-text transcript downloads; if final notes generation succeeds, it also saves them as `notes.json` and a downloadable `notes.md`. Audio is not stored. Set `DATA_DIR` to choose another storage directory. The default `data/` directory is gitignored.
 
 Download links are available from the session UI, including during a session for the transcript so far. If the backend restarts, saved session files can still be served from disk.
+
+### Storage: SQLite meetings
+
+- `STORAGE_BACKEND=db` (default): meetings are stored in SQLite at `DATABASE_PATH` (default `<DATA_DIR>/minuvo.db`). `STORAGE_BACKEND=files` is a rollback switch kept for one release; it disables past meetings, search, and account export/deletion.
+- Existing `DATA_DIR/sessions/<session-id>` folders are imported at startup (before the server listens). The folders are read only and never modified. Manual import: `npm run data:import -w backend`.
+- `SESSION_RETENTION_DAYS`: delete meetings older than this many days. Empty or `0` (default) keeps them forever.
+- Design details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §20.
+
+### Past meetings REST API (owner-scoped)
+
+- `GET /api/sessions`: past meetings list
+- `GET /api/sessions/search?q=`: search across meetings
+- `PATCH /api/sessions/:id`: rename a meeting
+- `DELETE /api/sessions/:id`: delete a meeting
+- `GET /api/account/export`: export the account's data
+- `DELETE /api/account`: delete the account and its data
+
+## Going online
+
+See [`docs/DEPLOY.md`](docs/DEPLOY.md) for the topology, TLS reverse proxy, environment, backups, and load check. The privacy notice is a draft that needs legal review: [`docs/PRIVACY-DRAFT.md`](docs/PRIVACY-DRAFT.md).
+
+With `NODE_ENV=production` the server refuses unsafe settings at startup, such as mock mode, `AUTH_REQUIRED=false`, a non-https `PUBLIC_BASE_URL`, missing `TRUST_PROXY` or `DAILY_COST_LIMIT_USD`, and debug logs. New variables to set (names only; see [`docs/env.example`](docs/env.example)): `PUBLIC_BASE_URL`, `TRUST_PROXY`, `ALLOWED_ORIGINS`, `DAILY_COST_LIMIT_USD`, `USER_SESSION_LIMIT`, `USER_DAILY_MINUTES`, `WS_CONNECTIONS_PER_IP`, `METRICS_TOKEN`, `BACKUP_DIR`, `BACKUP_KEEP`.
+
+## Operations
+
+- Backup: `npm run db:backup -w backend` (writes to `BACKUP_DIR`, keeps `BACKUP_KEEP` copies)
+- Verify a backup: `npm run db:verify -w backend -- <file>`
+- Health: `GET /healthz` (liveness), `GET /readyz` (readiness)
+- Metrics: `GET /api/metrics`, with `Authorization: Bearer $METRICS_TOKEN` or from loopback only
 
 ## Optional real providers
 
@@ -93,6 +122,8 @@ npm run build
 ```
 
 All three commands use local mocks or unit/integration fixtures; they do not require provider credentials.
+
+Manual checks, not part of `npm test`: the load check `tests/scripts/load-check.ts` and the CSP browser check `tests/e2e/csp.e2e.ts` (see [`docs/DEPLOY.md`](docs/DEPLOY.md) §10).
 
 ### Browser e2e exploration
 

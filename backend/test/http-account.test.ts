@@ -294,6 +294,25 @@ describe('GET /api/account/export', () => {
     expect(log).not.toContain('Yeni toplantı');
   });
 
+  it('writes the usage records of the account after the sessions (numbers only, other users excluded)', async () => {
+    const { app } = await boot();
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const ben = await signup(app.url, 'Ben', 'ben@example.com');
+    const start = (owner: Account) => app.context.sessions.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], notesLanguages: ['tr'] }, new CapturingSink(), owner.user.id);
+    const mine = await start(ana);
+    mine.writeAudio(new Uint8Array(2000 * 32));
+    const theirs = await start(ben);
+    theirs.writeAudio(new Uint8Array(500 * 32));
+    const res = await send(app, 'GET', '/api/account/export', ana.cookie);
+    const text = await res.text();
+    const file = JSON.parse(text) as AccountExportFile;
+    expect(Object.keys(file)).toEqual(['schemaVersion', 'exportedAt', 'account', 'sessions', 'usage']);
+    expect(file.usage).toHaveLength(1);
+    expect(file.usage![0]).toMatchObject({ sessionId: mine.id, sttAudioMs: 2000, estimatedCostUsd: 0 });
+    expect(file.usage![0]!.startedAt).toMatch(/^\d{4}-/);
+    expect(text).not.toContain(theirs.id);
+  });
+
   it('an empty account exports an empty list', async () => {
     const { app } = await boot();
     const ana = await signup(app.url, 'Ana', 'ana@example.com');

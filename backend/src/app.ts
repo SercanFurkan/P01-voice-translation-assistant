@@ -4,6 +4,8 @@ import type { SpeechServices } from '@p01/shared';
 import { defaultAllowedOrigins, parseConfig, type AppConfig, type Env } from './config';
 import type { AppContext } from './context';
 import { createStaticHandler } from './http/static';
+import { buildSecurityHeaders, setHeaders } from './http/security-headers';
+import { checkProduction } from './production-check';
 import { Router } from './http/router';
 import { registerRoutes } from './http/routes';
 import { ChromiumPdfRenderer } from './export/pdf/chromium-renderer';
@@ -24,6 +26,10 @@ import { RetentionJob, type RetentionClock } from './meetings/retention';
 import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
 import type { MeetingRepository } from './meetings/repository';
+import { MetricsRegistry } from './metrics/registry';
+import type { HealthProbe } from './metrics/types';
+import { UsageLedger } from './usage/ledger';
+import type { UsagePrices } from './usage/prices';
 import { SessionManager } from './session/session-manager';
 import { createSessionStorage } from './storage/factory';
 import { loadSpeechServices } from './services';
@@ -61,6 +67,10 @@ export interface CreateAppOptions {
   meetingRepository?: MeetingRepository;
   /** Test-only clock of the retention job (fake timers). Never from env. */
   meetingsClock?: RetentionClock;
+  /** Test-only clock of the usage ledger (fake UTC days). Never from env. */
+  usageClock?: { now(): number };
+  /** Test-only price table of the usage ledger. Never from env. */
+  usagePrices?: UsagePrices;
 }
 
 export interface AppHandle {
@@ -68,6 +78,8 @@ export interface AppHandle {
   url: string;
   /** Ends sessions gracefully, then stops the HTTP server. */
   close(): Promise<void>;
+  /** SIGTERM step 1 (ARCHITECTURE §21.11): /readyz answers 503 and new WS upgrades 503. Idempotent. */
+  beginDrain(): void;
 }
 
 /** Internal handle with extras for tests/main. */
@@ -90,6 +102,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const services = options.services ?? (loadSpeechServices(options.env));
 
   const db = openDatabase(config.databasePath);
+  const metrics = new MetricsRegistry();
+  const health: HealthProbe & { draining: boolean } = {
+    draining: false,
+    databaseOk: () => {
+      try {
+        db.prepare('SELECT 1').get();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
   const storage = createSessionStorage({
     config,
     db,
@@ -97,7 +121,22 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     hooks: { onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure() },
   });
   const store = storage.store;
-  const sessions: SessionManager = new SessionManager({ config, services, log, store, onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
+  const usage = new UsageLedger({
+    db,
+    log: log.child({ component: 'usage' }),
+    dailyCostLimitUsd: config.dailyCostLimitUsd,
+    sttModel: options.env.SONIOX_STT_MODEL?.trim() || 'stt-rt-v6',
+    mock: {
+      stt: services.modes.stt.mode === 'mock',
+      translation: services.modes.translator.mode === 'mock',
+      notes: services.modes.notes.mode === 'mock',
+      liveNotes: services.modes.liveNotes.mode === 'mock',
+    },
+    ...(options.usageClock ? { clock: options.usageClock } : {}),
+    ...(options.usagePrices ? { prices: options.usagePrices } : {}),
+  });
+  metrics.bind({ cost: () => usage.costSnapshot() });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, isDraining: () => health.draining, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -114,6 +153,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       extensionTokenTtlMs: config.extensionTokenTtlMs,
       rateLimitMax: config.loginRateLimitMax,
       rateLimitIpMax: config.loginRateLimitIpMax,
+      pairingRateLimitIpMax: config.pairingRateLimitIpMax,
       rateLimitWindowMs: config.loginRateLimitWindowMs,
     },
   });
@@ -157,6 +197,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         deletion: meetingDeletion,
         auth,
         integrations,
+        usage,
         closeUserSockets: (userId) => void gateway.closeUser(userId, 'account deleted'),
         log: log.child({ component: 'account' }),
       })
@@ -176,17 +217,21 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     }
   }
-  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, startedAtMs: Date.now() };
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
-  router.setFallback(createStaticHandler(config.frontendDistDir));
+  const securityHeaders = buildSecurityHeaders(config);
+  router.setFallback(createStaticHandler(config.frontendDistDir, { htmlHeaders: securityHeaders.html, assetHeaders: securityHeaders.asset, blockSourceMaps: config.production }));
 
   const server = createServer((req, res) => {
+    setHeaders(res, securityHeaders.api);
+    res.on('finish', () => metrics.http(res.statusCode));
     void router.handle(req, res, context);
   });
 
   const gateway = new WsGateway(context, options.wsHeartbeat ? { heartbeat: options.wsHeartbeat } : {});
   gateway.attach(server);
+  metrics.bind({ sessions: () => sessions.stateCounts(), wsConnections: () => gateway.connectionCount });
   integrations.jobs = new ExportJobRunner({
     service: integrations,
     log: log.child({ component: 'export-jobs' }),
@@ -220,11 +265,13 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     });
   } catch (err) {
+    metrics.close();
     db.close();
     throw err;
   }
 
   retention?.start();
+  usage.start();
   const port = (server.address() as AddressInfo).port;
   if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
   const host = config.host.includes(':') ? `[${config.host}]` : config.host;
@@ -239,9 +286,14 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     storage: config.storageBackend,
   });
 
+  if (config.production) for (const warning of checkProduction(options.env, config).warnings) log.warn(warning);
+  const beginDrain = (): void => {
+    health.draining = true;
+  };
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
     closing ??= (async () => {
+      beginDrain();
       log.info('closing: ending sessions');
       await retention?.close();
       await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
@@ -251,10 +303,12 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      usage.close(); // final usage flush, after the last session ended
+      metrics.close();
       db.close();
     })();
     return closing;
   };
 
-  return { port, url, close, config, server, gateway, context };
+  return { port, url, close, beginDrain, config, server, gateway, context };
 }

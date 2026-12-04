@@ -5,6 +5,7 @@ Owner: **architect**. Status: v1 (MVP, implemented) 2026-11-20 · **v2 "Smart me
 Where §1–§11 and §12 disagree, **§12 wins**. Sections that v2 replaces are marked "→ v2: §12…".
 **v3 "Speakers" (§17): implemented 2026-12-02, real-service eval pending, for issue #4.** Additive; the server speaks v2 and v3, v2 clients are unchanged.
 **Issue #6 "Meetings on the database" (§20): designed 2026-12-04.** With `STORAGE_BACKEND=db` (default) meetings live in SQLite; §20 wins over the folder descriptions in §9.4, §12.7 and §17.5.
+**Issue #11 "Going online" (§21): designed 2026-12-04.** Production config check, trusted proxy IPs, security headers, limits, usage records, cost guard, metrics, health, backups; §21 wins over §6.2 (bind address), §9.1 (session limit), §14.2 (client IP) and §20.14 (FTS scope).
 Shared contract (source of truth for every interface): **`shared/src/protocol.ts`** (package `@p01/shared`).
 Decisions and their rationale: `docs/DECISIONS.md`. Env template: `docs/env.example` (to be copied to `/.env.example`).
 
@@ -184,7 +185,8 @@ Ownership is **disjoint**: every path has exactly one owner role. Don't edit pat
 │   ├── src/session/                SessionManager, Session, TranslationQueue, SttSupervisor (reconnect), AudioRingBuffer
 │   ├── src/storage/                SessionStore (session.json, segments.jsonl, transcript/summary files) → #6: interface + File/Db stores, importer, factory (§20)
 │   ├── src/meetings/               (#6, §20) MeetingRepository, search folding, list/search params, deletion, account, retention
-│   ├── src/db/                     (#5) SQLite open + numbered migrations (§14.3, §20.3)
+│   ├── src/db/                     (#5) SQLite open + numbered migrations (§14.3, §20.3); (#11) backup helpers (§21.14)
+│   ├── src/usage/, src/metrics/    (#11, §21.7, §21.9) usage ledger + price table; metrics registry and seam types
 │   ├── src/export/                 transcript-md.ts, transcript-txt.ts, summary-md.ts (pure functions)
 │   ├── src/speakers/               (v3, §17) speaker registry, resolve helpers, name rules, optional mic/tab attributor
 │   ├── scripts/                    (v3, §17.9 KB6) manual real-key tools, not in npm test
@@ -437,6 +439,7 @@ Speech task S6 measures the real numbers.
 ```
 - Sessions live in an in-memory `Map<SessionId, Session>`. Ended sessions stay in memory for 1 h, then are evicted (REST falls back to disk).
 - Only one session can be active per WS connection. Multiple concurrent sessions per server are allowed (soft limit 5 → `SESSION_LIMIT_REACHED`).
+  → #11 (§21.6): `SESSION_LIMIT` env (default 5) plus per-user limits, daily minutes and the daily cost guard.
 - `MAX_SESSION_MINUTES` (240) → auto end, reason `max_duration`. The Soniox stream is rotated at 280 min.
 
 ### 9.2 STT supervision (backend `SttSupervisor`)
@@ -1375,7 +1378,8 @@ plus the answers to its open points. Code: `backend/src/auth/` (service, store, 
 - Rate limits: fixed window `LOGIN_RATE_LIMIT_WINDOW_MS` (default 15 min) shared by login and signup,
   `LOGIN_RATE_LIMIT_MAX` per email (default 10) and `LOGIN_RATE_LIMIT_IP_MAX` per client IP (default 50).
   A successful login resets the email counter. Counters live in memory (one process; issue #11 revisits this).
-  The IP is the TCP peer address; no proxy header is trusted yet.
+  The IP is the TCP peer address; no proxy header is trusted yet. → #11 (§21.4): `X-Forwarded-For` is honoured only
+  from `TRUST_PROXY` peers; IPv6 clients are bucketed per /64.
 
 ### 14.3 Storage
 
@@ -3068,10 +3072,452 @@ account export → account delete and asserts that none of the meeting texts, th
   pause.
 - Search matches FTS across all users first and applies the owner scope after the join, so very short prefixes cost
   O(all matches). This is acceptable for local and small deployments. Revisit (an owner column in FTS, or a
-  per-session prefilter) with issue #11.
+  per-session prefilter) with issue #11. → #11: fixed by an indexed owner scope token (§21.13, migration 007).
 
 ### 20.15 Roles, seam and tasks
 Two backend developers work in parallel with **disjoint files**: **db** (schema, stores, repository, importer, factory)
 and **api** (config, routes, deletion, account, retention, wiring in `app.ts`). The seam is `MeetingRepository` +
 `createSessionStorage` (§20.6), plus `search-text.ts` (§20.4, db) which api imports for queries and snippets. QA owns
 `tests/`. Full task list with files and acceptance: `docs/issues/backlog/06-meetings-db-plan.md`.
+
+---
+
+## 21. Going online: HTTPS, limits, usage and cost, metrics, backups (issue #11)
+
+Status: **designed 2026-12-04 (architect), branch `feat/11-launch-readiness`.** Decisions: `DECISIONS.md` §9.
+Operations guide: `docs/DEPLOY.md`. Privacy text (draft, needs legal review): `docs/PRIVACY-DRAFT.md`. Task plan
+with file ownership: `docs/issues/backlog/11-launch-readiness-plan.md`. Owner of all code below: backend, split into
+the roles **sec** and **ops** (§21.16). No new npm dependency.
+
+Where §6.2 ("binds to 127.0.0.1"), §9.1 (soft limit 5), §14.2 (IP = TCP peer) and §20.14 (FTS scope limit) disagree
+with this section, **§21 wins**.
+
+### 21.1 Topology (single instance, decision DECISIONS §9.1)
+```
+ Browser / extension ──HTTPS + WSS──► reverse proxy (Caddy or nginx, TLS, :443)
+                                          │ HTTP/1.1 + Upgrade, X-Forwarded-For, idle timeout ≥ 75 s
+                                          ▼
+                              Node backend (one process, HOST=127.0.0.1, PORT=8787)
+                              serves frontend/dist + /api + /ws + /healthz + /readyz
+                                          │
+                     SQLite DATABASE_PATH (WAL) ── daily VACUUM INTO backups ──► BACKUP_DIR ──► off-host copy
+                                          │
+                     Soniox (WSS), Anthropic (HTTPS), SMTP provider, Notion, Google (HTTPS)
+```
+- One Node process holds every live session in memory (§9.1). A proxy restart drops the sockets; clients resume
+  within `SESSION_RESUME_GRACE_MS` (§8). A backend restart ends running sessions (`server_shutdown`, §21.11).
+- The backend never terminates TLS. `PUBLIC_BASE_URL` is the public origin (`https://…`).
+- Path to several instances (not built): §21.12.
+
+### 21.2 Production configuration check (`NODE_ENV=production`)
+`backend/src/production-check.ts` (sec, pure): `checkProduction(env: Env, config: AppConfig): { problems: string[];
+warnings: string[] }`. `parseConfig` calls it when `config.production` is true and throws ONE `ConfigError` that lists the base parse problems and the production problems together; `main.ts` already prints the message and exits 1. Warnings are logged once at startup (`warn`, names only).
+Messages name variables, never values. `NODE_ENV` is production only when it equals `production` (trimmed,
+lower-cased); anything else (also empty) is development.
+
+| # | Rule (production) | Result |
+|---|---|---|
+| P1 | `MOCK_MODE` is true | problem "MOCK_MODE must be false in production" |
+| P2 | `AUTH_REQUIRED` is not explicitly true (unset counts as false) | problem |
+| P3 | `SONIOX_API_KEY` or `ANTHROPIC_API_KEY` blank (a blank key silently falls back to a mock, §6.3) | problem per variable |
+| P4 | `PUBLIC_BASE_URL` missing, not `https:`, or has a path other than `/`, a query, a fragment or credentials | problem |
+| P5 | `ALLOWED_ORIGINS` not set explicitly (the dev default list is never used in production) | problem |
+| P6 | an `ALLOWED_ORIGINS` entry that is not `https://host[:port]` or `chrome-extension://<32 letters a–p>` | problem (no value echoed) |
+| P7 | the origin of `PUBLIC_BASE_URL` is not in `ALLOWED_ORIGINS` | problem |
+| P8 | `TRUST_PROXY` empty (per-IP limits would see only the proxy, §21.4) | problem |
+| P9 | `DAILY_COST_LIMIT_USD` empty | problem |
+| P10 | `LOG_LEVEL=debug` (debug logs transcript text, §1) | problem |
+| P11 | `DATABASE_PATH=:memory:` | problem |
+| P12 | `REQUIRE_CONSENT` explicitly false | problem. In production its default is **true** regardless of `HOST` (behind a local proxy `HOST` is loopback) |
+| P13 | `OAUTH_REDIRECT_BASE_URL` set and not `https:` | problem |
+| P14 | a `TRUST_PROXY` entry with prefix length 0 (`0.0.0.0/0`, `::/0`) | problem naming the variable only. Such an entry trusts every peer. Only `/0` is detected: split full ranges (`0.0.0.0/1` + `128.0.0.0/1`) are not, see §21.17 (b) |
+| W1 | `STORAGE_BACKEND=files` | warning "account deletion/export are unavailable in files mode" |
+| W2 | `SESSION_RETENTION_DAYS` empty/0 | warning "no retention configured; the privacy notice must state indefinite storage" |
+| W3 | `ALLOWED_ORIGINS` contains the dev extension origin (`DEV_EXTENSION_ORIGIN`) | warning |
+| W4 | `PDF_CHROMIUM_SANDBOX=false` | warning |
+| W5 | `METRICS_TOKEN` empty | warning "metrics only reachable from loopback" |
+| W6 | `SMTP_URL` set with `smtp://` and port 25 | warning "use port 587 (STARTTLS) or smtps://" |
+| W7 | `HOST` is not a loopback address | warning (behind the local proxy the backend binds loopback) |
+
+Notes: `METRICS_TOKEN` containing any whitespace is a config error in every mode. The origin rules (P4–P7, W3) read
+the raw `ALLOWED_ORIGINS` entries, so an entry with a path is refused even though the normaliser would drop it (§21.15).
+
+`AppConfig` gains `production: boolean`. Tests (`backend/test/production-check.test.ts`, sec): every P-rule alone
+fails with its variable name and without the value; a complete safe env passes; a non-production env with the same
+unsafe flags passes (local dev keeps working); `parseConfig` throws `ConfigError` listing all problems at once.
+
+### 21.3 Cookie `Secure`
+Already implemented (`cookieSecure`, `backend/src/http/routes/auth.ts`): `Secure` when `PUBLIC_BASE_URL` starts with
+`https://`, for login, signup, logout and account deletion. #11 adds only the tests (sec, `backend/test/http-auth-cookie.test.ts`):
+https base URL → `Set-Cookie` of login/signup/logout/account-delete contains `; Secure`; http or unset → it does not.
+In production P4 makes `Secure` mandatory. The cookie stays `HttpOnly; SameSite=Lax; Path=/` (§14.2).
+
+### 21.4 Client IP and trusted proxies
+`TRUST_PROXY`: comma-separated IPv4/IPv6 addresses or CIDRs (`127.0.0.1`, `::1`, `10.0.0.0/8`) or the word
+`loopback` (= `127.0.0.0/8`, `::1/128`, `::ffff:127.0.0.0/104`). Empty = trust nobody (default, local mode). Invalid
+entry → `ConfigError` "TRUST_PROXY contains an invalid address". `AppConfig.trustProxy: readonly string[]`.
+
+`backend/src/http/client-ip.ts` (sec, pure, `node:net` `BlockList` + `isIP`, cached per config):
+```ts
+/** Client address of an HTTP request or WS upgrade, honouring TRUST_PROXY. Never throws. */
+export function clientIp(req: IncomingMessage, trustProxy: readonly string[]): string;
+/** Bucket key for per-IP limits: IPv4 as is; IPv6 → its /64 prefix ("2001:db8:1:2::/64"). */
+export function ipLimitKey(ip: string): string;
+```
+Rule: `peer` = `req.socket.remoteAddress` (an IPv4-mapped IPv6 `::ffff:a.b.c.d` becomes `a.b.c.d`; missing →
+`"unknown"`). If `peer` is not trusted → `peer`. Otherwise read every `X-Forwarded-For` header line, split on `,`,
+trim, and walk **from the right**: skip entries that are valid IPs inside `TRUST_PROXY`; the first valid untrusted entry
+is the client. A malformed entry, or a list that runs out → `peer`. `X-Real-IP` and `Forwarded` are ignored (the proxy
+config in DEPLOY.md sets `X-Forwarded-For`). The existing `clientIp(req)` in `http/auth.ts` becomes a re-export with the
+new signature; every caller passes `ctx.app.config.trustProxy` (login/signup §14.2, pairing §21.6, WS §21.6).
+IP addresses are personal data: they are **never logged** (log the scope, e.g. `{scope: 'ip'}`); `log.ts` (sec) adds
+the keys `ip`, `ips`, `clientIp`, `remoteAddress`, `xForwardedFor`, `peer`, `remote_ip`, `remoteip`, `x-real-ip`, `forwarded` to the redacted names.
+Tests: spoofed left-most XFF entries ignored; chain of two trusted proxies; untrusted peer with XFF → peer; IPv6 /64
+key; mapped IPv4; malformed entries.
+
+### 21.5 Security headers
+`backend/src/http/security-headers.ts` (sec, pure):
+```ts
+export interface SecurityHeaderSets { api: Record<string, string>; html: Record<string, string>; asset: Record<string, string> }
+export function buildSecurityHeaders(config: AppConfig): SecurityHeaderSets; // computed once at startup
+export function setHeaders(res: ServerResponse, headers: Record<string, string>): void; // res.setHeader for each
+```
+`app.ts` (ops) calls `setHeaders(res, sets.api)` first thing in the request handler, so **every** response (routes,
+404/405/500 errors, attachments, static) carries the API set; `writeHead` headers of a handler still win for equal
+names. The static handler gets `createStaticHandler(dir, { htmlHeaders: sets.html, assetHeaders: sets.asset })` (sec
+changes `http/static.ts`) and sets them for `.html` respectively all other files. In production `*.map` files are not served (404;
+`createStaticHandler` option `blockSourceMaps: config.production`).
+
+Common to all sets: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` (meeting ids are in app URLs),
+`X-Frame-Options: DENY`, and when `PUBLIC_BASE_URL` is https `Strict-Transport-Security: max-age=31536000;
+includeSubDomains` (no `preload`: that is a domain owner's decision).
+
+| Set | Extra headers |
+|---|---|
+| `api` | `Content-Security-Policy: default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'` |
+| `html` | CSP below; `Cross-Origin-Opener-Policy: same-origin`; `Cross-Origin-Resource-Policy: same-origin`; `Permissions-Policy: microphone=(self), display-capture=(self), camera=(), geolocation=(), payment=(), usb=(), interest-cohort=()` |
+| `asset` | `Cross-Origin-Resource-Policy: same-origin`. **No** `Content-Security-Policy` (non-HTML static responses: assets, favicon) |
+
+HTML CSP (one line in the header; the built frontend was checked: no inline scripts, fonts self-hosted via
+`@fontsource`, three.js in a lazy same-origin chunk with no remote models, the AudioWorklet loaded from a same-origin
+`/assets/*.js` URL (`?worker&url`), downloads via `blob:` object URLs, React/GSAP style objects set through CSSOM):
+```
+default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:;
+font-src 'self' data:; connect-src 'self' <WSS>; media-src 'self' blob:; worker-src 'self' blob:;
+object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'[; upgrade-insecure-requests]
+```
+- `<WSS>` = `wss://<host of PUBLIC_BASE_URL>` when it is https (older Safari does not match `wss:` with `'self'`);
+  omitted otherwise. `upgrade-insecure-requests` only with an https `PUBLIC_BASE_URL`.
+- `'unsafe-inline'` for **styles only**: ported React Bits components and inline SVG icon bodies may carry style
+  attributes; scripts stay strict, so the residual risk is CSS injection, not script execution.
+- CORP is **not** set on API responses: the extension calls the API cross-origin with host permissions.
+- The PDF export HTML keeps its own meta CSP (§13.6); headless Chromium never sees these headers.
+- Check (QA, manual, documented in the plan): production build served by the backend with `NODE_ENV=production`-style
+  headers; headless Chromium visits `/`, `/login`, a mock meeting and the past-meetings page; zero
+  `securitypolicyviolation` events and console CSP errors (mobile 390 px + desktop 1440 px).
+- Tests (sec): each set's exact header values for https and http base URLs; a 404 API error, a JSON route, an
+  attachment, `index.html` and an `/assets/*` file each carry the right set.
+
+### 21.6 Limits
+
+| Limit | Env (default) | Key | Enforced in | Answer |
+|---|---|---|---|---|
+| Running sessions per server | `SESSION_LIMIT` (5; 1–10000) — replaces the constant `MAX_CONCURRENT_SESSIONS` | server | `SessionManager.start` (ops) | WS fatal `SESSION_LIMIT_REACHED` "The server is busy. Try again in a few minutes." `retryable: true` |
+| Running sessions per user | `USER_SESSION_LIMIT` (2; 1–100) | owner id (anonymous sessions: not counted, only the server limit) | `SessionManager.start` | WS fatal `SESSION_LIMIT_REACHED` "You already have N meetings running. End one first." `retryable: false` |
+| Meeting minutes per user per UTC day | `USER_DAILY_MINUTES` (480; 0 = off; 0–10080) | owner id | `SessionManager.start`, via `UsageLedger.userMinutesToday` (§21.7) | WS fatal `USAGE_LIMIT_REACHED` "Daily meeting time used up. It resets at 00:00 UTC." `retryable: true`, `retryAfterMs` = ms until next UTC midnight |
+| Daily cost guard | `DAILY_COST_LIMIT_USD` (empty = off; required in production) | server, UTC day | `SessionManager.start` (§21.8) | WS fatal `CAPACITY_REACHED` "Minuvo has reached today's capacity. New meetings can start after 00:00 UTC." `retryable: true`, `retryAfterMs` as above |
+| Open WS connections per client IP | `WS_CONNECTIONS_PER_IP` (20; 1–10000) | `ipLimitKey(clientIp)` | `WsGateway.handleUpgrade` (ops), after the path and origin checks, before `handleUpgrade` | HTTP `429 Too Many Requests` + `Retry-After: 10` on the upgrade, socket destroyed; `warn` "ws per-ip limit" once per key per minute (no IP in the log) |
+| `POST /api/extension/pair` per client IP | `PAIRING_RATE_LIMIT_IP_MAX` (10 per fixed 15-min window) | `ipLimitKey(clientIp)` | `AuthService.startPairing(ip)` (sec) with its own `FixedWindowLimiter` | 429 `RATE_LIMITED`, `retryAfterMs` + `Retry-After` (existing `sendAuthError`) |
+| Pending pairings (global) | constant `MAX_PENDING_PAIRINGS = 2000` | server | `AuthService.startPairing` after `prunePairings()` | 429 `RATE_LIMITED` "Pairing is busy. Try again in a minute." `retryAfterMs: 60000`; `warn` "pairing capacity reached" at most once a minute |
+
+- Order of the checks in `SessionManager.start`: shutting down → blocked user (§20.12) → server limit → user session
+  limit → cost guard → user minutes. Resume (`session.resume`) is never refused by these limits: it continues an
+  existing meeting. A session admitted under the minute limit runs to `MAX_SESSION_MINUTES` (the limit is checked at
+  start only, documented in the privacy/terms draft as "fair use").
+- Refusals increment `metrics.sessions.refusedTotal[code]` and log `info` `session refused {code}` (no user id at
+  info; `debug` may carry it).
+- All per-user and per-IP counters are in memory (single instance, §21.12). Usage minutes survive restarts via the
+  DB (§21.7). The login/signup per-IP limit (§14.2) is keyed by `ipLimitKey(clientIp)` (IPv6 /64), like pairing and WS. Limiter design: §21.6a.
+- Frontend: the new codes fall into the generic message today. Optional task F1 of the plan (§21.16) adds proper copy.
+
+### 21.6a Rate limiter (`FixedWindowLimiter`, sec)
+Two tiers inside one limiter, so a flood of single-use keys cannot lock real users out:
+- **`fresh` map:** keys seen once in their window. Bounded (default 50 000 keys); when full the oldest entry is
+  forgotten, so a new key is always admitted. Forgetting a single-use key costs at most one extra attempt.
+- **`protected` map:** a key is promoted on its 2nd hit in the window. Bounded (default 100 000 keys) and never evicted
+  before its window ends, so a flood cannot reset a victim's counter.
+- **Fail closed only when the `protected` map is full of live windows:** then a new key's 1st attempt is admitted and
+  its 2nd is refused (and not counted). Triggering this needs about 200 000 distinct keys in one 15-min window.
+- Eviction order uses a separate FIFO queue (O(1) amortised). The `protected` map is swept at most once per second.
+- Memory: worst case ≈ 20–24 MB per full limiter, ≈ 65 MB for all three instances below.
+
+Instances: login/signup use **separate** limiters for email keys and IP keys (`ipLimitKey`, IPv6 /64). The IP check
+runs **before** the email check, so an IP-limited request never creates email windows. An email-limited request still
+counts against the IP. Pairing (§21.6) has its own per-IP instance.
+
+### 21.7 Usage records (migration `006_usage.sql`, ops)
+```sql
+-- 006_usage.sql
+-- Per meeting. No FK to sessions on purpose: a user must not reset limits or cost history by deleting meetings, and
+-- the row holds no content (numbers only). Exception to the per-session table rule of §20.3, see DECISIONS §9.5.
+CREATE TABLE usage_sessions (
+  session_id                 TEXT PRIMARY KEY,
+  user_id                    TEXT REFERENCES users(id) ON DELETE SET NULL,  -- null: anonymous or deleted account
+  day                        TEXT NOT NULL,       -- UTC YYYY-MM-DD of the session start
+  started_at_ms              INTEGER NOT NULL,
+  updated_at_ms              INTEGER NOT NULL,
+  stt_model                  TEXT NOT NULL,
+  stt_audio_ms               INTEGER NOT NULL DEFAULT 0,
+  translation_calls          INTEGER NOT NULL DEFAULT 0,
+  translation_input_tokens   INTEGER NOT NULL DEFAULT 0,
+  translation_output_tokens  INTEGER NOT NULL DEFAULT 0,
+  translation_estimated      INTEGER NOT NULL DEFAULT 0,  -- 1 if any translation or notes call's tokens were estimated (shared flag)
+  notes_live_calls           INTEGER NOT NULL DEFAULT 0,
+  notes_final_calls          INTEGER NOT NULL DEFAULT 0,
+  notes_translation_calls    INTEGER NOT NULL DEFAULT 0,
+  notes_input_tokens         INTEGER NOT NULL DEFAULT 0,
+  notes_output_tokens        INTEGER NOT NULL DEFAULT 0,
+  cost_micro_usd             INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX usage_sessions_user ON usage_sessions(user_id, started_at_ms);
+CREATE INDEX usage_sessions_started ON usage_sessions(started_at_ms);
+
+-- Per user and UTC day of USE (a meeting across midnight counts on both days). Dies with the account.
+CREATE TABLE usage_user_days (
+  user_id         TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  day             TEXT NOT NULL,
+  stt_audio_ms    INTEGER NOT NULL DEFAULT 0,
+  cost_micro_usd  INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (user_id, day)
+) WITHOUT ROWID;
+
+-- Server totals per UTC day of use; no personal data, kept for the cost guard and accounting.
+CREATE TABLE usage_global_days (
+  day             TEXT PRIMARY KEY,
+  stt_audio_ms    INTEGER NOT NULL DEFAULT 0,
+  cost_micro_usd  INTEGER NOT NULL DEFAULT 0,
+  sessions        INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+```
+**`UsageLedger`** (`backend/src/usage/ledger.ts`, ops; synchronous SQL like §20.5; injected clock `{now(): number}`
+and `setInterval`/`clearInterval`, test hook `CreateAppOptions.usageClock`, never from env):
+```ts
+export interface UsageMeter {               // one per session id, created by the ledger
+  addAudioMs(ms: number): void;             // every binary frame written to the STT (Session.writeAudio)
+  addTranslation(model: string, usage: NotesUsage | null, estimate: NotesUsage): void; // usage null → estimate used
+  addNotes(kind: 'live' | 'final' | 'translation', model: string, usage: NotesUsage | null): void;
+}
+export class UsageLedger {
+  meter(sessionId: SessionId, ownerId: string | null, startedAtMs: number): UsageMeter; // same object per id
+  /** Flushed DB value + pending in-memory deltas, for the current UTC day. */
+  todayCostUsd(): number;
+  userMinutesToday(userId: string): number;
+  /** Writes pending deltas in ONE transaction: upsert usage_sessions, add to usage_user_days and usage_global_days. */
+  flush(): void;
+  /** Right before account deletion: flush, then owner set to null on this user's meters. */
+  forgetUser(userId: string): void;
+  start(): void;   // flush every USAGE_FLUSH_MS = 30 000 (unref'd); prune once a day
+  close(): void;   // final flush; called by app.close() after sessions.shutdown()
+  /** Account export (§20.12): rows of the user, oldest first. */
+  recordsOf(userId: string): AccountUsageRecord[];
+}
+```
+- **Write points:** `Session.writeAudio` → `addAudioMs(bytes / 32)`; `TranslationQueue` on a successful translation
+  → `addTranslation` (reported usage from the new optional `TranslateOptions.onUsage`, else the estimate below). Partial (draft) translations are metered too;
+  `runNotesCall` (`NotesUsageTotals.add`) → `addNotes` with the call's model, also for notes calls after the meeting
+  ended (regenerate, translate on demand, restored sessions: `ledger.meter(view.id, view.ownerId, startedAtMs)`).
+  `usage_global_days.sessions` is incremented when a meter is created for a newly started session (not on restore).
+- **Flush rules:** `flushPending` writes `usage_sessions.user_id` via `(SELECT id FROM users WHERE id = ?)`, inserts
+  `usage_user_days` rows only `WHERE EXISTS` the user, runs inside ONE outer transaction (BEGIN … COMMIT). Each meter's writes are
+  wrapped in their own try/catch inside it: a failing record is skipped with a `warn` (SQLite rolls back only that
+  statement), while the other meters and the global day totals are still committed. `forgetUser` runs right before account deletion (below).
+- **Day rule:** deltas go to the UTC day of the flush (≤ 30 s misattribution around midnight, accepted). On a day
+  change the ledger flushes, then resets its in-memory "today" totals (read lazily from the DB per user).
+- **Token estimate** (when the translator reports nothing, or the call failed, timed out or was aborted): `est(s) = ceil(utf8Bytes(s) / 3)`; input = 150 +
+  est(text) + Σ est(context lines); output = est(translation text). Failed translations are counted with the input estimate. Sets `translation_estimated = 1`, the shared flag that also covers estimated notes calls (unreported, failed, timed-out or aborted).
+- **Cost formula** (`backend/src/usage/prices.ts`, ops; constants with `PRICES_CHECKED_AT = '2026-12-04'` and a
+  comment pointing at DECISIONS §2/§5/§9.6; tests override them with `CreateAppOptions.usagePrices`):
+  `cost_micro_usd += round(audioMs × sttUsdPerHour / 3.6)` (µUSD; remainders carried in memory) and, per LLM call,
+  `+= inputTokens × inUsdPerMTok + outputTokens × outUsdPerMTok` (USD per MTok equals µUSD per token).
+  Table: STT `stt-rt-v6` $0.12/h; `claude-haiku-5-5` $0.10/$0.50; `claude-sonnet-5-5` $2/$10; `claude-opus-5-5`
+  $4/$20. A model id missing from the table is priced like the most expensive entry (conservative) and logged once
+  (`warn` "usage price unknown {model}"). A service whose mode is `mock` (`services.modes`) costs 0.
+- **Retention:** `usage_sessions` and `usage_user_days` rows older than `USAGE_RETENTION_DAYS = 400` (constant) are
+  deleted by the daily prune; `usage_global_days` is kept (no personal data). Account deletion: `usage_user_days`
+  cascades, `usage_sessions.user_id` becomes null (anonymous cost history). Meeting deletion does not touch usage rows.
+- **Account export (§20.12):** `AccountExportFile.usage = ledger.recordsOf(userId)` (shared type
+  `AccountUsageRecord`), written after the sessions. `estimatedCostUsd = cost_micro_usd / 1e6`.
+- The end-of-session log line (§12.10) gains `sttAudioMs`, `translationTokens`, `costUsd` (numbers only).
+- Tests (ops) on a fake clock with counting fake services (fake STT, a translator that calls `onUsage` and one that
+  does not, a notes generator reporting usage): audio and tokens land in all three tables after `flush`; the estimate
+  path sets the flag; midnight crossing splits `usage_user_days`; restart (new ledger on the same DB) keeps today's
+  totals; account deletion nulls/cascades; meeting deletion keeps the row; prune boundary at 400 days.
+
+### 21.8 Daily cost guard
+- `DAILY_COST_LIMIT_USD`: decimal `^\d+(\.\d{1,2})?$`, > 0 and ≤ 100000; empty = off (development default). Parsed to
+  `AppConfig.dailyCostLimitUsd: number | null`.
+- Estimate = `UsageLedger.todayCostUsd()` (UTC day; flushed + pending). It covers STT, translation, live and final
+  notes and notes translations of every user, including anonymous.
+- `SessionManager.start` refuses when `estimate >= limit` with `CAPACITY_REACHED` (§21.6). **Running sessions continue**
+  (audio, translation, live notes, final notes). `session.resume`, `POST /notes` and notes translations are not
+  blocked (they finish meetings that were admitted).
+- Alerts (logged by the ledger, at most once per UTC day each): `warn` "daily cost at 80%" `{day, estimateUsd,
+  limitUsd}` when the estimate first crosses 80 %, and `error` "daily cost limit reached" with the same fields when it
+  first crosses 100 % (on a refusal or on a flush, whichever comes first). The platform's log alerting watches for
+  the `error` line (DEPLOY.md). Metrics show `cost.limitReached`.
+- Tests (ops, fake clock, counting fakes, `usagePrices` override): below the limit a start succeeds; after enough
+  usage the next start gets `CAPACITY_REACHED` with `retryAfterMs` to midnight while a running session keeps
+  receiving `translation.final`; exactly one `error` log line for many refusals; the next UTC day admits again;
+  limit unset → never refused.
+
+### 21.9 Metrics
+`backend/src/metrics/registry.ts` (ops): in-memory counters and gauges, a ring of the last
+`PIPELINE_SAMPLE_WINDOW = 2048` `pipelineMs` samples (p50/p95 by sorting a copy on read, same pick rule as
+`Session.logStats`), and `perf_hooks.monitorEventLoopDelay` (p95 in ms; the synchronous SQLite calls make this the
+first thing to watch). `snapshot(): MetricsResponse` (shared type). The seam for the sec role
+(`backend/src/metrics/types.ts`, ops, created verbatim in the first commit of O1):
+```ts
+import type { ErrorCode, MetricsResponse } from '@p01/shared';
+export interface MetricsSource { snapshot(): MetricsResponse }
+export interface HealthProbe {
+  /** True after SIGTERM (main.ts → app.beginDrain()). */
+  readonly draining: boolean;
+  /** SELECT 1 on the database; false on any error. Never throws. */
+  databaseOk(): boolean;
+}
+export interface MetricsSink {
+  sessionStarted(): void; sessionResumed(): void; sessionEnded(reason: string): void;
+  sessionRefused(code: ErrorCode): void; wsRejected(reason: 'origin' | 'perIp' | 'unauthenticated' | 'draining'): void;
+  pipeline(ms: number): void; sttReconnect(): void; sttDown(): void;
+  translation(ok: boolean): void; notesCall(kind: 'live' | 'final' | 'translation', ok: boolean): void;
+  error(code: ErrorCode): void; http(status: number): void;
+}
+```
+`AppContext` gains `metrics: MetricsSource & MetricsSink` and `health: HealthProbe` (ops). Hook points (all ops):
+`SessionManager` (start/resume/refuse/end), `Session` (`pipelineMs`, translation outcome), `SttSupervisor`
+(reconnect, down), `runNotesCall`, `Connection.sendError` (error codes), `WsGateway.handleUpgrade` (rejections, also
+the existing 401/403 paths), `app.ts` request handler `res.on('finish', () => metrics.http(res.statusCode))`.
+
+**`GET /api/metrics`** (route in `http/routes/health.ts`, sec) → 200 `MetricsResponse`, `Cache-Control: no-store`.
+Access: with `METRICS_TOKEN` set (≥ 32 chars, else `ConfigError`) only `Authorization: Bearer <METRICS_TOKEN>`
+(SHA-256 of both sides compared with `timingSafeEqual`); otherwise only a request whose TCP peer is loopback **and**
+and that has none of these headers: `X-Forwarded-For`, `Forwarded`, `X-Real-IP`, `Via`, `X-Forwarded-Host`, `X-Forwarded-Proto` (a request through the local proxy is not "local"). Anything else →
+404 `NOT_FOUND` (the endpoint is not advertised). The proxy configs in DEPLOY.md also refuse `/api/metrics`.
+Content rule: no user ids, session ids, emails, IPs, titles or text. Test (sec + QA): the JSON of a snapshot after a
+mock meeting contains no UUID-shaped string, no `@`, no segment text.
+
+### 21.10 Health endpoints
+Routes in `http/routes/health.ts` (sec), registered by the existing `registerHealthRoute` (outside `/api`, the router
+matches routes before the static fallback):
+- **`GET /healthz`** → always 200 `LivenessResponse {status:'ok'}` while the event loop runs. No DB, no auth.
+- **`GET /readyz`** → 200 `ReadinessResponse {status:'ready', checks:{database:'ok', draining:false}}`; 503 with
+  `status:'not_ready'` when `health.draining` or `!health.databaseOk()`. No auth, no personal data.
+- `GET /api/health` (§6.2) is unchanged.
+- All three: `Cache-Control: no-store`, the `api` header set (§21.5), `HEAD` allowed.
+
+### 21.11 Shutdown and deploy (today's behaviour kept)
+`main.ts` (ops): on SIGTERM/SIGINT first `app.beginDrain()` (sets `health.draining`; `/readyz` → 503; new WS upgrades
+→ `503` with `wsRejected('draining')`), then the existing `close()`: end every session with `server_shutdown` and
+persist (§8 "Server shutdown"), close sockets with 1001, wait ≤ 5 s for export jobs, **`ledger.close()`** (final
+usage flush), close the DB. The 30 s safety exit stays. While draining, `SessionManager.start` refuses new sessions with `INVALID_STATE` "The server is shutting down." (`retryable: true`). Deploy procedure, pre-deploy backup and "wait until idle":
+DEPLOY.md §7.
+
+### 21.12 Scaling model (decision DECISIONS §9.1)
+Single instance + SQLite. Not built, but kept possible; the seams that a second instance would need:
+1. **Sticky routing** for `/ws`: today `session.resume` carries the session id only inside the first WS message, so a
+   proxy can't route by it. A later protocol addition puts `?sid=<sessionId>` on the resume URL (an id, not a secret;
+   the resume token stays in the message) so the proxy can hash on it.
+2. **Shared DB**: Postgres behind the existing interfaces (`SessionStore`, `MeetingRepository`, `UserStore`, the
+   integration/share stores, `UsageLedger`). node:sqlite code stays the single-node implementation.
+3. **Shared state**: login/pairing/WS-per-IP limiters, pending pairings, per-user running-session counts, OAuth state
+   and job runners move to Redis or Postgres (advisory locks for jobs).
+4. **Fan-out**: `WsGateway.sendToUser` (§18.5) and future listener links (issue #10 follow-up) need pub/sub (Redis or
+   Postgres `LISTEN/NOTIFY`).
+Revisit when one of these holds for a week: > 40 concurrent sessions at peak, event-loop delay p95 > 100 ms, CPU
+> 60 %, or the user asks for zero-downtime deploys / an availability SLA.
+
+### 21.13 FTS owner scope (fixes the §20.14 known limit; migration `007_search_scope.sql`, sec)
+Problem: `search_fts MATCH` runs over **all users'** documents before the owner filter; with synchronous node:sqlite
+a short prefix query by one user can block the event loop for everyone's live meetings. Fix now (cheap, single file
+DB): every search doc carries an **owner scope token** that FTS indexes, and the query ANDs it.
+```sql
+-- 007_search_scope.sql
+ALTER TABLE search_docs ADD COLUMN scope_token TEXT NOT NULL DEFAULT 'anon';
+-- old FTS triggers and table are dropped BEFORE the UPDATE, so it never touches a stale index
+DROP TRIGGER search_docs_ai; DROP TRIGGER search_docs_ad; DROP TRIGGER search_docs_au;
+DROP TABLE search_fts;
+UPDATE search_docs SET scope_token = COALESCE(
+  (SELECT 'u' || replace(s.owner_id, '-', '') FROM sessions s WHERE s.id = search_docs.session_id), 'anon');
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  body_norm, scope_token, content='search_docs', content_rowid='id',
+  tokenize = 'unicode61 remove_diacritics 0', prefix = '2 3'
+);
+-- the three triggers again, now inserting/deleting (rowid, body_norm, scope_token)
+INSERT INTO search_fts(search_fts) VALUES ('rebuild');
+```
+- Token: `'u' + owner id without dashes` (owner ids are `randomUUID()`, so the token is one alphanumeric `unicode61`
+  token), `'anon'` for ownerless sessions. Body text can never produce a `u<32 hex>` token by accident in practice,
+  and the token is matched only in the `scope_token` column.
+- Query (`sqlite-repository.ts`): `scope_token : (<scope>) AND body_norm : (<toFtsQuery(tokens)>)` where `<scope>` is
+  `"u…"`, `"anon"`, or `"u…" OR "anon"` from `OwnerScope`; an empty scope returns no rows without querying. The SQL
+  owner filter on `sessions.owner_id` stays as defence in depth.
+- Writes: `db/search-docs.ts` sets `scope_token` from the session's owner on every upsert (one sub-select in the
+  `INSERT`). Owner changes: `storage/claim.ts` updates `scope_token` of the claimed sessions' docs in the same
+  transaction as `sessions.owner_id` (the update trigger re-indexes); account deletion cascades the docs away.
+- Tests (sec): migration on a DB with existing docs of two users + ownerless keeps every search result of §20.10
+  identical for each scope; a user never gets another user's hit even when the SQL filter is removed (test calls a
+  helper with the FTS expression only); claim moves docs from `anon` to the user; `integrity-check` ok after rebuild.
+
+### 21.14 Backups and restore (ops)
+- **`npm run db:backup -w backend`** (`backend/src/cli/db-backup.ts` + pure parts in `backend/src/db/backup.ts`):
+  loads `.env`, `parseConfig`, opens `DATABASE_PATH` with a plain `DatabaseSync` (no migrations), `busy_timeout 5000`,
+  sets `umask 077`, runs `VACUUM INTO ?` (bound parameter) to `<BACKUP_DIR>/minuvo-<YYYYMMDD-HHMMSS>Z.db.tmp`, verifies the copy (below),
+  fsyncs the temp file, renames it to `.db`, `chmod 600`, then keeps the newest `BACKUP_KEEP` files matching the name pattern. Prints one
+  line `backup ok <file> <bytes> schema=<n> <ms>ms`; exit 0, or 1 with `backup failed <reason>` (no data in messages).
+  A separate process: the server's event loop is never blocked; WAL lets the server keep writing meanwhile.
+- **`npm run db:verify -w backend -- <file>`** (`backend/src/cli/db-verify.ts`): `PRAGMA integrity_check` = `ok`,
+  `PRAGMA foreign_key_check` empty, FTS `integrity-check`, max `schema_migrations.version`, row counts of `users`,
+  `sessions`, `segments`, `usage_sessions`. Exit 0/1. A missing path prints `file not found` and exits 1; it never creates the file. The FTS check is `INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)`, because the plain `integrity-check` form does not detect a stale external-content index. Used by the backup CLI and by the restore drill.
+- Env: `BACKUP_DIR` (default `<DATA_DIR>/backups`), `BACKUP_KEEP` (14; 1–365).
+- Restore procedure, schedule (systemd timer), off-host copy and the monthly drill: DEPLOY.md §6.
+- Tests (ops, backend): backup of a file DB while a second connection writes → verified copy contains every committed
+  row; pruning keeps exactly `BACKUP_KEEP`; a corrupted copy fails verify with exit 1. QA (tests/): full drill —
+  run a mock meeting, back up, start a new app on the backup file, the meeting list, search hit and transcript match.
+
+### 21.15 New configuration (all parsed in `config.ts` by sec in the first commit of S1; documented in `docs/env.example`)
+| Env | `AppConfig` field | Default | Rule |
+|---|---|---|---|
+| `NODE_ENV` | `production: boolean` | false | `production` → §21.2 |
+| `TRUST_PROXY` | `trustProxy: readonly string[]` | `[]` | IPs, CIDRs or `loopback` |
+| `SESSION_LIMIT` | `sessionLimit` | 5 | 1–10000 |
+| `USER_SESSION_LIMIT` | `userSessionLimit` | 2 | 1–100 |
+| `USER_DAILY_MINUTES` | `userDailyMinutes: number \| null` | 480 | 0 = off (null); 0–10080 |
+| `WS_CONNECTIONS_PER_IP` | `wsConnectionsPerIp` | 20 | 1–10000 |
+| `PAIRING_RATE_LIMIT_IP_MAX` | `pairingRateLimitIpMax` | 10 | 1–10000, per 15 min |
+| `DAILY_COST_LIMIT_USD` | `dailyCostLimitUsd: number \| null` | null | §21.8 |
+| `METRICS_TOKEN` | `metricsToken: string \| null` | null | ≥ 32 chars, no whitespace; secret (scrubbed by `collectSecrets`, name contains TOKEN) |
+| `BACKUP_DIR` | `backupDir` | `<DATA_DIR>/backups` | absolute or relative to the repo root |
+| `BACKUP_KEEP` | `backupKeep` | 14 | 1–365 |
+
+`PUBLIC_BASE_URL` and `ALLOWED_ORIGINS` exist; production rules in §21.2. `REQUIRE_CONSENT` default changes in
+production (P12). `ALLOWED_ORIGINS` http(s) entries are normalised at parse time with `URL.origin` (lower-case host,
+default port dropped, trailing slash removed, duplicates collapsed); `chrome-extension://` entries are kept as given.
+The runtime WebSocket and POST origin checks compare against the normalised list.
+
+### 21.16 Roles and seams (full plan: `docs/issues/backlog/11-launch-readiness-plan.md`)
+- **sec**: `config.ts`, `production-check.ts`, `http/client-ip.ts`, `http/auth.ts`, `http/security-headers.ts`,
+  `http/static.ts`, `http/routes/{health,auth,extension}.ts`, `auth/service.ts`, `log.ts`, FTS scope (migration 007,
+  `db/search-docs.ts`, `meetings/sqlite-repository.ts`, `storage/claim.ts`).
+- **ops**: `app.ts`, `context.ts`, `main.ts`, `session/*`, `ws/gateway.ts`, `usage/*`, `metrics/*`, migration 006,
+  backup CLIs, `meetings/account.ts`, `backend/package.json` scripts.
+- Seams: config fields (sec, S1 first commit) → ops; `metrics/types.ts` (ops, O1 first commit) → sec's health routes;
+  `buildSecurityHeaders`/`setHeaders`/`createStaticHandler` options and `clientIp(req, trustProxy)` (sec) → wired by ops
+  in `app.ts` and `gateway.ts`. `AuthSettings.pairingRateLimitIpMax` is optional with the default 10, so `app.ts`
+  compiles before ops passes the config value.
+
+### 21.17 Known limits (operational notes)
+- **(a) `pipelineMs` during outages:** when a client stops sending audio during a network outage, the server timeline
+  falls behind the wall clock by the length of the outage. The `pipelineMs` metric (§21.9) is then inflated for that
+  session. This is a monitoring artefact, not user-visible latency.
+- **(b) P14 covers `/0` only:** split full ranges such as `0.0.0.0/1` + `128.0.0.0/1` are not detected. Operators must
+  list only their proxy addresses in `TRUST_PROXY`.

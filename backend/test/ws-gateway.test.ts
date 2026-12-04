@@ -207,7 +207,7 @@ describe('session.start', () => {
     const extra = await connect();
     extra.send(startMessage());
     const err = await extra.waitFor('error');
-    expect(err).toMatchObject({ fatal: true, error: { code: 'SESSION_LIMIT_REACHED' } });
+    expect(err).toMatchObject({ fatal: true, error: { code: 'SESSION_LIMIT_REACHED', message: 'The server is busy. Try again in a few minutes.', retryable: true } });
   });
 });
 

@@ -2,7 +2,7 @@
 
 Owner: **architect**. Exception: anyone may append one line to section 4,
 "Dependency log", when they add a dependency (CLAUDE.md rule). Only the architect
-edits sections 1–3 and 5–8 (second exception: speech fills the "Speaker-prefix token impact"
+edits sections 1–3 and 5–9 (second exception: speech fills the "Speaker-prefix token impact"
 placeholder line in §5.1, task KS3). To change a decision, message the architect and the team lead.
 New dependency lines go at the end of §4, directly above the §5 heading.
 
@@ -505,3 +505,105 @@ the only cache and is evicted on deletion.
 - `SESSION_RETENTION_DAYS` is **off by default** (deleting data must be the operator's explicit choice). When set, a
   job runs 60 s after start and then every 24 h, measures age from the meeting's end, applies to all meetings
   (ownerless too), skips live ones and is tested on a fake clock.
+
+---
+
+## 9. Going online (issue #11) — status: **designed 2026-12-04; hosting and email provider pending user approval**
+
+Contract: ARCHITECTURE §21. Operations: `docs/DEPLOY.md`. Privacy draft: `docs/PRIVACY-DRAFT.md`. Plan:
+`docs/issues/backlog/11-launch-readiness-plan.md`. **No new npm dependency** (`node:net` `BlockList`,
+`perf_hooks.monitorEventLoopDelay`, `node:sqlite` `VACUUM INTO` are built in). Prices below were researched on
+2026-12-04 and change often; check them again before paying for anything.
+
+### 9.1 Scaling: one instance + SQLite (decided)
+- Every live meeting is an in-memory `Session` holding an upstream Soniox socket, a 10 s audio ring buffer, the
+  resume token and the translation queue (§9). Resume works only on the process that holds the session. Several
+  instances would need sticky routing on a session id that today travels inside the first WS message, not in the URL.
+- `node:sqlite` is synchronous and single-writer; it is fast for one process and keeps backups to one file.
+- Expected launch load (tens of concurrent meetings): one meeting is ≈ 32 KB/s in and ≈ 32 KB/s out to Soniox plus a
+  few small LLM calls; CPU work per meeting is small. A 2 vCPU / 4 GB VM covers that with room for PDF renders
+  (Chromium ≈ 100 MB per render, concurrency 2, §4).
+- Cost of the choice: no zero-downtime deploys (a backend restart ends running meetings, transcripts are kept) and no
+  failover. Acceptable for a first public version; deploys go in quiet hours after checking metrics (DEPLOY.md §7).
+- Path to several instances and the triggers to revisit: ARCHITECTURE §21.12 (sticky `?sid=`, Postgres behind the
+  existing store interfaces, Redis/Postgres for limiters and jobs, pub/sub for `sendToUser` and listener links).
+  **SQLite → Postgres: not now**; decided again when a §21.12 trigger fires.
+
+### 9.2 Reverse proxy: Caddy recommended, nginx documented (decided, vendor-neutral)
+Caddy gets and renews Let's Encrypt certificates by itself, proxies WebSockets without extra directives, and keeps
+upgraded connections open until a side closes them. nginx needs explicit `Upgrade`/`Connection` headers and
+`proxy_read_timeout` (default 60 s, so we set 3600 s; our heartbeats run every 10–15 s). Both configs are in
+DEPLOY.md. Both are free software; neither is a paid service.
+
+### 9.3 Hosting: options only — **pending user approval, nothing is created**
+Requirements: an EU region (data location, PRIVACY-DRAFT), a persistent disk for SQLite, long-lived WebSockets,
+2 vCPU / 4 GB, a daily off-host backup copy.
+
+| Option | What | Rough monthly cost (to verify) | Notes |
+|---|---|---|---|
+| A | EU VPS, e.g. Hetzner Cloud (Germany/Finland), 2–4 vCPU / 4–8 GB | ≈ €6–20 + €0.50 IPv4 | Cheapest. Sources disagree after Hetzner's June 2026 price change, and new-order availability was reported as limited ([Better Stack review](https://betterstack.com/community/guides/web-servers/hetzner-cloud-review/), [findstack](https://findstack.com/resources/hetzner-price-increase-2026), [Hetzner price adjustment](https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/)). We run Caddy + systemd ourselves |
+| B | DigitalOcean Droplet in Frankfurt/Amsterdam, 2 vCPU / 4 GB | ≈ $24 (+ 20 % for their weekly backups, optional) | Listed price for 4 GiB / 2 vCPU ([pricing](https://www.digitalocean.com/pricing/droplets)); per-second billing since 2026-01-01. Same self-managed setup as A |
+| C | PaaS with a volume, e.g. Fly.io (Frankfurt), one 2 GB machine + 10 GB volume | ≈ $12–20 + $1.50 volume + egress | Managed TLS, deploys from a Dockerfile; a volume attaches to one machine (fits §9.1). Pricing update effective 2026-10-01 lists shared-cpu-8x 2 GB at $17.56/month, volumes $0.15/GB ([pricing](https://fly.io/docs/about/pricing/), [update](https://fly.io/pricing-update/)) |
+
+Extra for every option: a domain (≈ $10–20/year), off-host backup storage (object storage or a storage box,
+≈ $1–6/month, to verify), the email provider (§9.10). Architect's suggestion, not a choice: A or B (a plain VM keeps
+the topology of DEPLOY.md and costs least); C if the user prefers not to manage a server.
+
+### 9.4 Cost per meeting hour and the default cost limit
+From §5.4 and §7.4 (list prices): STT $0.12 + translation ≈ $0.03 + notes ≈ $0.22 + speaker attribution ≈ $0.02 ≈
+**$0.39 per meeting hour** (≈ $0.42 if US-only inference is chosen later: Anthropic charges 1.1× for
+`inference_geo: "us"`, [docs](https://platform.claude.com/docs/en/manage-claude/data-residency)). Hosting at ≈ $25/month
+adds ≈ $0.08 per meeting hour at 300 meeting hours/month. Suggested start value `DAILY_COST_LIMIT_USD=20` (≈ 50
+meeting hours a day); the user sets the real value (it decides how much money can be spent per day).
+Per-user defaults: 2 running meetings, 480 minutes/day (≈ $3.1/day worst case per user).
+
+### 9.5 Usage records outlive meeting deletion (exception to the §20.3 rule)
+`usage_sessions` has no FK to `sessions`: otherwise deleting meetings would reset a user's daily minutes and erase
+cost accounting. The row has numbers only (no text, no title, no names). It is pseudonymised on account deletion
+(`user_id → NULL`), included in the account export, and deleted after 400 days. Daily server totals carry no personal
+data and are kept.
+
+**Shared `translation_estimated` flag (decided):** one flag for translations and notes calls. It is 1 when any call was counted with the input-token estimate (unreported, failed, timed-out or aborted notes calls, and failed translations), so cost stays conservative and the flag shows which numbers are estimates.
+
+### 9.6 Provider data retention and training (API traffic) — checked 2026-12-04
+| Provider | Training on our API data | Retention of content | Location | Settings to apply | Confidence |
+|---|---|---|---|---|---|
+| **Anthropic** (Claude API: translation, notes) | Not used for training without express permission: "Retained data is never used for model training without your express permission." | Standard commercial retention: inputs/outputs deleted within 30 days (privacy center, seen only in a search snippet: **to verify by the user**). The docs say conversation content "is not retained by default; the exception is Covered Models, which require 30-day retention"; Covered Models are Fable/Mythos 5.x, **not** our models (Haiku 5.5, Opus 5.5). Flagged content: up to 2 years, even under ZDR. Structured outputs cache only the JSON schema for ≤ 24 h | Inference `global` (default) or `us` (1.1× price); workspace (at-rest) geo only `us` → **international transfer to the US** | Optional: Zero Data Retention via Anthropic sales (Haiku 5.5 / Opus 5.5 are eligible); create a dedicated workspace for Minuvo; DPA is part of the Commercial Terms (to read by the user/lawyer) | Confirmed on [API and data retention](https://platform.claude.com/docs/en/manage-claude/api-and-data-retention) and [Data residency](https://platform.claude.com/docs/en/manage-claude/data-residency); 30-day figure from [privacy center article](https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data) via search, to verify |
+| **Soniox** (real-time STT) | Not used for training (security and data-residency docs, via search results) | Real-time audio/transcripts processed transiently, not stored unless storage is requested (async API stores up to 30 days; we don't use it). Logs hold no content, only usage/billing | Default US endpoint; **EU region on request** (`stt-rt.eu.soniox.com`, needs an EU project and its own key; system/billing data may leave the region) | Request EU region in the Soniox Console ("Security & compliance" → region access) before launch if the user wants EU processing; then `SONIOX_WS_URL=wss://stt-rt.eu.soniox.com/transcribe-websocket` (path to verify) | **To verify by the user**: soniox.com could not be fetched from this environment; facts come from search-result summaries of [security and privacy](https://soniox.com/docs/stt/security-and-privacy), [data residency](https://soniox.com/docs/stt/data-residency), [privacy policy](https://soniox.com/policies/privacy-policy) |
+| Email provider (§9.10) | — | Message logs/content per provider | — | Choose an EU-region provider or sign its DPA | to verify when chosen |
+| Notion, Google (only when a user connects them, §18) | Their terms; data is sent at the user's request to the user's own workspace | Content stays in the user's Notion/Google account | Provider's | Nothing on our side beyond scopes (`drive.file`) | to verify by the user |
+
+### 9.7 Backups: `VACUUM INTO` from a separate process (decided)
+`VACUUM INTO` gives a consistent, compact single-file copy while the server keeps writing (WAL), works on every
+supported Node/SQLite, and runs in its own process so the synchronous call never blocks the server. The copy is
+verified (`integrity_check`, foreign keys, FTS) before it replaces the temp name. Schedule: daily 03:15 UTC plus before
+every deploy; keep 14 local copies; off-host copy encrypted (operator's tool, e.g. restic or age + rclone), 30 daily +
+12 monthly. Backups contain personal data: deleted meetings disappear from backups after the backup retention (stated
+in the privacy draft). Restore drill monthly (DEPLOY.md §6). Rejected: copying the DB file (unsafe with WAL), the
+`backup()` API of `node:sqlite` (only in newer Node 22 minors; same result).
+
+### 9.8 FTS owner scope fixed now (decided)
+The §20.14 limit (FTS matches across all users before the owner filter) becomes a denial-of-service risk once many
+users share one synchronous SQLite: one short prefix query can block every live meeting. An indexed owner scope token
+(ARCHITECTURE §21.13, migration 007) bounds work to the caller's own documents at the cost of one `rebuild` at migration
+time. Rejected: an `UNINDEXED` owner column (still scans all matches), a per-session id prefilter (FTS still computes
+the full match list).
+
+### 9.9 Production check is strict (decided)
+Besides the issue's `MOCK_MODE`/`AUTH_REQUIRED` rules the server refuses blank provider keys (they silently fall back
+to mocks), `LOG_LEVEL=debug` (debug logs transcript text), `REQUIRE_CONSENT=false` (the privacy position relies on the
+recording notice), a missing `TRUST_PROXY` (per-IP limits would be useless) and a missing `DAILY_COST_LIMIT_USD`.
+- **P14 (decided):** a `TRUST_PROXY` entry with prefix length 0 (`0.0.0.0/0`, `::/0`) is refused in production, because it trusts every peer and lets clients spoof their IP; the message names the variable only. Split full ranges are not detected, so operators list proxy addresses only.
+- **W7 (decided):** a non-loopback `HOST` in production is a warning, not an error, because the backend is meant to sit behind the local proxy.
+`STORAGE_BACKEND=files` is only a warning so the #6 rollback switch stays usable in an emergency.
+
+### 9.10 Email provider for share emails and the DNS records — **pending user approval**
+`SmtpEmailSender` works with any SMTP provider (§4, nodemailer). Candidates the user may compare (prices not verified
+in this session: the search failed): Amazon SES (pay per message, EU regions), Postmark (monthly plans), Brevo (EU
+company, free daily quota). Requirements: EU data location or a DPA, SMTP submission on 587/465, DKIM signing for our
+domain. SPF, DKIM and DMARC records: DEPLOY.md §9.
+
+### 9.11 Metrics as JSON on a protected endpoint (decided)
+`GET /api/metrics` returns the shared `MetricsResponse` (no dependency, easy to test). A Prometheus text format can be
+added later as a second representation. Access: Bearer `METRICS_TOKEN` or direct loopback only; the proxy refuses the
+path anyway.

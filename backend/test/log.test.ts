@@ -86,6 +86,15 @@ describe('token usage counters', () => {
     expect(first).toMatchObject({ inputTokens: 12, outputTokens: 34, resumeToken: '[REDACTED]', accessToken: '[REDACTED]' });
     expect(JSON.parse(lines[1]!).inputTokens).toBe('[REDACTED]');
   });
+
+  it('numeric translationTokens is logged; a string under that key is redacted', () => {
+    const lines: string[] = [];
+    const log = createLogger({ level: 'info', sink: (l) => lines.push(l) });
+    log.info('session ended', { translationTokens: 99 });
+    log.info('x', { translationTokens: 'sneaky' });
+    expect(JSON.parse(lines[0]!).translationTokens).toBe(99);
+    expect(JSON.parse(lines[1]!).translationTokens).toBe('[REDACTED]');
+  });
 });
 
 describe('sharing redaction (ARCHITECTURE §19.7)', () => {
@@ -128,5 +137,23 @@ describe('meeting text redaction (ARCHITECTURE §20.14)', () => {
     expect(out).not.toContain('gizli');
     expect(out).toContain(REDACTED);
     expect(out).toContain('abc');
+  });
+});
+
+describe('client address redaction (ARCHITECTURE §21.4)', () => {
+  it.each(['ip', 'ips', 'clientIp', 'remoteAddress', 'xForwardedFor', 'peer', 'remoteIp', 'remote_ip', 'x-real-ip', 'xRealIp', 'forwarded'])('redacts the key %s, also nested', (key) => {
+    const { lines, log } = capture();
+    log.warn('x', { [key]: '203.0.113.9', nested: { [key]: ['198.51.100.7'] }, scope: 'ip' });
+    const out = lines.join('\n');
+    expect(out).not.toContain('203.0.113.9');
+    expect(out).not.toContain('198.51.100.7');
+    expect(out).toContain(REDACTED);
+    expect(out).toContain('"scope":"ip"');
+  });
+
+  it('does not redact unrelated keys that merely contain "ip"', () => {
+    const { lines, log } = capture();
+    log.info('x', { tips: 3, ship: 'yes' });
+    expect(lines.join('\n')).toContain('"tips":3');
   });
 });

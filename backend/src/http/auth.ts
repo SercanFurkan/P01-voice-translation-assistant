@@ -41,7 +41,4 @@ export function bearerToken(req: IncomingMessage): string | undefined {
   return m?.[1];
 }
 
-/** Direct peer address. No proxy headers are trusted until hosting is designed (issue #11). */
-export function clientIp(req: IncomingMessage): string {
-  return req.socket.remoteAddress ?? 'unknown';
-}
+export { clientIp, ipLimitKey } from './client-ip';

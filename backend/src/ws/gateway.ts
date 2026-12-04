@@ -16,7 +16,7 @@ import type { AppContext } from '../context';
 import { errorInfo, toErrorInfo } from '../errors';
 import { consentRecord } from '../consent/notices';
 import { canAccessSession } from '../http/access';
-import { userFromRequest } from '../http/auth';
+import { clientIp, ipLimitKey, userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
 import type { ClientSink } from '../session/types';
 import { levelsRejectionMessage, parseClientMessage } from './guards';
@@ -50,6 +50,9 @@ export class WsGateway {
   private readonly wss: WebSocketServer;
   private readonly connections = new Set<Connection>();
   private readonly heartbeat: HeartbeatOptions;
+  /** Open (and opening) sockets per ipLimitKey (ARCHITECTURE §21.6). Memory only; no address is ever logged. */
+  private readonly perIp = new Map<string, number>();
+  private readonly perIpWarnedAt = new Map<string, number>();
 
   constructor(
     private readonly app: AppContext,
@@ -91,6 +94,16 @@ export class WsGateway {
     return this.connections.size;
   }
 
+  /** At most one warning per key per minute; the key (derived from the address) is not logged. */
+  private warnPerIp(key: string): void {
+    const now = Date.now();
+    const last = this.perIpWarnedAt.get(key);
+    if (last !== undefined && now - last < 60_000) return;
+    if (this.perIpWarnedAt.size > 10_000) this.perIpWarnedAt.clear();
+    this.perIpWarnedAt.set(key, now);
+    this.app.log.warn('ws per-ip limit');
+  }
+
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
     let path = '';
     try {
@@ -102,11 +115,24 @@ export class WsGateway {
       reject(socket, 404, 'Not Found');
       return;
     }
+    if (this.app.health.draining) {
+      this.app.metrics.wsRejected('draining');
+      reject(socket, 503, 'Service Unavailable', { 'Retry-After': '5' });
+      return;
+    }
     const origin = req.headers.origin;
     // Browsers always send Origin; non-browser clients (tests, curl) don't. The server only binds to loopback.
     if (origin !== undefined && !this.app.config.allowedOrigins.includes(origin.replace(/\/+$/, ''))) {
       this.app.log.warn('ws origin rejected', { origin });
+      this.app.metrics.wsRejected('origin');
       reject(socket, 403, 'Forbidden');
+      return;
+    }
+    const ipKey = ipLimitKey(clientIp(req, this.app.config.trustProxy));
+    if ((this.perIp.get(ipKey) ?? 0) >= this.app.config.wsConnectionsPerIp) {
+      this.app.metrics.wsRejected('perIp');
+      this.warnPerIp(ipKey);
+      reject(socket, 429, 'Too Many Requests', { 'Retry-After': '10' });
       return;
     }
     // §14.5: browsers on a web origin authenticate with the session cookie at the upgrade. Extension pages and
@@ -115,9 +141,21 @@ export class WsGateway {
     const extension = origin !== undefined && origin.startsWith('chrome-extension://');
     const webOrigin = origin !== undefined && /^https?:\/\//i.test(origin);
     if (this.app.config.authRequired && !cookieUser && webOrigin) {
+      this.app.metrics.wsRejected('unauthenticated');
       reject(socket, 401, 'Unauthorized');
       return;
     }
+    // Counted from now until the socket is gone, so concurrent upgrades cannot slip past the limit.
+    this.perIp.set(ipKey, (this.perIp.get(ipKey) ?? 0) + 1);
+    let released = false;
+    const release = (): void => {
+      if (released) return;
+      released = true;
+      const left = (this.perIp.get(ipKey) ?? 1) - 1;
+      if (left <= 0) this.perIp.delete(ipKey);
+      else this.perIp.set(ipKey, left);
+    };
+    socket.once('close', release);
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       const connection = new Connection(ws, this.app, this.heartbeat, () => this.connections.delete(connection), {
         user: cookieUser,
@@ -128,8 +166,9 @@ export class WsGateway {
   }
 }
 
-function reject(socket: Duplex, status: number, text: string): void {
-  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
+function reject(socket: Duplex, status: number, text: string, headers: Record<string, string> = {}): void {
+  const extra = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('');
+  socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\n${extra}Content-Length: 0\r\n\r\n`);
   socket.destroy();
 }
 
@@ -343,6 +382,7 @@ class Connection implements ClientSink {
   }
 
   private sendError(error: ErrorInfo, fatal: boolean): void {
+    this.app.metrics.error(error.code);
     this.send({ type: 'error', error, fatal });
     if (fatal) this.closeSocket(closeCodeFor(error.code), error.code);
   }

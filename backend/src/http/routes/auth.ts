@@ -46,7 +46,7 @@ export function registerAuthRoutes(router: Router): void {
       return;
     }
     try {
-      sendLoggedIn(ctx, 201, await ctx.app.auth.signup(input.value, clientIp(ctx.req)));
+      sendLoggedIn(ctx, 201, await ctx.app.auth.signup(input.value, clientIp(ctx.req, ctx.app.config.trustProxy)));
     } catch (err) {
       sendAuthError(ctx, err);
     }
@@ -61,7 +61,7 @@ export function registerAuthRoutes(router: Router): void {
       return;
     }
     try {
-      sendLoggedIn(ctx, 200, await ctx.app.auth.login(input.value, clientIp(ctx.req)));
+      sendLoggedIn(ctx, 200, await ctx.app.auth.login(input.value, clientIp(ctx.req, ctx.app.config.trustProxy)));
     } catch (err) {
       sendAuthError(ctx, err);
     }

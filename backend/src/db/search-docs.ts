@@ -1,5 +1,6 @@
 import type { MeetingNotes, SearchHitKind, SearchNotesField, SessionId } from '@p01/shared';
-import { foldForSearch } from '../meetings/search-text';
+import type { OwnerScope } from '../meetings/repository';
+import { foldForSearch, toFtsQuery } from '../meetings/search-text';
 import type { Database } from './database';
 
 /** Sort position of the user-title doc: before every notes doc and transcript doc of the meeting. */
@@ -19,6 +20,26 @@ export interface SearchDocInput {
   body: string;
 }
 
+/** Scope token of the documents of ownerless sessions. */
+export const ANON_SCOPE_TOKEN = 'anon';
+
+/** `u` + owner id without dashes (one alphanumeric unicode61 token for UUID owner ids), `anon` without an owner. */
+export function scopeTokenOf(ownerId: string | null): string {
+  return ownerId === null ? ANON_SCOPE_TOKEN : `u${ownerId.replaceAll('-', '')}`;
+}
+
+/**
+ * FTS5 expression limiting a search to the documents the caller may see (ARCHITECTURE 21.13):
+ * `scope_token : (...) AND body_norm : (...)`. Null for an empty scope: nothing may be queried.
+ */
+export function ftsSearchExpression(scope: OwnerScope, tokens: readonly string[]): string | null {
+  const scopes: string[] = [];
+  if (scope.userId !== null) scopes.push(`"${scopeTokenOf(scope.userId).replaceAll('"', '""')}"`);
+  if (scope.includeOwnerless) scopes.push(`"${ANON_SCOPE_TOKEN}"`);
+  if (scopes.length === 0 || tokens.length === 0) return null;
+  return `scope_token : (${scopes.join(' OR ')}) AND body_norm : (${toFtsQuery(tokens)})`;
+}
+
 /** Insert or replace one search document; an empty or whitespace-only body removes it (ARCHITECTURE 20.3). */
 export function putSearchDoc(db: Database, doc: SearchDocInput): void {
   if (doc.body.trim() === '') {
@@ -26,11 +47,13 @@ export function putSearchDoc(db: Database, doc: SearchDocInput): void {
     return;
   }
   db.prepare(
-    `INSERT INTO search_docs (session_id, kind, ref, ord, segment_id, start_ms, language, notes_field, body, body_norm)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `INSERT INTO search_docs (session_id, kind, ref, ord, segment_id, start_ms, language, notes_field, body, body_norm, scope_token)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+       COALESCE((SELECT 'u' || replace(owner_id, '-', '') FROM sessions WHERE id = ?), 'anon'))
      ON CONFLICT (session_id, kind, ref) DO UPDATE SET
        ord = excluded.ord, segment_id = excluded.segment_id, start_ms = excluded.start_ms, language = excluded.language,
-       notes_field = excluded.notes_field, body = excluded.body, body_norm = excluded.body_norm`,
+       notes_field = excluded.notes_field, body = excluded.body, body_norm = excluded.body_norm,
+       scope_token = excluded.scope_token`,
   ).run(
     doc.sessionId,
     doc.kind,
@@ -42,6 +65,7 @@ export function putSearchDoc(db: Database, doc: SearchDocInput): void {
     doc.notesField ?? null,
     doc.body,
     foldForSearch(doc.body),
+    doc.sessionId,
   );
 }
 

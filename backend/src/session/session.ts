@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AUDIO_FORMAT,
   DEFAULT_BIDIRECTIONAL,
+  type NotesUsage,
   type ConsentRecord,
   type ErrorInfo,
   type LiveNotesHealth,
@@ -32,6 +33,9 @@ import {
 import type { AppConfig } from '../config';
 import { AppError, errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
+import type { MetricsSink } from '../metrics/types';
+import { estimateTokens, estimateTranslationUsage } from '../usage/prices';
+import type { UsageLedger, UsageMeter } from '../usage/ledger';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
 import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
 import { attributeSource } from '../speakers/source-attributor';
@@ -55,6 +59,10 @@ export interface SessionDeps {
   services: SpeechServices;
   log: Logger;
   store: SessionStore;
+  /** Usage and cost records (ARCHITECTURE §21.7). Absent in unit tests. */
+  usage?: UsageLedger;
+  /** Counters (ARCHITECTURE §21.9). Absent in unit tests. */
+  metrics?: MetricsSink;
   /** Primary final notes ready: `view` builds the session view lazily. Errors are logged, never thrown into the session. */
   onPrimaryNotesReady?: (event: { sessionId: string; ownerId: string | null; notes: MeetingNotes; view: () => SessionView }) => void;
   /** Override the end-flow time limits (tests). */
@@ -184,6 +192,11 @@ export class Session {
   private storageWarned = false;
   private restoredDurationMs: number | null = null;
   private endReason: string | null = null;
+  private disposed = false;
+  /** Why the session ended; null while it runs. */
+  get endedReason(): string | null {
+    return this.endReason;
+  }
   private endPromise: Promise<void> | null = null;
   /** Set when the session reached a terminal state (ended/failed); the manager schedules eviction. */
   onTerminal: ((session: Session) => void) | null = null;
@@ -203,6 +216,12 @@ export class Session {
     this.config = restore ? restore.config : resolveConfig(input, deps.config);
     this.sink = sink;
     this.log = deps.log.child({ sessionId: this.id });
+    this.notesUsage.observer = (e) => {
+      this.meter()?.addNotes(e.kind, e.model, e.usage, this.estimateNotesInput(e.kind));
+      deps.metrics?.notesCall(e.kind, e.error === null);
+      if (e.error !== null) deps.metrics?.error(e.error);
+      if (this.disposed) deps.usage?.release(this.id);
+    };
     this.speakers = restore ? restoreRegistry(restore, this.log) : new SpeakerRegistry({ log: this.log });
     this.queue = new TranslationQueue(deps.config.translationConcurrency);
     this.liveNotesHealth = this.config.liveNotes ? 'ok' : 'off';
@@ -284,6 +303,19 @@ export class Session {
   /* Lifecycle                                                           */
   /* ------------------------------------------------------------------ */
 
+  /** Input-only estimate for a notes call that reported no usage (failed, timed out or aborted calls cost money too). */
+  private estimateNotesInput(kind: 'live' | 'final' | 'translation'): NotesUsage {
+    if (kind === 'translation') return { inputTokens: 1500, outputTokens: 0 };
+    let tokens = 150;
+    for (const seg of this.segments) tokens += estimateTokens(seg.text);
+    return { inputTokens: tokens, outputTokens: 0 };
+  }
+
+  /** Usage meter of this session (same object per id); null without a ledger. */
+  private meter(isNew = false): UsageMeter | null {
+    return this.deps.usage?.meter(this.id, this.ownerId, this.startedAt.getTime(), isNew) ?? null;
+  }
+
   /** Open the STT stream, then announce the session. Throws an ErrorInfo-shaped error on failure. */
   async open(): Promise<void> {
     const { services } = this.deps;
@@ -299,6 +331,7 @@ export class Session {
       this.supervisor = this.createSupervisor(false);
       await this.supervisor.start();
     }
+    this.meter(true); // a started session counts once in the daily totals
     this.armMaxDuration();
     this.liveScheduler?.start();
     void this.deps.store.init(this.view());
@@ -353,6 +386,10 @@ export class Session {
         onPartial: (e, streamIndex) => this.onSttPartial(e, streamIndex),
         onFinal: (e, streamIndex) => this.onSttFinal(e, streamIndex),
         onStatus: (status) => {
+          if (status !== this.sttStatus) {
+            if (status === 'reconnecting') this.deps.metrics?.sttReconnect();
+            else if (status === 'down') this.deps.metrics?.sttDown();
+          }
           this.sttStatus = status;
           if (this.announced) this.sendStatus();
         },
@@ -390,6 +427,7 @@ export class Session {
   /** Accepts a validated PCM frame from the client. */
   writeAudio(pcm: Uint8Array): void {
     if (this.state !== 'active') return;
+    this.meter()?.addAudioMs(pcm.length / 32); // 16 kHz, 16-bit mono = 32 bytes per ms
     this.supervisor?.write(pcm);
   }
 
@@ -451,6 +489,8 @@ export class Session {
     this.notes.dispose();
     this.cancelDraft();
     this.queue.abortAll();
+    this.disposed = true;
+    this.deps.usage?.release(this.id);
     const closingStt = this.supervisor?.abort();
     this.supervisor = null;
     return closingStt;
@@ -555,16 +595,19 @@ export class Session {
     this.draftInFlight = true;
     const signal = this.draftAbort.signal;
     try {
+      let reported: NotesUsage | null = null;
+      const context = this.segments.slice(-TRANSLATION_CONTEXT_LINES).map((s) => ({ text: s.text, language: s.language }));
       const result = await this.deps.services.translator.translate(
         {
           segmentId,
           text: partial.text,
           sourceLanguage: plan.sourceLanguage,
           targetLanguage: plan.targetLanguage,
-          context: this.segments.slice(-TRANSLATION_CONTEXT_LINES).map((s) => ({ text: s.text, language: s.language })),
+          context,
         },
-        { signal },
+        { signal, onUsage: (u) => void (reported = u) },
       );
+      this.meter()?.addTranslation(this.deps.services.translator.model, reported, estimateTranslationUsage(partial.text, context.map((c) => c.text), result.text));
       // Only useful while that segment is still open.
       if (signal.aborted || this.partial?.segmentId !== segmentId) return;
       this.send({ type: 'translation.draft', segmentId, revision, language: plan.targetLanguage, text: result.text });
@@ -683,6 +726,8 @@ export class Session {
     const plan = planTranslation(segment.language, this.config);
     if (!plan || !this.isTranslationOpen(segment)) return;
     const startedAt = Date.now();
+    let reported: NotesUsage | null = null;
+    const context = this.contextFor(segment);
     try {
       const result = await this.deps.services.translator.translate(
         {
@@ -690,10 +735,11 @@ export class Session {
           text: segment.text,
           sourceLanguage: plan.sourceLanguage,
           targetLanguage: plan.targetLanguage,
-          context: this.contextFor(segment),
+          context,
         },
         {
           signal,
+          onUsage: (u) => void (reported = u),
           onPartial: (textSoFar) => {
             if (!this.isTranslationOpen(segment) || textSoFar === '') return;
             segment.translation = { status: 'streaming', language: plan.targetLanguage, text: textSoFar };
@@ -701,11 +747,19 @@ export class Session {
           },
         },
       );
+      // The call was paid for even when its result is superseded.
+      this.meter()?.addTranslation(
+        this.deps.services.translator.model,
+        reported,
+        estimateTranslationUsage(segment.text, context.map((c) => c.text), result.text),
+      );
       // Superseded (e.g. drain timeout already failed it): ignore the late result.
       if (!this.isTranslationOpen(segment)) return;
       const translationMs = Date.now() - startedAt;
       const pipelineMs = Math.max(0, Date.now() - this.startedAt.getTime() - segment.endMs);
       this.pipelineSamples.push(pipelineMs);
+      this.deps.metrics?.pipeline(pipelineMs);
+      this.deps.metrics?.translation(true);
       segment.translation = { status: 'done', language: plan.targetLanguage, text: result.text };
       this.noteTranslationOutcome('success');
       void this.deps.store.appendTranslation(this.id, segment.id, structuredClone(segment.translation));
@@ -718,6 +772,8 @@ export class Session {
         pipelineMs,
       });
     } catch (err) {
+      // A failed or aborted call may still have been billed for its input.
+      this.meter()?.addTranslation(this.deps.services.translator.model, reported, estimateTranslationUsage(segment.text, context.map((c) => c.text), ''));
       if (!this.isTranslationOpen(segment)) return;
       const error = toErrorInfo(err, 'TRANSLATION_FAILED', 'Translation failed.');
       this.failTranslation(segment, error);
@@ -730,6 +786,8 @@ export class Session {
     const language = segment.translation?.language ?? this.config.targetLanguage;
     segment.translation = { status: 'failed', language, text: segment.translation?.text ?? null, error };
     void this.deps.store.appendTranslation(this.id, segment.id, structuredClone(segment.translation));
+    this.deps.metrics?.translation(false);
+    this.deps.metrics?.error(error.code);
     this.noteTranslationOutcome(error.code === 'TRANSLATION_REFUSED' ? 'neutral' : error.code === 'LLM_AUTH_FAILED' ? 'auth' : 'failure');
     this.send({ type: 'translation.failed', segmentId: segment.id, error });
   }
@@ -905,8 +963,10 @@ export class Session {
   private logStats(reason: EndReason): void {
     const sorted = [...this.pipelineSamples].sort((a, b) => a - b);
     const pick = (q: number): number | null => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.ceil(q * sorted.length) - 1)]! : null);
+    const usage = this.meter()?.totals();
     this.log.info('session ended', {
       reason,
+      ...(usage ? { sttAudioMs: Math.round(usage.sttAudioMs), translationTokens: usage.translationTokens, costUsd: usage.costUsd } : {}),
       segments: this.segments.length,
       durationMs: this.endedAt ? this.endedAt.getTime() - this.startedAt.getTime() : 0,
       pipelineMsP50: pick(0.5),

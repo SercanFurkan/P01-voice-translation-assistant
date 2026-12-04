@@ -1,6 +1,8 @@
 import { readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Database } from '../db/database';
+import { scopeTokenOf } from '../db/search-docs';
+import { withTransaction } from '../db/tx';
 import { isValidSessionId } from './session-store';
 
 export interface ClaimResult {
@@ -50,5 +52,13 @@ export async function claimLegacySessions(dataDir: string, userId: string, db?: 
 function claimInDatabase(db: Database, userId: string): number {
   const table = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get();
   if (!table) return 0;
-  return Number(db.prepare('UPDATE sessions SET owner_id = ?, updated_at = ? WHERE owner_id IS NULL').run(userId, Date.now()).changes);
+  // Documents are re-tokened in the same transaction as the owner change (ARCHITECTURE §21.13). Databases from before
+  // migration 007 have no scope_token column.
+  const hasScope = db.prepare("SELECT 1 AS x FROM pragma_table_info('search_docs') WHERE name = 'scope_token'").get() !== undefined;
+  return withTransaction(db, () => {
+    if (hasScope) {
+      db.prepare('UPDATE search_docs SET scope_token = ? WHERE session_id IN (SELECT id FROM sessions WHERE owner_id IS NULL)').run(scopeTokenOf(userId));
+    }
+    return Number(db.prepare('UPDATE sessions SET owner_id = ?, updated_at = ? WHERE owner_id IS NULL').run(userId, Date.now()).changes);
+  });
 }

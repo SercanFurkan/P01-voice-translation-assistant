@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkProduction } from './production-check';
 
 /** Repo root (backend/src -> backend -> root). Relative DATA_DIR / frontend/dist are resolved against it. */
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -23,6 +25,28 @@ export interface AppConfig {
   translationConcurrency: number;
   translatePartials: boolean;
   sttMaxEndpointDelayMs: number;
+  /** NODE_ENV=production (trimmed, lower-cased): enables the production check (ARCHITECTURE §21.2). */
+  production: boolean;
+  /** TRUST_PROXY: IPs, CIDRs or `loopback` whose X-Forwarded-For is believed (§21.4). Empty = trust nobody. */
+  trustProxy: readonly string[];
+  /** SESSION_LIMIT: running sessions per server (§21.6). */
+  sessionLimit: number;
+  /** USER_SESSION_LIMIT: running sessions per signed-in user. */
+  userSessionLimit: number;
+  /** USER_DAILY_MINUTES: meeting minutes per user per UTC day; null = off. */
+  userDailyMinutes: number | null;
+  /** WS_CONNECTIONS_PER_IP: open WebSocket connections per client IP (bucket, see ipLimitKey). */
+  wsConnectionsPerIp: number;
+  /** PAIRING_RATE_LIMIT_IP_MAX: POST /api/extension/pair per client IP per 15 minutes. */
+  pairingRateLimitIpMax: number;
+  /** DAILY_COST_LIMIT_USD: server-wide estimated cost per UTC day above which new sessions are refused; null = off. */
+  dailyCostLimitUsd: number | null;
+  /** METRICS_TOKEN: Bearer token of GET /api/metrics (>= 32 chars). Secret, never logged. */
+  metricsToken: string | null;
+  /** BACKUP_DIR: absolute path of the SQLite backup directory. Default `<dataDir>/backups`. */
+  backupDir: string;
+  /** BACKUP_KEEP: number of newest backups kept. */
+  backupKeep: number;
   /** Final notes timeout (env name kept from v1: SUMMARY_TIMEOUT_MS). */
   notesTimeoutMs: number;
   /** Timeout of one notes translation attempt. */
@@ -114,7 +138,7 @@ export function parseEncryptionKey(raw: string | undefined): Buffer | null {
   return null;
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 /** Thrown for invalid environment values. Messages name the variable, never its value. */
 export class ConfigError extends Error {
@@ -143,6 +167,27 @@ function blank(v: string | undefined): v is undefined {
 
 /** Dev build of the Chrome extension (id pinned by the manifest key, extension/public/manifest.json). */
 export const DEV_EXTENSION_ORIGIN = 'chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj';
+
+/** Entries of ALLOWED_ORIGINS as written (trimmed, trailing slashes removed). */
+export function rawAllowedOrigins(env: Env): string[] {
+  return (env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter((o) => o !== '');
+}
+
+/**
+ * Canonical form of an http(s) origin as a browser sends it in the Origin header: lower-case host, default port
+ * dropped. Other entries (chrome-extension://...) and unparsable ones are kept as given.
+ */
+export function normalizeOrigin(origin: string): string {
+  if (!/^https?:\/\//i.test(origin)) return origin;
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return origin;
+  }
+}
 
 export function defaultAllowedOrigins(port: number): string[] {
   const origins = [
@@ -212,6 +257,32 @@ function parseIntegrations(env: Env, publicBaseUrl: string | null): Integrations
   return { enabled: true, disabledReason: null, encryptionKey: key, redirectBaseUrl: base, notion, google };
 }
 
+const LOOPBACK_ENTRIES = ['127.0.0.0/8', '::1/128', '::ffff:127.0.0.0/104'];
+
+/** True for an IPv4/IPv6 address or an address/prefix CIDR with a valid prefix length. */
+function isIpOrCidr(entry: string): boolean {
+  const slash = entry.indexOf('/');
+  if (slash < 0) return isIP(entry) !== 0;
+  const version = isIP(entry.slice(0, slash));
+  const prefix = entry.slice(slash + 1);
+  if (version === 0 || !/^\d{1,3}$/.test(prefix)) return false;
+  return Number(prefix) <= (version === 4 ? 32 : 128);
+}
+
+/** Expand `loopback` and validate every entry; returns null when one entry is invalid. */
+export function parseTrustProxy(raw: string | undefined): string[] | null {
+  if (blank(raw)) return [];
+  const out: string[] = [];
+  for (const part of raw.split(',')) {
+    const entry = part.trim();
+    if (entry === '') continue;
+    if (entry.toLowerCase() === 'loopback') out.push(...LOOPBACK_ENTRIES);
+    else if (isIpOrCidr(entry)) out.push(entry);
+    else return null;
+  }
+  return [...new Set(out)];
+}
+
 /** Parse and validate env into an AppConfig. Works with an empty env (all defaults). */
 export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppConfig {
   const root = opts.projectRoot ?? PROJECT_ROOT;
@@ -252,10 +323,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
 
   const allowedOrigins = blank(env.ALLOWED_ORIGINS)
     ? defaultAllowedOrigins(port)
-    : env.ALLOWED_ORIGINS!
-        .split(',')
-        .map((o) => o.trim().replace(/\/+$/, ''))
-        .filter((o) => o !== '');
+    : [...new Set(rawAllowedOrigins(env).map(normalizeOrigin))];
 
   const rawLevel = blank(env.LOG_LEVEL) ? 'info' : env.LOG_LEVEL!.trim().toLowerCase();
   let logLevel: LogLevel = 'info';
@@ -279,7 +347,45 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     else if (n > 0) sessionRetentionDays = n;
   }
 
+  const production = (env.NODE_ENV ?? '').trim().toLowerCase() === 'production';
+
+  const trustProxy = parseTrustProxy(env.TRUST_PROXY);
+  if (trustProxy === null) problems.push('TRUST_PROXY contains an invalid address');
+
+  const userDailyMinutesRaw = int('USER_DAILY_MINUTES', 480, 0, 10_080);
+  const userDailyMinutes = userDailyMinutesRaw === 0 ? null : userDailyMinutesRaw;
+
+  let dailyCostLimitUsd: number | null = null;
+  if (!blank(env.DAILY_COST_LIMIT_USD)) {
+    const raw = env.DAILY_COST_LIMIT_USD!.trim();
+    const n = /^\d+(\.\d{1,2})?$/.test(raw) ? Number(raw) : NaN;
+    if (!(n > 0 && n <= 100_000)) problems.push('DAILY_COST_LIMIT_USD must be a decimal number greater than 0 and at most 100000 (max 2 decimals)');
+    else dailyCostLimitUsd = n;
+  }
+
+  let metricsToken: string | null = null;
+  if (!blank(env.METRICS_TOKEN)) {
+    const t = env.METRICS_TOKEN!.trim();
+    if (t.length < 32) problems.push('METRICS_TOKEN must be at least 32 characters');
+    else if (/\s/.test(t)) problems.push('METRICS_TOKEN must not contain whitespace');
+    else metricsToken = t;
+  }
+
+  const backupDirRaw = blank(env.BACKUP_DIR) ? null : env.BACKUP_DIR!.trim();
+  const backupDir = backupDirRaw === null ? resolve(dataDir, 'backups') : isAbsolute(backupDirRaw) ? backupDirRaw : resolve(root, backupDirRaw);
+
   const config: AppConfig = {
+    production,
+    trustProxy: trustProxy ?? [],
+    sessionLimit: int('SESSION_LIMIT', 5, 1, 10_000),
+    userSessionLimit: int('USER_SESSION_LIMIT', 2, 1, 100),
+    userDailyMinutes,
+    wsConnectionsPerIp: int('WS_CONNECTIONS_PER_IP', 20, 1, 10_000),
+    pairingRateLimitIpMax: int('PAIRING_RATE_LIMIT_IP_MAX', 10, 1, 10_000),
+    dailyCostLimitUsd,
+    metricsToken,
+    backupDir,
+    backupKeep: int('BACKUP_KEEP', 14, 1, 365),
     port,
     host,
     allowedOrigins,
@@ -319,7 +425,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     loginRateLimitIpMax: int('LOGIN_RATE_LIMIT_IP_MAX', 50, 1, 100_000),
     loginRateLimitWindowMs: int('LOGIN_RATE_LIMIT_WINDOW_MS', 15 * 60_000, 1000, 24 * 3_600_000),
     publicBaseUrl: blank(env.PUBLIC_BASE_URL) ? null : env.PUBLIC_BASE_URL!.trim().replace(/\/+$/, ''),
-    requireConsent: bool('REQUIRE_CONSENT', !LOOPBACK_HOSTS.has(host)),
+    requireConsent: bool('REQUIRE_CONSENT', production || !LOOPBACK_HOSTS.has(host)),
     speakerNameMinShare: fraction('SPEAKER_NAME_MIN_SHARE', 0.6),
     speakerNameMinOverlapMs: int('SPEAKER_NAME_MIN_OVERLAP_MS', 20_000, 0, 3_600_000),
     speakerNameOffsetMs: int('SPEAKER_NAME_OFFSET_MS', 500, -5000, 5000),
@@ -334,8 +440,10 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     },
   };
 
-  if (problems.length > 0) throw new ConfigError(problems);
   config.integrations = parseIntegrations(env, config.publicBaseUrl);
   Object.assign(config.sharing, parseEmail(env));
+  // One error with the parse problems and the production problems together.
+  const all = config.production ? [...problems, ...checkProduction(env, config).problems] : problems;
+  if (all.length > 0) throw new ConfigError(all);
   return config;
 }

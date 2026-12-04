@@ -4,12 +4,11 @@ import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
 import type { SessionStore } from '../storage/session-store';
+import type { MetricsSink } from '../metrics/types';
+import { msUntilUtcMidnight, type UsageLedger } from '../usage/ledger';
 import { Session, type SessionDeps, type SpeakerChangeResult } from './session';
 import type { SessionView } from './view';
 import type { ClientSink } from './types';
-
-/** Soft limit of concurrently running sessions per server. */
-export const MAX_CONCURRENT_SESSIONS = 5;
 
 export interface SessionManagerDeps {
   config: AppConfig;
@@ -20,6 +19,13 @@ export interface SessionManagerDeps {
   retentionMs?: number;
   /** Called when the primary final notes of a session become ready (auto share, ARCHITECTURE §19.5). */
   onPrimaryNotesReady?: SessionDeps['onPrimaryNotesReady'];
+  /** Usage and cost records, minute limit and cost guard (ARCHITECTURE §21.6-21.8). Without it only the session limits apply. */
+  usage?: UsageLedger;
+  metrics?: MetricsSink;
+  /** True once the process drains (SIGTERM): no new sessions. */
+  isDraining?: () => boolean;
+  /** Clock for retryAfterMs (tests). Default Date.now. */
+  now?: () => number;
 }
 
 /** Message of the INVALID_STATE error that start/resume answer while the account is being deleted. */
@@ -127,6 +133,7 @@ export class SessionManager {
       throw new AppError('SESSION_ENDED', 'The session has already ended.');
     }
     session.attach(sink);
+    this.deps.metrics?.sessionResumed();
     session.log.info('session resumed');
     return session;
   }
@@ -234,17 +241,28 @@ export class SessionManager {
     return n;
   }
 
+  /** Gauges for the metrics snapshot: in-memory sessions by running state. */
+  stateCounts(): { active: number; detached: number; ending: number } {
+    const counts = { active: 0, detached: 0, ending: 0 };
+    for (const s of this.sessions.values()) {
+      if (s.state === 'active' || s.state === 'detached' || s.state === 'ending') counts[s.state]++;
+    }
+    return counts;
+  }
+
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
   async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
     this.requireRunning();
+    if (this.deps.isDraining?.()) throw new AppError('INVALID_STATE', 'The server is shutting down.', true);
     if (ownerId !== null && this.blockedUsers.has(ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
-    if (this.runningCount() >= MAX_CONCURRENT_SESSIONS) {
-      throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
-    }
+    this.checkLimits(ownerId);
     const session = new Session(input, sink, this.deps);
     session.ownerId = ownerId;
     session.consent = consent;
-    session.onTerminal = (s) => this.scheduleEviction(s);
+    session.onTerminal = (s) => {
+      this.deps.metrics?.sessionEnded(s.endedReason ?? 'unknown');
+      this.scheduleEviction(s);
+    };
     this.sessions.set(session.id, session);
     const opening = session.open();
     this.opening.set(session.id, opening);
@@ -257,12 +275,51 @@ export class SessionManager {
     } finally {
       this.opening.delete(session.id);
     }
+    this.deps.metrics?.sessionStarted();
     session.log.info('session started', {
       source: session.config.sourceLanguage,
       target: session.config.targetLanguage,
       bidirectional: session.config.bidirectional,
     });
     return session;
+  }
+
+  /** Number of running sessions (active, detached, ending) of an owner. */
+  private runningOf(ownerId: string): number {
+    let n = 0;
+    for (const s of this.sessions.values()) {
+      if (s.ownerId === ownerId && (s.state === 'active' || s.state === 'detached' || s.state === 'ending')) n++;
+    }
+    return n;
+  }
+
+  /**
+   * Admission checks of session.start in the order of ARCHITECTURE §21.6: server limit, user session limit, cost
+   * guard, user minutes. Throws the refusal (also counted in the metrics and logged without the user).
+   */
+  private checkLimits(ownerId: string | null): void {
+    const { config, usage } = this.deps;
+    const now = (this.deps.now ?? Date.now)();
+    const refuse = (code: 'SESSION_LIMIT_REACHED' | 'USAGE_LIMIT_REACHED' | 'CAPACITY_REACHED', message: string, retryable: boolean, retryAfterMs?: number): never => {
+      this.deps.metrics?.sessionRefused(code);
+      this.deps.log.info(`session refused ${code}`);
+      throw new AppError(code, message, retryable, retryAfterMs);
+    };
+    if (this.runningCount() >= config.sessionLimit) {
+      refuse('SESSION_LIMIT_REACHED', 'The server is busy. Try again in a few minutes.', true);
+    }
+    if (ownerId !== null) {
+      const running = this.runningOf(ownerId);
+      if (running >= config.userSessionLimit) {
+        refuse('SESSION_LIMIT_REACHED', `You already have ${running} meetings running. End one first.`, false);
+      }
+    }
+    if (usage?.costLimitReached()) {
+      refuse('CAPACITY_REACHED', "Minuvo has reached today's capacity. New meetings can start after 00:00 UTC.", true, msUntilUtcMidnight(now));
+    }
+    if (usage && ownerId !== null && config.userDailyMinutes !== null && usage.userMinutesToday(ownerId) >= config.userDailyMinutes) {
+      refuse('USAGE_LIMIT_REACHED', 'Daily meeting time used up. It resets at 00:00 UTC.', true, msUntilUtcMidnight(now));
+    }
   }
 
   private requireRunning(): void {

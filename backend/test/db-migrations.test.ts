@@ -15,11 +15,11 @@ function tables(db: DatabaseSync): string[] {
 describe('migrations', () => {
   it('apply on an empty database and create the auth tables', () => {
     const db = new DatabaseSync(':memory:');
-    expect(migrate(db)).toEqual([1, 2, 3, 4, 5]);
+    expect(migrate(db)).toEqual(readMigrations().map((m) => m.version));
     expect(tables(db)).toEqual([
       'auth_sessions', 'consent_records', 'email_sends', 'export_jobs', 'extension_tokens', 'integrations', 'legacy_imports',
       'notes', 'schema_migrations', 'search_docs', 'search_fts', 'search_fts_config', 'search_fts_data', 'search_fts_docsize',
-      'search_fts_idx', 'segments', 'sessions', 'share_deliveries', 'share_destinations', 'speakers', 'translations', 'users',
+      'search_fts_idx', 'segments', 'sessions', 'share_deliveries', 'share_destinations', 'speakers', 'translations', 'usage_global_days', 'usage_sessions', 'usage_user_days', 'users',
     ]);
     db.close();
   });
@@ -32,7 +32,7 @@ describe('migrations', () => {
     const second = openDatabase(path);
     expect(migrate(second)).toEqual([]);
     expect(second.prepare('SELECT COUNT(*) AS n FROM users').get()!.n).toBe(1);
-    expect(second.prepare('SELECT version FROM schema_migrations').all().map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5]);
+    expect(second.prepare('SELECT version FROM schema_migrations').all().map((r) => Number(r.version))).toEqual(readMigrations().map((m) => m.version));
     second.close();
   });
 
