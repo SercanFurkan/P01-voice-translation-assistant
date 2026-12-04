@@ -11,6 +11,7 @@ import type {
 import { AppError } from '../errors';
 import type { Logger } from '../log';
 import { hashPassword, verifyPassword } from './password';
+import { ipLimitKey } from '../http/client-ip';
 import { FixedWindowLimiter } from './rate-limiter';
 import { normalizePairingCode, pairingCode, randomToken, sameDigest, sha256 } from './tokens';
 import type { StoredUser, UserStore } from './user-store';
@@ -35,6 +36,8 @@ export interface AuthSettings {
   rateLimitMax: number;
   rateLimitIpMax: number;
   rateLimitWindowMs: number;
+  /** POST /api/extension/pair per client IP per PAIRING_RATE_LIMIT_WINDOW_MS. Default PAIRING_RATE_LIMIT_IP_MAX_DEFAULT. */
+  pairingRateLimitIpMax?: number;
 }
 
 export interface AuthServiceDeps {
@@ -49,6 +52,11 @@ export interface AuthServiceDeps {
 
 export const PAIRING_TTL_MS = 5 * 60_000;
 export const PAIRING_MAX_FAILED_ATTEMPTS = 5;
+/** Defaults of the pairing start limits (ARCHITECTURE §21.6). */
+export const PAIRING_RATE_LIMIT_IP_MAX_DEFAULT = 10;
+export const PAIRING_RATE_LIMIT_WINDOW_MS = 15 * 60_000;
+export const MAX_PENDING_PAIRINGS = 2000;
+const PAIRING_BUSY_RETRY_MS = 60_000;
 
 interface Pairing {
   codeHash: string;
@@ -78,6 +86,8 @@ export class AuthService {
   private readonly now: () => number;
   private readonly hasher: NonNullable<AuthServiceDeps['hasher']>;
   private readonly limiter: FixedWindowLimiter;
+  private readonly pairingLimiter: FixedWindowLimiter;
+  private lastPairingCapacityWarnAt = -Infinity;
   private readonly pairings = new Map<string, Pairing>();
   private dummyHash: Promise<string> | null = null;
 
@@ -88,6 +98,7 @@ export class AuthService {
     this.now = deps.now ?? Date.now;
     this.hasher = deps.hasher ?? { hash: hashPassword, verify: verifyPassword };
     this.limiter = new FixedWindowLimiter(deps.settings.rateLimitWindowMs, this.now);
+    this.pairingLimiter = new FixedWindowLimiter(PAIRING_RATE_LIMIT_WINDOW_MS, this.now);
   }
 
   /* ---- accounts ---- */
@@ -218,8 +229,24 @@ export class AuthService {
 
   /* ---- pairing (extension without a cookie) ---- */
 
-  startPairing(): ExtensionPairStartResponse {
+  /** `ip` is the client IP of the request; without it the per-IP limit is skipped (internal callers, tests). */
+  startPairing(ip?: string): ExtensionPairStartResponse {
+    if (ip !== undefined) {
+      const wait = this.pairingLimiter.hit(`ip:${ipLimitKey(ip)}`, this.settings.pairingRateLimitIpMax ?? PAIRING_RATE_LIMIT_IP_MAX_DEFAULT);
+      if (wait > 0) {
+        this.log.warn('pairing rate limited', { scope: 'ip' });
+        throw new AuthError(429, 'RATE_LIMITED', 'Too many pairing attempts. Try again later.', wait);
+      }
+    }
     this.prunePairings();
+    if (this.pairings.size >= MAX_PENDING_PAIRINGS) {
+      const t = this.now();
+      if (t - this.lastPairingCapacityWarnAt >= 60_000) {
+        this.lastPairingCapacityWarnAt = t;
+        this.log.warn('pairing capacity reached');
+      }
+      throw new AuthError(429, 'RATE_LIMITED', 'Pairing is busy. Try again in a minute.', PAIRING_BUSY_RETRY_MS);
+    }
     const pairingId = randomUUID();
     const code = pairingCode();
     const pollToken = randomToken();

@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { AuthError, AuthService, PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_TTL_MS, type AuthSettings } from '../src/auth/service';
+import { AuthError, AuthService, MAX_PENDING_PAIRINGS, PAIRING_MAX_FAILED_ATTEMPTS, PAIRING_RATE_LIMIT_WINDOW_MS, PAIRING_TTL_MS, type AuthSettings } from '../src/auth/service';
 import { SqliteUserStore } from '../src/auth/user-store';
 import { openDatabase, type Database } from '../src/db/database';
-import { silentLogger } from '../src/log';
+import { createLogger, silentLogger } from '../src/log';
 
 const HOUR = 3_600_000;
 const SETTINGS: AuthSettings = {
@@ -25,14 +25,14 @@ afterEach(() => {
   for (const db of dbs.splice(0)) db.close();
 });
 
-function setup(settings: Partial<AuthSettings> = {}) {
+function setup(settings: Partial<AuthSettings> = {}, lines?: string[]) {
   const clock = { t: Date.UTC(2026, 11, 2, 12) };
   const db = openDatabase(':memory:');
   dbs.push(db);
   const auth = new AuthService({
     store: new SqliteUserStore(db),
     settings: { ...SETTINGS, ...settings },
-    log: silentLogger,
+    log: lines ? createLogger({ level: 'debug', sink: (l) => lines.push(l) }) : silentLogger,
     now: () => clock.t,
     hasher: fakeHasher,
   });
@@ -314,5 +314,74 @@ describe('verifyPassword and deleteUser (ARCHITECTURE §20.12)', () => {
     expect(() => auth.verifyExtensionToken(ext.token)).toThrow(AuthError);
     await expectAuthError(auth.login({ email: ANA.email, password: ANA.password }, '2.2.2.2'), 401, 'INVALID_CREDENTIALS');
     expect(auth.deleteUser(signed.user.id)).toBe(false);
+  });
+});
+
+describe('pairing start limits (ARCHITECTURE §21.6)', () => {
+  it('the 11th start from one IP within 15 minutes is RATE_LIMITED with retryAfterMs; other IPs are unaffected', async () => {
+    const { auth } = setup();
+    for (let i = 0; i < 10; i++) auth.startPairing('203.0.113.1');
+    const err = await expectAuthError(() => auth.startPairing('203.0.113.1'), 429, 'RATE_LIMITED');
+    expect(err.retryAfterMs).toBeGreaterThan(0);
+    expect(err.retryAfterMs).toBeLessThanOrEqual(PAIRING_RATE_LIMIT_WINDOW_MS);
+    expect(auth.startPairing('203.0.113.2').pairingId).toBeTruthy();
+  });
+
+  it('the window resets on the clock', async () => {
+    const { auth, clock } = setup();
+    for (let i = 0; i < 10; i++) auth.startPairing('203.0.113.1');
+    await expectAuthError(() => auth.startPairing('203.0.113.1'), 429, 'RATE_LIMITED');
+    clock.t += PAIRING_RATE_LIMIT_WINDOW_MS + 1;
+    expect(auth.startPairing('203.0.113.1').pairingId).toBeTruthy();
+  });
+
+  it('honours pairingRateLimitIpMax', async () => {
+    const { auth } = setup({ pairingRateLimitIpMax: 2 });
+    auth.startPairing('203.0.113.1');
+    auth.startPairing('203.0.113.1');
+    await expectAuthError(() => auth.startPairing('203.0.113.1'), 429, 'RATE_LIMITED');
+  });
+
+  it('counts an IPv6 /64 as one client', async () => {
+    const { auth } = setup({ pairingRateLimitIpMax: 2 });
+    auth.startPairing('2001:db8:1:2::1');
+    auth.startPairing('2001:db8:1:2:ffff::9');
+    await expectAuthError(() => auth.startPairing('2001:db8:1:2::5'), 429, 'RATE_LIMITED');
+    expect(auth.startPairing('2001:db8:1:3::1').pairingId).toBeTruthy();
+  });
+
+  it('without an IP the per-IP limit is skipped', () => {
+    const { auth } = setup({ pairingRateLimitIpMax: 1 });
+    for (let i = 0; i < 5; i++) auth.startPairing();
+  });
+
+  it('caps pending pairings at 2000 with retryAfterMs 60000, after pruning expired ones', async () => {
+    const lines: string[] = [];
+    const { auth, clock } = setup({}, lines);
+    for (let i = 0; i < MAX_PENDING_PAIRINGS; i++) auth.startPairing();
+    const err = await expectAuthError(() => auth.startPairing(), 429, 'RATE_LIMITED');
+    expect(err.retryAfterMs).toBe(60_000);
+    expect(err.message).toContain('Pairing is busy');
+    // Capacity warning at most once per minute.
+    await expectAuthError(() => auth.startPairing(), 429, 'RATE_LIMITED');
+    expect(lines.filter((l) => l.includes('pairing capacity reached')).length).toBe(1);
+    clock.t += 61_000;
+    await expectAuthError(() => auth.startPairing(), 429, 'RATE_LIMITED');
+    expect(lines.filter((l) => l.includes('pairing capacity reached')).length).toBe(2);
+    // Expired pairings are pruned, which frees capacity.
+    clock.t += PAIRING_TTL_MS;
+    expect(auth.startPairing().pairingId).toBeTruthy();
+  });
+
+  it('logs neither the IP nor any code', async () => {
+    const lines: string[] = [];
+    const { auth } = setup({ pairingRateLimitIpMax: 1 }, lines);
+    const first = auth.startPairing('203.0.113.77');
+    await expectAuthError(() => auth.startPairing('203.0.113.77'), 429, 'RATE_LIMITED');
+    const out = lines.join('\n');
+    expect(out).toContain('pairing rate limited');
+    expect(out).not.toContain('203.0.113.77');
+    expect(out).not.toContain(first.code);
+    expect(out).not.toContain(first.pollToken);
   });
 });

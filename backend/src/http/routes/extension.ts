@@ -1,5 +1,5 @@
 import { readJsonBody, sendBodyError } from '../body';
-import { bearerToken, requireUser } from '../auth';
+import { bearerToken, clientIp, requireUser } from '../auth';
 import { sendApiError, sendJson } from '../respond';
 import type { Router } from '../router';
 import { sendAuthError } from './auth';
@@ -27,7 +27,11 @@ export function registerExtensionRoutes(router: Router): void {
 
   // Pairing fallback: the extension starts a pairing without any credential …
   router.post('/api/extension/pair', (ctx) => {
-    sendJson(ctx.res, 201, ctx.app.auth.startPairing());
+    try {
+      sendJson(ctx.res, 201, ctx.app.auth.startPairing(clientIp(ctx.req, ctx.app.config.trustProxy)));
+    } catch (err) {
+      sendAuthError(ctx, err);
+    }
   });
 
   // … the logged-in user types the code at /app/pair …
