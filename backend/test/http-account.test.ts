@@ -123,6 +123,56 @@ describe('DELETE /api/account', () => {
     expect((await send(app, 'GET', '/api/auth/me', ana.cookie)).status).toBe(200);
   });
 
+  it('409 also for a live session that has no row yet; nothing changed, the user is unblocked again', async () => {
+    const { app, repo } = await boot();
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const done = await meeting(app, repo!, ana, T0);
+    const socket = await TestClient.connect(app.url, { headers: { Cookie: ana.cookie } });
+    clients.push(socket);
+    const live = await app.context.sessions.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, new CapturingSink(), ana.user.id);
+    expect(repo!.sessionIdsOwnedBy(ana.user.id)).toEqual([done]); // the starting session is not in the repository
+    const res = await del(app, ana.cookie);
+    expect(res.status).toBe(409);
+    expect(repo!.has(done)).toBe(true);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(socket.closeInfo).toBeNull(); // sockets untouched: the live check comes before anything destructive
+    // not blocked any more
+    const second = await app.context.sessions.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, new CapturingSink(), ana.user.id);
+    await second.end('user');
+    await live.end('user');
+    await live.settled();
+    expect((await del(app, ana.cookie)).status).toBe(204);
+  });
+
+  it('a session.start while the provider revocation is pending is refused (INVALID_STATE) and nothing keeps running', async () => {
+    const { app, repo, providers } = await boot();
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    await meeting(app, repo!, ana, T0);
+    await connect(app.url, 'notion', ana.cookie);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    providers.notion.on('POST', '/v1/oauth/revoke', async () => {
+      await gate;
+      return { json: {} };
+    });
+    const deleting = del(app, ana.cookie);
+    for (let i = 0; i < 100 && providers.notion.count('POST', '/v1/oauth/revoke') === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    expect(providers.notion.count('POST', '/v1/oauth/revoke')).toBe(1);
+
+    // the cookie still works while the revocation hangs: this is the race
+    const c = await TestClient.connect(app.url, { headers: { Cookie: ana.cookie } });
+    clients.push(c);
+    c.send(startMessage({}, 3));
+    const error = await c.waitFor('error');
+    expect(error).toMatchObject({ fatal: true, error: { code: 'INVALID_STATE', message: 'This account is being deleted.', retryable: false } });
+    expect(app.context.sessions.runningCount()).toBe(0);
+    expect(app.context.sessions.hasLiveSessionOf(ana.user.id)).toBe(false);
+
+    release();
+    expect((await deleting).status).toBe(204);
+    expect(app.context.sessions.runningCount()).toBe(0);
+  });
+
   it('503 in files mode', async () => {
     const { app } = await boot({ STORAGE_BACKEND: 'files' }, null);
     const ana = await signup(app.url, 'Ana', 'ana@example.com');

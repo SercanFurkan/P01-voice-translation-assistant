@@ -17,6 +17,13 @@ function requireAccounts(ctx: RouteContext) {
   return ctx.app.accounts;
 }
 
+class ClientClosedError extends Error {
+  constructor() {
+    super('client closed');
+    this.name = 'ClientClosedError';
+  }
+}
+
 export function registerAccountRoutes(router: Router): void {
   router.delete('/api/account', async (ctx) => {
     const user = requireUser(ctx);
@@ -60,7 +67,7 @@ export function registerAccountRoutes(router: Router): void {
     // Backpressure: wait for 'drain' when the socket buffer is full; stop when the client went away.
     const write = (chunk: string): Promise<void> =>
       new Promise<void>((resolve, reject) => {
-        if (res.destroyed) return reject(new Error('client closed'));
+        if (res.destroyed) return reject(new ClientClosedError());
         if (!headersSent) {
           headersSent = true;
           res.writeHead(200, {
@@ -77,7 +84,7 @@ export function registerAccountRoutes(router: Router): void {
         };
         const gone = (): void => {
           res.off('drain', done);
-          reject(new Error('client closed'));
+          reject(new ClientClosedError());
         };
         res.once('drain', done);
         res.once('close', gone);
@@ -89,6 +96,11 @@ export function registerAccountRoutes(router: Router): void {
     } catch (err) {
       if (err instanceof ExportBusyError) {
         return void sendApiError(res, 429, 'RATE_LIMITED', 'An export is already running. Try again in a few seconds.', true, { 'Retry-After': '5' });
+      }
+      if (err instanceof ClientClosedError) {
+        // The user cancelled the download: not an error.
+        ctx.app.log.debug('account export: client closed', { userId: user.id });
+        return;
       }
       ctx.app.log.error('account export failed', { userId: user.id, errName: err instanceof Error ? err.name : 'unknown' });
       if (!headersSent) sendApiError(res, 500, 'INTERNAL_ERROR', 'The export failed. Try again.', true);

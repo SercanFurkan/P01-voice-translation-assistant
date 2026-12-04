@@ -22,6 +22,11 @@ export interface AccountServiceDeps {
   sessions: {
     get(id: string): { hasEnded: boolean } | undefined;
     find(id: string): Promise<SessionView | null>;
+    /** Refuse session.start / session.resume of the user (and unblock again on failure). */
+    blockUser(userId: string): void;
+    unblockUser(userId: string): void;
+    /** Any in-memory session of the user that is running or starting. */
+    hasLiveSessionOf(userId: string): boolean;
   };
   deletion: Pick<MeetingDeletion, 'deleteSession'>;
   auth: {
@@ -55,27 +60,46 @@ export class AccountService {
   }
 
   /**
-   * Checks the password (AuthError 429 when rate limited), refuses while an owned meeting is live, then deletes
-   * sockets' connections, integrations, meetings and the user row in that order. Repeating after a failure
+   * Checks the password (AuthError 429 when rate limited), then blocks new and resumed sessions of the user, refuses
+   * while an owned meeting is live (nothing has been changed by then), and deletes sockets' connections,
+   * integrations, meetings and the user row in that order. A failure unblocks the user; repeating the request
    * continues where it stopped (what is already gone is simply not there).
    */
   async deleteAccount(userId: string, password: string): Promise<DeleteAccountResult> {
     const d = this.deps;
     if (!(await d.auth.verifyPassword(userId, password))) return { ok: false, reason: 'wrong_password' };
-    const ids = d.repository.sessionIdsOwnedBy(userId);
-    if (ids.some((id) => {
+    // Block first: revoking providers can take seconds, and the cookie or bearer token still work meanwhile.
+    d.sessions.blockUser(userId);
+    let done = false;
+    try {
+      if (this.hasLiveMeeting(userId)) return { ok: false, reason: 'live_meeting' };
+      d.closeUserSockets(userId);
+      await this.revokeIntegrations(userId);
+      const ids = d.repository.sessionIdsOwnedBy(userId);
+      for (const id of ids) {
+        if ((await d.deletion.deleteSession(id, 'account')) === 'live') return { ok: false, reason: 'live_meeting' };
+      }
+      // Re-check right before the row goes: sockets that connected during the revocations are closed again.
+      if (this.hasLiveMeeting(userId)) return { ok: false, reason: 'live_meeting' };
+      d.closeUserSockets(userId);
+      d.auth.deleteUser(userId);
+      done = true;
+      d.log.info('account deleted', { userId, sessions: ids.length });
+      return { ok: true, sessions: ids.length };
+    } finally {
+      // After a successful deletion the user id never comes back, so it can stay blocked.
+      if (!done) d.sessions.unblockUser(userId);
+    }
+  }
+
+  /** Running meetings of the user: in memory (also ones without a row yet) or stored as live and held in memory. */
+  private hasLiveMeeting(userId: string): boolean {
+    const d = this.deps;
+    if (d.sessions.hasLiveSessionOf(userId)) return true;
+    return d.repository.sessionIdsOwnedBy(userId).some((id) => {
       const live = d.sessions.get(id);
       return live !== undefined && !live.hasEnded;
-    })) return { ok: false, reason: 'live_meeting' };
-
-    d.closeUserSockets(userId);
-    await this.revokeIntegrations(userId);
-    for (const id of ids) {
-      if ((await d.deletion.deleteSession(id, 'account')) === 'live') return { ok: false, reason: 'live_meeting' };
-    }
-    d.auth.deleteUser(userId);
-    d.log.info('account deleted', { userId, sessions: ids.length });
-    return { ok: true, sessions: ids.length };
+    });
   }
 
   private async revokeIntegrations(userId: string): Promise<void> {
@@ -115,6 +139,8 @@ export class AccountService {
       await write(chunk);
     };
     try {
+      // Before the first byte: a failing lookup then still answers a clean 500.
+      const ids = d.repository.sessionIdsOwnedBy(userId);
       const header: Omit<AccountExportFile, 'sessions'> = {
         schemaVersion: 1,
         exportedAt: new Date(started).toISOString(),
@@ -122,7 +148,7 @@ export class AccountService {
       };
       await out(`${JSON.stringify(header).slice(0, -1)},"sessions":[`);
       let count = 0;
-      for (const id of d.repository.sessionIdsOwnedBy(userId)) {
+      for (const id of ids) {
         const view = await d.sessions.find(id);
         if (!view) continue; // deleted while the export runs
         const meta = d.repository.getMeta(id);

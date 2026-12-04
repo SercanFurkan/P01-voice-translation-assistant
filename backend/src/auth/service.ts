@@ -160,9 +160,8 @@ export class AuthService {
 
   /** Deletes the account and (by cascade) everything that hangs on it. Returns false if it did not exist. */
   deleteUser(userId: string): boolean {
-    const deleted = this.store.deleteUser(userId);
-    if (deleted) this.log.info('account deleted', { userId });
-    return deleted;
+    // The caller (AccountService) logs `account deleted` with the meeting count.
+    return this.store.deleteUser(userId);
   }
 
   /** Display name of an account (email footer), or null. */

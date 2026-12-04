@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSpeechServices } from '@p01/speech';
 import type { RunningApp } from '../src/app';
 import { parseConfig } from '../src/config';
@@ -78,5 +78,53 @@ describe('SessionManager.forget / loadedIds', () => {
     manager.unforget(SAMPLE_ID);
     expect(await manager.regenerateNotes(SAMPLE_ID)).not.toBe('not_found');
     await manager.shutdown();
+  });
+
+  const manager = (store: SessionStore) =>
+    new SessionManager({ config: parseConfig({ DATA_DIR: '/nonexistent' }), services: createSpeechServices({ MOCK_MODE: 'true' }), log: silentLogger, store });
+
+  it('disposes the in-memory (restored) session, clears its timer and removes it', async () => {
+    const m = manager({ load: async () => sampleView(), flush: async () => {} } as unknown as SessionStore);
+    await m.regenerateNotes(SAMPLE_ID); // restores the session into memory
+    const restored = m.get(SAMPLE_ID)!;
+    expect(restored).toBeDefined();
+    const dispose = vi.spyOn(restored, 'dispose');
+    expect(await m.forget(SAMPLE_ID)).toBe('ok');
+    expect(dispose).toHaveBeenCalledTimes(1);
+    expect(m.get(SAMPLE_ID)).toBeUndefined();
+    await m.shutdown();
+  });
+
+  it('waits for the store to flush queued writes before it answers (so a folder rm cannot be undone by a late write)', async () => {
+    const gate = deferred<void>();
+    const flushed: string[] = [];
+    const m = manager({ load: async () => null, flush: async (id: string) => { flushed.push(id); await gate.promise; } } as unknown as SessionStore);
+    let done = false;
+    const forgetting = m.forget(SAMPLE_ID).then((r) => ((done = true), r));
+    await new Promise((r) => setTimeout(r, 10));
+    expect(flushed).toEqual([SAMPLE_ID]);
+    expect(done).toBe(false);
+    gate.resolve();
+    expect(await forgetting).toBe('ok');
+  });
+
+  it('blockUser refuses session.start and resume of that user only, until unblockUser', async () => {
+    const app = await boot();
+    const manager2 = app.context.sessions;
+    manager2.blockUser('u-blocked');
+    const sink = new (await import('./helpers/fakes')).CapturingSink();
+    await expect(manager2.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, sink, 'u-blocked')).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'This account is being deleted.' });
+    expect(manager2.runningCount()).toBe(0);
+    const other = await manager2.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, sink, 'someone-else');
+    expect(manager2.hasLiveSessionOf('someone-else')).toBe(true);
+    expect(manager2.hasLiveSessionOf('u-blocked')).toBe(false);
+    manager2.unblockUser('u-blocked');
+    const mine = await manager2.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, sink, 'u-blocked');
+    manager2.blockUser('u-blocked');
+    expect(() => manager2.resume(mine.id, mine.resumeToken, sink)).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
+    manager2.unblockUser('u-blocked');
+    expect(() => manager2.resume(mine.id, mine.resumeToken, sink)).not.toThrow();
+    await other.end('user');
+    await mine.end('user');
   });
 });

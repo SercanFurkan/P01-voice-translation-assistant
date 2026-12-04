@@ -22,6 +22,9 @@ export interface SessionManagerDeps {
   onPrimaryNotesReady?: SessionDeps['onPrimaryNotesReady'];
 }
 
+/** Message of the INVALID_STATE error that start/resume answer while the account is being deleted. */
+export const ACCOUNT_BEING_DELETED = 'This account is being deleted.';
+
 export const ENDED_SESSION_RETENTION_MS = 3_600_000;
 
 type NotesActionFailure = 'not_found' | 'shutting_down';
@@ -36,6 +39,8 @@ export class SessionManager {
   /** Ids of meetings being deleted: a restore already in flight drops its result instead of re-adding them. */
   private readonly forgotten = new Set<SessionId>();
   private shuttingDown = false;
+  /** Accounts being deleted: no session may start or resume for them (ARCHITECTURE §20.12). */
+  private readonly blockedUsers = new Set<string>();
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
@@ -58,22 +63,40 @@ export class SessionManager {
     if (session && !session.hasEnded) return 'live';
     const opening = this.opening.get(id);
     if (opening) return 'live';
+    // From now on no restore may re-add the session, until the caller calls unforget (success or failure).
+    this.forgotten.add(id);
+    const inFlight = this.restoring.get(id);
+    const restored = inFlight ? await inFlight.catch(() => null) : null;
+    // A restore that finished just before the flag was set registered its session (and eviction timer): drop it too.
+    const doomed = new Set<Session>([session, restored, this.sessions.get(id)].filter((s): s is Session => s !== undefined && s !== null));
     const timer = this.evictionTimers.get(id);
     if (timer) clearTimeout(timer);
     this.evictionTimers.delete(id);
     this.sessions.delete(id);
-    // From now on no restore may re-add the session, until the caller calls unforget (success or failure).
-    this.forgotten.add(id);
-    const inFlight = this.restoring.get(id);
-    if (inFlight) await inFlight.catch(() => null);
-    this.sessions.delete(id); // a restore that finished just before the flag was set
-    await session?.dispose();
+    await Promise.all([...doomed].map((s) => s.dispose()));
+    // Writes still queued in the store must land BEFORE the caller removes the folder, or they would recreate it.
+    await this.deps.store.flush(id);
     return 'ok';
   }
 
   /** Ends the protection of {@link forget}; call it when the deletion is over (also when it failed). */
   unforget(id: SessionId): void {
     this.forgotten.delete(id);
+  }
+
+  /** Refuse start and resume for the user until {@link unblockUser}. */
+  blockUser(userId: string): void {
+    this.blockedUsers.add(userId);
+  }
+
+  unblockUser(userId: string): void {
+    this.blockedUsers.delete(userId);
+  }
+
+  /** Is any in-memory session of the user still running (active, detached, ending) or starting? */
+  hasLiveSessionOf(userId: string): boolean {
+    for (const s of this.sessions.values()) if (s.ownerId === userId && !s.hasEnded) return true;
+    return false;
   }
 
   /** Live session or one rebuilt from disk; null if unknown. */
@@ -91,6 +114,7 @@ export class SessionManager {
   resume(sessionId: SessionId, resumeToken: string, sink: ClientSink, canAccess: (ownerId: string | null) => boolean = () => true): Session {
     this.requireRunning();
     const found = this.sessions.get(sessionId);
+    if (found?.ownerId && this.blockedUsers.has(found.ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     // Another user's session is reported exactly like an unknown one (§14.4).
     const session = found && canAccess(found.ownerId) ? found : undefined;
     if (!session) throw new AppError('SESSION_NOT_FOUND', 'Session not found. It may have been lost when the server restarted.');
@@ -210,6 +234,7 @@ export class SessionManager {
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
   async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
     this.requireRunning();
+    if (ownerId !== null && this.blockedUsers.has(ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     if (this.runningCount() >= MAX_CONCURRENT_SESSIONS) {
       throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
     }
