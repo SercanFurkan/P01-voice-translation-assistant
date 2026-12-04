@@ -1,9 +1,17 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
+import type { MetricsResponse } from '@p01/shared';
 import { DAY_MS, T_START, bootLimits, burstAudio, tryStart, upgrade } from './limits-env';
 
 const sockets: WebSocket[] = [];
 afterEach(() => sockets.splice(0).forEach((s) => s.terminate()));
+
+/** Waits on the usage ledger (via metrics), not on how fast the mock STT turns the burst into finals. */
+async function untilAudioMinutes(url: string, minutes: number) {
+  await expect
+    .poll(async () => ((await (await fetch(`${url}/api/metrics`)).json()) as MetricsResponse).cost.sttMinutesToday, { interval: 20, timeout: 10_000 })
+    .toBeGreaterThanOrEqual(minutes);
+}
 
 const MS_TO_MIDNIGHT = 2 * 3_600_000;
 
@@ -48,7 +56,7 @@ describe('daily minutes per user (USER_DAILY_MINUTES)', () => {
     expect(a.ok).toBe(true);
     if (!a.ok) return;
     burstAudio(a.client, 61_000); // over one minute of audio
-    await a.client.waitFor('transcript.final');
+    await untilAudioMinutes(h.app.url, 1);
 
     const refused = await tryStart(h.app, h.ana.cookie);
     expect(refused.ok).toBe(false);
@@ -76,8 +84,8 @@ describe('daily minutes per user (USER_DAILY_MINUTES)', () => {
     const h = await bootLimits({ USER_DAILY_MINUTES: '0', USER_SESSION_LIMIT: '5' });
     const a = await tryStart(h.app, h.ana.cookie);
     if (!a.ok) throw new Error('unexpected refusal');
-    burstAudio(a.client, 600_000);
-    await a.client.waitFor('transcript.final');
+    burstAudio(a.client, 61_000);
+    await untilAudioMinutes(h.app.url, 1);
     expect((await tryStart(h.app, h.ana.cookie)).ok).toBe(true);
   });
 });

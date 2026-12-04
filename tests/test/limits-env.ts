@@ -12,8 +12,8 @@ export const T_START = Date.UTC(2026, 11, 4, 22, 0, 0); // 2 h before UTC midnig
 export const DAY_MS = 86_400_000;
 export const ORIGIN = 'http://127.0.0.1:5173';
 
-/** 1 micro-USD per audio millisecond; LLM calls are free so cost is exactly audio time. */
-export const PRICES = { sttUsdPerHour: { 'stt-rt-v6': 3.6 }, llm: {} };
+/** 10 micro-USD per audio millisecond; LLM calls are free so cost is exactly audio time. */
+export const PRICES = { sttUsdPerHour: { 'stt-rt-v6': 36 }, llm: {} };
 
 /** Mock services that present themselves as real so the usage ledger prices them. */
 export function pricedMockServices(): SpeechServices {

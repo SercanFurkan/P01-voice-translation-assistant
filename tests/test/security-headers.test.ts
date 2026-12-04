@@ -70,7 +70,7 @@ describe('security headers (production, https PUBLIC_BASE_URL)', () => {
     expect(res.status).toBe(200);
     expectCommon(res, true);
     expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
-    expect(res.headers.get('content-security-policy')).not.toContain('script-src');
+    expect(res.headers.get('content-security-policy')).toBeNull();
   });
 
   it('JSON routes and API errors carry the api set (no CORP)', async () => {
