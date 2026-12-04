@@ -17,7 +17,7 @@ const IP_KEY_RE = /^(ips?|client_?ip|remote_?address|x-?forwarded-?for|xForwarde
 const MEETING_TEXT_KEY_RE = /^(q|query|snippet|title)$/i;
 
 /** Plain usage counters (numbers only) that merely contain the word "token". */
-const TOKEN_COUNT_KEY_RE = /^(input|output)Tokens$/;
+const TOKEN_COUNT_KEY_RE = /^((input|output)Tokens|translationTokens)$/;
 
 /** Env variable names whose values are treated as secrets and scrubbed from every string. */
 const SECRET_ENV_RE = /(API_KEY|SECRET|TOKEN|PASSWORD)/i;

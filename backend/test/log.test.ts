@@ -86,6 +86,15 @@ describe('token usage counters', () => {
     expect(first).toMatchObject({ inputTokens: 12, outputTokens: 34, resumeToken: '[REDACTED]', accessToken: '[REDACTED]' });
     expect(JSON.parse(lines[1]!).inputTokens).toBe('[REDACTED]');
   });
+
+  it('numeric translationTokens is logged; a string under that key is redacted', () => {
+    const lines: string[] = [];
+    const log = createLogger({ level: 'info', sink: (l) => lines.push(l) });
+    log.info('session ended', { translationTokens: 99 });
+    log.info('x', { translationTokens: 'sneaky' });
+    expect(JSON.parse(lines[0]!).translationTokens).toBe(99);
+    expect(JSON.parse(lines[1]!).translationTokens).toBe('[REDACTED]');
+  });
 });
 
 describe('sharing redaction (ARCHITECTURE §19.7)', () => {
