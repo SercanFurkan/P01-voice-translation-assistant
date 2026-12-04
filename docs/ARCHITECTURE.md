@@ -4,6 +4,7 @@ Owner: **architect**. Status: v1 (MVP, implemented) 2026-11-20 · **v2 "Smart me
 2026-11-23; contract applied to `protocol.ts` (task C0), implementation in progress on branch `feat/notes-redesign`.**
 Where §1–§11 and §12 disagree, **§12 wins**. Sections that v2 replaces are marked "→ v2: §12…".
 **v3 "Speakers" (§17): implemented 2026-12-02, real-service eval pending, for issue #4.** Additive; the server speaks v2 and v3, v2 clients are unchanged.
+**Issue #6 "Meetings on the database" (§20): designed 2026-12-04.** With `STORAGE_BACKEND=db` (default) meetings live in SQLite; §20 wins over the folder descriptions in §9.4, §12.7 and §17.5.
 Shared contract (source of truth for every interface): **`shared/src/protocol.ts`** (package `@p01/shared`).
 Decisions and their rationale: `docs/DECISIONS.md`. Env template: `docs/env.example` (to be copied to `/.env.example`).
 
@@ -181,7 +182,9 @@ Ownership is **disjoint**: every path has exactly one owner role. Don't edit pat
 │   ├── src/http/                   router, routes (health, config, sessions, transcript, summary), static files
 │   ├── src/ws/                     gateway, message guards, heartbeat
 │   ├── src/session/                SessionManager, Session, TranslationQueue, SttSupervisor (reconnect), AudioRingBuffer
-│   ├── src/storage/                SessionStore (session.json, segments.jsonl, transcript/summary files)
+│   ├── src/storage/                SessionStore (session.json, segments.jsonl, transcript/summary files) → #6: interface + File/Db stores, importer, factory (§20)
+│   ├── src/meetings/               (#6, §20) MeetingRepository, search folding, list/search params, deletion, account, retention
+│   ├── src/db/                     (#5) SQLite open + numbered migrations (§14.3, §20.3)
 │   ├── src/export/                 transcript-md.ts, transcript-txt.ts, summary-md.ts (pure functions)
 │   ├── src/speakers/               (v3, §17) speaker registry, resolve helpers, name rules, optional mic/tab attributor
 │   ├── scripts/                    (v3, §17.9 KB6) manual real-key tools, not in npm test
@@ -463,6 +466,8 @@ data/sessions/<sessionId>/
 → v2: `summary.json`/`summary.md` are no longer written; `notes.json`/`notes.md` replace them, and old files are read-only (§12.7).
 → v3: `speakers.json` (atomic write) and an optional `speakerId` in segment events (§17.5); folders without it load unchanged.
 Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
+→ #6 (§20): with `STORAGE_BACKEND=db` (default) meetings are stored in SQLite and nothing is written here; existing
+folders are imported once (read only) and removed only when the meeting is deleted. This layout stays for `files` mode (one release).
 
 ---
 
@@ -472,7 +477,7 @@ Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan
   → v3: designed in §17 (`speakerId` + a session speaker list, protocol v3).
   Per-source streams (mic vs tab) → `SegmentSource` already exists; needs protocol v2 audio framing.
 - **Desktop app:** wraps the same frontend (e.g. Electron/Tauri) and feeds system audio into the same `/ws` protocol.
-- **Past meetings:** `GET /api/sessions` over `data/sessions/*`.
+- **Past meetings:** `GET /api/sessions` over `data/sessions/*`. → #6: designed in §20 (on the database, with search and deletion).
 
 ---
 
@@ -992,6 +997,8 @@ data/sessions/<id>/
     notes action on it (POST). `summary.json` is never deleted.
 - Interrupted sessions on load (as in v1): any `pending` variant → `failed NOTES_FAILED` (retryable) "The server stopped
   before the notes were finished."
+- → #6 (§20.9): in db mode v1 and v2 folders are imported once through this same loader; the "rewrite as v2 on the
+  first POST" step happens only in `files` mode (db mode never writes to the folder).
 
 ### 12.8 Markdown format
 Labels come from a static table `backend/src/export/notes-labels.ts`. `tr` and `en` are required; other languages fall
@@ -1327,7 +1334,7 @@ Key = (sessionId, format, lang, canonical sorted include, preset, `notesVersion`
 `notesVersion` is derived (no such field exists): a short hash over each final variant's language + `generatedAt` + model,
 the live draft's `generatedAt`, the variant statuses and `segments.length`. `speakersVersion` is the session's
 `speakersRevision` (§17; `0` without speakers; a rename or merge bumps it). Regenerating notes changes the key (= invalidation); a session's entries whose key
-no longer matches are also evicted.
+no longer matches are also evicted. → #6: deleting a meeting evicts all its entries (`ExportCache.evictSession`, §20.11).
 
 ### 13.8 Logging
 One `info` line per export: `sessionId`, `format`, `lang`, `include`, `bytes`, `durationMs`, `cacheHit`. Transcript or notes text, titles
@@ -1376,7 +1383,7 @@ plus the answers to its open points. Code: `backend/src/auth/` (service, store, 
   (`./data/minuvo.db`, gitignored). `:memory:` is accepted (tests).
 - Migrations: numbered files `backend/src/db/migrations/NNN_name.sql`, applied at startup in order, each in a
   transaction, recorded in `schema_migrations`. Idempotent on restart. `001_auth.sql`: `users`, `auth_sessions`,
-  `extension_tokens`. Issue #6 adds the meeting tables on the same runner.
+  `extension_tokens`. Issue #6 adds the meeting tables on the same runner (`004_meetings.sql`, `005_search.sql`, §20.3).
 - Pairings (§14.5) are short-lived and kept in memory only.
 
 ### 14.4 Session ownership
@@ -1395,7 +1402,7 @@ plus the answers to its open points. Code: `backend/src/auth/` (service, store, 
   Other clients may connect, but `session.start` / `session.resume` without a user is fatal `UNAUTHENTICATED`.
 - Legacy sessions (no owner) are hidden when `AUTH_REQUIRED=true` until claimed:
   `npm run sessions:claim -w backend -- <email>` assigns every ownerless session under `DATA_DIR` to that account.
-  Stop the server first.
+  Stop the server first. → #6: in db mode `ownerId` is the `sessions.owner_id` column, and the claim also updates it (§20.9).
 
 ### 14.5 Extension credentials
 
@@ -1577,7 +1584,7 @@ Calling it every 10 finals and at the end, and emitting `speakers.update`, comes
 
 Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
 `meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
-participant names with the session (#6).
+participant names with the session (#6 → §20.11 deletes the speakers rows and the whole session folder).
 
 ---
 
@@ -1968,7 +1975,7 @@ data/sessions/<id>/
   speaker. Load: missing file → `speakers: []`, revision 0 (v2 folders load unchanged and export byte-identically).
   A segment id referencing a speaker missing from the file (crash between writes) → a synthesized
   `diarization` speaker with that id. Chains or cycles in a corrupt file are flattened / broken on load (warn log).
-- Issue #6 moves this to a `speakers` table (§17.8); the registry API does not change.
+- Issue #6 moves this to a `speakers` table (§17.8, schema in §20.3); the registry API does not change.
 
 **Exports (`backend/src/export/*`), using `resolve.ts` and the current names:**
 - `transcript.md`: header line `- Speakers: Ayşe, Mehmet, Speaker 3` (active speakers, ordinal order) only when at
@@ -2118,7 +2125,8 @@ Fixed when K0 lands. Build against this:
 - **DB (#6):** table `speakers(session_id, id, ordinal, label, display_name, origin, base_origin, merged_into,
   is_local_user, PRIMARY KEY(session_id, id))`, `sessions.speakers_revision`, nullable `segments.speaker_id`;
   bindings may stay in memory (sessions never resume across a restart). Importer reads `speakers.json`; folders
-  without it → no rows.
+  without it → no rows. → As designed in §20.3: the table also keeps `speaker_json`, and the bindings are stored as
+  `sessions.speaker_bindings_json` (small, and it keeps `load()` identical to the file store).
 - **Web UI (#14):** messages and ordering §17.3; REST §17.5; `notesStale` hint; send `LATEST_PROTOCOL_VERSION`
   and fall back to 2 against a v2 server.
 
@@ -2451,3 +2459,619 @@ email + Slack + webhook sends (success and failure) and asserts none of those va
 - **Slack truncation:** plain text (overview, title) is truncated before escaping (the budget shrinks by ceil(excess / 5), at least 1); composed markup lines are cut at an entity boundary.
 - **Delivery queue cap:** at most 30 queued + running Slack/webhook deliveries per user (`MAX_QUEUED_DELIVERIES_PER_USER`, counted from pending `export_jobs`). A manual `POST …/share` over the limit answers 429 `RATE_LIMITED` (retryable, `retryAfterMs` 60000, `Retry-After: 60`). An autoSend over the limit creates its job as `failed` (retryable `EXPORT_FAILED` "Too many deliveries are waiting; try again later."), sends nothing and never throws into the notes path.
 - **Known gap (open):** a queued automatic delivery selects the notes by language only, not by the `generatedAt` that triggered it. If the notes are regenerated while it waits, the receiver can get the new version twice. Fix later: for `trigger='auto'`, require a matching `generatedAt` and end the job without sending when the notes were superseded.
+
+## 20. Meetings on the database: past meetings, search, deletion (issue #6)
+
+Status: **designed 2026-12-04 (architect), branch `feat/6-meetings-db`.** Decisions and their reasons: `DECISIONS.md` §8.
+Task plan with file ownership: `docs/issues/backlog/06-meetings-db-plan.md`. Owner of all code below: backend (split into
+the roles **db** and **api**, §20.15). Out of scope (issue #6): the past-meetings UI (#15), sharing with other users,
+semantic/vector search, storing audio (never), Postgres (#11).
+
+Where §9.4, §12.7, §14.3, §14.4 and §17.5 describe meeting folders, this section wins when `STORAGE_BACKEND=db`.
+
+### 20.1 Overview
+```
+ pipeline (Session, NotesCoordinator, …)  ── SessionStore interface (unchanged calls) ──┐
+                                                                                       ▼
+                          STORAGE_BACKEND=db (default)               STORAGE_BACKEND=files (one release only)
+                          DbSessionStore ──┐                         FileSessionStore (today's code, renamed)
+                                           ▼                                   │
+ REST list/search/rename ── MeetingRepository ──► SQLite DATABASE_PATH ◄── importer ◄── DATA_DIR/sessions/* (read only)
+ delete / account / retention ─┘                  (same file as §14, WAL)
+```
+- One SQLite file for everything (`DATABASE_PATH`, default `<DATA_DIR>/minuvo.db`), opened once by `openDatabase` (§14.3).
+- **Only two modules contain SQL for meeting tables:** `backend/src/storage/db-session-store.ts` (the pipeline's write and
+  load path) and `backend/src/meetings/sqlite-repository.ts` (list, search, title, delete, retention queries). Both are
+  owned by the db role. Routes and services use the `SessionStore` and `MeetingRepository` interfaces only.
+- Renderers (`backend/src/export/*`) keep taking plain `SessionView` objects. Nothing about rendering changes.
+
+### 20.2 Database file and pragmas
+`openDatabase` (`backend/src/db/database.ts`) already sets `foreign_keys = ON`, `journal_mode = WAL` (not for `:memory:`)
+and `busy_timeout = 5000`. Issue #6 adds **`PRAGMA synchronous = NORMAL`**: in WAL mode a committed transaction survives a
+process crash (the crash test kills the process); only an OS crash or power loss may lose the last transactions, which is
+no worse than today's `appendFile` without `fsync`. The lead's probe (Node 22.23.5, SQLite 3.54.1) confirmed that FTS5 is
+compiled into `node:sqlite`; a migration test still asserts it (§20.4) so a different Node build fails loudly.
+
+### 20.3 Schema: migrations `004_meetings.sql` and `005_search.sql`
+Numbered files on the existing runner (`001_auth`, `002_integrations`, `003_share` exist). Each runs in its own
+transaction. Times are stored twice where the API needs the exact original string: `*_at` TEXT (the ISO string as the
+pipeline produced it, returned unchanged) and `*_at_ms` INTEGER (for ordering and filters).
+**Rule: every column named `*_json` holds the domain object exactly as the pipeline handed it to the store; `load()`
+reads only `*_json` columns plus the session columns listed as "load", so a round trip is lossless. The other columns
+are derived copies for queries.**
+
+```sql
+-- 004_meetings.sql
+CREATE TABLE sessions (
+  id                      TEXT PRIMARY KEY,
+  owner_id                TEXT REFERENCES users(id) ON DELETE CASCADE,  -- null: anonymous / pre-account (§14.4)
+  state                   TEXT NOT NULL CHECK (state IN ('active','detached','ending','ended','failed')),  -- load
+  config_json             TEXT NOT NULL,                                -- load: SessionConfig
+  source_language         TEXT NOT NULL,
+  target_language         TEXT NOT NULL,
+  started_at              TEXT NOT NULL,                                -- load
+  started_at_ms           INTEGER NOT NULL,
+  ended_at                TEXT,                                         -- load
+  ended_at_ms             INTEGER,
+  end_reason              TEXT,                                         -- load
+  duration_ms             INTEGER NOT NULL,                             -- load (record value; load recomputes like today)
+  notes_info_json         TEXT NOT NULL,                                -- load: NotesInfo
+  primary_notes_status    TEXT NOT NULL,                                -- variants[0].status
+  notes_speakers_revision INTEGER,                                      -- load: notes.json "speakersRevision"
+  speakers_revision       INTEGER NOT NULL DEFAULT 0,                   -- load
+  speaker_bindings_json   TEXT NOT NULL DEFAULT '{}',                   -- load: SpeakersFile.bindings
+  title                   TEXT,                                         -- user title (PATCH); null = automatic
+  imported_from           TEXT CHECK (imported_from IN ('v1','v2')),    -- null: written by the live pipeline
+  created_at              INTEGER NOT NULL,
+  updated_at              INTEGER NOT NULL
+);
+CREATE INDEX sessions_owner_started ON sessions(owner_id, started_at_ms DESC, id DESC);
+CREATE INDEX sessions_started       ON sessions(started_at_ms DESC, id DESC);
+CREATE INDEX sessions_expiry        ON sessions(COALESCE(ended_at_ms, started_at_ms));
+
+CREATE TABLE segments (
+  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  id           TEXT NOT NULL,
+  idx          INTEGER NOT NULL,
+  start_ms     INTEGER NOT NULL,
+  end_ms       INTEGER NOT NULL,
+  language     TEXT,
+  speaker_id   TEXT,
+  segment_json TEXT NOT NULL,          -- load: TranscriptSegment WITHOUT `translation`
+  PRIMARY KEY (session_id, id)
+) WITHOUT ROWID;
+CREATE INDEX segments_order ON segments(session_id, idx);
+
+CREATE TABLE translations (
+  session_id       TEXT NOT NULL,
+  segment_id       TEXT NOT NULL,
+  status           TEXT NOT NULL,
+  language         TEXT NOT NULL,
+  translation_json TEXT NOT NULL,      -- load: SegmentTranslation (latest state)
+  PRIMARY KEY (session_id, segment_id),
+  FOREIGN KEY (session_id, segment_id) REFERENCES segments(session_id, id) ON DELETE CASCADE
+) WITHOUT ROWID;
+
+CREATE TABLE notes (
+  session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  kind         TEXT NOT NULL CHECK (kind IN ('final','live')),
+  position     INTEGER NOT NULL,       -- index in notes.json "final" (live: 0)
+  language     TEXT NOT NULL,
+  title        TEXT NOT NULL,
+  generated_at TEXT NOT NULL,
+  notes_json   TEXT NOT NULL,          -- load: MeetingNotes
+  PRIMARY KEY (session_id, kind, position)
+) WITHOUT ROWID;
+
+CREATE TABLE speakers (
+  session_id    TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  id            TEXT NOT NULL,
+  ordinal       INTEGER NOT NULL,
+  label         TEXT NOT NULL,
+  display_name  TEXT,
+  origin        TEXT NOT NULL,
+  base_origin   TEXT NOT NULL,
+  merged_into   TEXT,
+  is_local_user INTEGER NOT NULL DEFAULT 0,
+  speaker_json  TEXT NOT NULL,         -- load: SpeakersFile entry (Speaker & {baseOrigin})
+  PRIMARY KEY (session_id, id)
+) WITHOUT ROWID;
+
+CREATE TABLE consent_records (
+  session_id     TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+  user_id        TEXT,                 -- no FK: the record dies with its session
+  notice_version TEXT NOT NULL,
+  method         TEXT NOT NULL,
+  confirmed_at   TEXT NOT NULL,
+  recorded_at    TEXT NOT NULL,
+  consent_json   TEXT NOT NULL         -- load: ConsentRecord
+);
+
+-- Idempotency of the folder importer (§20.9). No FK: the row outlives a deleted session so it is never re-imported.
+CREATE TABLE legacy_imports (
+  session_id  TEXT PRIMARY KEY,
+  layout      TEXT NOT NULL CHECK (layout IN ('v1','v2')),
+  imported_at INTEGER NOT NULL
+);
+```
+```sql
+-- 005_search.sql: one row per searchable text; FTS5 indexes only the folded copy (§20.4)
+CREATE TABLE search_docs (
+  id          INTEGER PRIMARY KEY,     -- = FTS rowid
+  session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('title','notes','segment','translation')),
+  ref         TEXT NOT NULL,           -- 'title' | segment id | 'notes:<position>:<field>[:<n>]'
+  ord         INTEGER NOT NULL,        -- order inside the session: title -1000000, notes -200000 + position*10000 + fieldOrder*1000 + min(index,999), segment 2*idx, translation 2*idx+1
+  segment_id  TEXT,
+  start_ms    INTEGER,
+  language    TEXT,
+  notes_field TEXT,
+  body        TEXT NOT NULL,           -- original text (snippets are cut from it)
+  body_norm   TEXT NOT NULL,           -- foldForSearch(body): the indexed text
+  UNIQUE (session_id, kind, ref)
+);
+CREATE INDEX search_docs_session ON search_docs(session_id, ord, id);
+CREATE VIRTUAL TABLE search_fts USING fts5(
+  body_norm, content='search_docs', content_rowid='id',
+  tokenize = 'unicode61 remove_diacritics 0', prefix = '2 3'
+);
+CREATE TRIGGER search_docs_ai AFTER INSERT ON search_docs BEGIN
+  INSERT INTO search_fts(rowid, body_norm) VALUES (new.id, new.body_norm);
+END;
+CREATE TRIGGER search_docs_ad AFTER DELETE ON search_docs BEGIN
+  INSERT INTO search_fts(search_fts, rowid, body_norm) VALUES ('delete', old.id, old.body_norm);
+END;
+CREATE TRIGGER search_docs_au AFTER UPDATE ON search_docs BEGIN
+  INSERT INTO search_fts(search_fts, rowid, body_norm) VALUES ('delete', old.id, old.body_norm);
+  INSERT INTO search_fts(rowid, body_norm) VALUES (new.id, new.body_norm);
+END;
+```
+- **Search documents.** `segment`: the segment text (`ref` = segment id). `translation`: only while the translation
+  status is `done` (any other status deletes the doc). `notes`: every **ready final** variant (live drafts are not
+  indexed), one doc per item: `title`, `overview`, each key point, decision, open question, and each action item as
+  `task · owner · due` (null parts left out); `segment_id`/`start_ms` = the item's first `sourceSegmentIds` entry and
+  that segment's `startMs` (null when none or unknown). `title`: the user title only (the notes title is already a
+  notes doc). Empty or whitespace-only texts get no doc.
+- **Ordering and identity.** Order is still title, notes, transcript. The notes `ord` is stable per notes variant, field
+  and item index, so it does not move when other notes change. Docs are **upserted in place** on `(session_id, kind,
+  ref)` and only leftover docs are deleted, so doc ids, and therefore search cursors, survive notes and segment
+  rewrites. A segment written again with `translation: null` removes its translation row and its search doc.
+- **Bookmarks (#10) and export jobs (#8).** `export_jobs` already exists (migration 002, no FK to `sessions`); §20.11
+  deletes its rows explicitly. Bookmarks are **not** created here: issue #10 adds its own migration. Rule for every
+  future per-session table: `session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE`, and it is added to
+  `deleteSession` (§20.6) and to the account export (§20.12) in the same PR.
+- Deletes are explicit (§20.6) and the FK cascades are a safety net. A test runs
+  `INSERT INTO search_fts(search_fts) VALUES('integrity-check')` after deletions.
+- Migration numbers: if another branch also adds `004_*`/`005_*`, the runner throws "duplicate migration number" at
+  startup. The lead renumbers on merge (never edit an applied migration).
+
+### 20.4 Search normalisation (Turkish, Arabic): the folded column is the indexed column
+Measured by the lead (2026-12-04): `unicode61 remove_diacritics 2` matches "istanbul" ⇄ "İstanbul" and Arabic
+"مرحبا", but **"ILIK" does not find "ılık"**: the dotless ı/I pair is not folded. So the FTS table never sees the
+original text; it indexes `body_norm = foldForSearch(body)`, and queries go through the same function. The tokenizer is
+`unicode61 remove_diacritics 0` because the folding is already done.
+
+`foldForSearch` (`backend/src/meetings/search-text.ts`, pure, owner db) maps each code point independently
+(so a per-code-point offset map exists for highlighting):
+1. `ı` (U+0131) → `i`.
+2. NFD, then drop every combining mark (`\p{M}`). This turns `İ` into `I`, `ş ğ ç ö ü â` into `s g c o u a`, removes
+   Arabic harakat and the hamza on `أ إ آ ؤ ئ`, and Cyrillic `ё й` become `е и`.
+3. Arabic: drop tatweel U+0640; `ٱ` (U+0671) → `ا`; `ى` (U+0649) → `ي`. (`ة` stays.)
+4. `toLowerCase()` (locale-independent; `I` → `i`).
+
+Effect: **all four Turkish I forms (`I İ ı i`) fold to `i`**, independent of the segment's language. This is
+deliberately broader than Turkish lower-casing (`I` → `ı`): a segment's language can be wrong or null, English text
+writes "I", and people type queries without Turkish letters ("isik" must find "ışık"). Recall wins over the rare
+false match. Required tests: "İstanbul" ⇄ "istanbul" ⇄ "ISTANBUL", "ILIK" ⇄ "ılık" ⇄ "ilik", "şirket" ⇄ "SIRKET",
+Arabic with and without harakat / tatweel / hamza-alef, Russian "ёлка" ⇄ "елка", and a probe test that documents the
+raw `unicode61` behaviour (so a future SQLite change is noticed).
+
+**Query** (`searchTokens(q)`, same module): trim; 1–`MAX_SEARCH_QUERY_LENGTH` (200) code points else 400; fold; tokens
+= runs of `[\p{L}\p{N}]` in the folded text; drop tokens shorter than 2 characters and duplicates; keep the first 8.
+None left → 400 "q must contain a word of at least 2 letters or digits". FTS expression (`toFtsQuery`): each token as a
+quoted prefix term, space-separated (= AND): `"istanbul"* "toplanti"*`. Tokens contain only letters and digits, so the
+expression can't be injected into; it is still passed as a bound parameter. Prefix matching is on purpose: Turkish
+suffixes (`İstanbul'da`, `toplantıda`) must match the stem.
+- `foldWithOffsets` (same module, used by snippets) attaches code points that fold to nothing (combining marks,
+  tatweel) to the previous unit's range, so every folded unit maps back to a non-empty original range.
+- The repository validates its tokens again (`/^[\p{L}\p{N}]{2,}$/u`, max 8) and throws `InvalidSearchTokensError`
+  for anything else (defence in depth; the route already guarantees it).
+- **Known limit:** a query with a suffix after an apostrophe (`istanbul'da`) is split into `istanbul` + `da`, and all
+  tokens must match, so it does not find a document that contains only "İstanbul". Searching the stem works.
+
+### 20.5 SessionStore: interface and the DB implementation
+`backend/src/storage/session-store.ts` keeps the name **`SessionStore`, now an interface** (type-only imports in
+`session.ts`, `session-manager.ts`, `context.ts` stay as they are). Today's class becomes `FileSessionStore implements
+SessionStore`, unchanged in behaviour. `DbSessionStore` (`backend/src/storage/db-session-store.ts`) is the new one.
+```ts
+export interface SessionStore {
+  init(view: SessionView): Promise<boolean>;
+  writeRecord(view: SessionView): Promise<boolean>;
+  appendSegment(id: SessionId, segment: TranscriptSegment): Promise<boolean>;
+  appendTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean>;
+  rewriteSegments(id: SessionId, segments: readonly TranscriptSegment[]): Promise<boolean>;
+  writeTranscripts(id: SessionId, markdown: string, text: string): Promise<boolean>;
+  writeSpeakers(id: SessionId, file: SpeakersFile): Promise<boolean>;
+  writeNotes(id: SessionId, file: { live: MeetingNotes | null; final: MeetingNotes[]; speakersRevision?: number }, markdown?: string | null): Promise<boolean>;
+  load(id: SessionId): Promise<SessionView | null>;
+  flush(id: SessionId): Promise<void>;
+  isDirty(id: SessionId): boolean;
+  clearDirty(id: SessionId): void;
+}
+```
+Contract shared by both: write methods never reject (resolve `false`, log, mark dirty, call `hooks.onWriteError`);
+writes of one session apply in call order; `load` returns `null` for an invalid/unknown id.
+
+**DbSessionStore write path.** `node:sqlite` is synchronous, so every write runs **synchronously inside the call**, in
+its own transaction (`BEGIN IMMEDIATE … COMMIT`), and returns an already-settled promise; `flush` resolves at once. The
+data is committed before the call returns, which is what the "write race fix" (§17.5) and crash safety need.
+
+| Call | Transaction |
+|---|---|
+| `init(view)` | `INSERT` the `sessions` row (owner, config, times, notes info, speakers revision 0) + `consent_records` if `view.consent`. The only call that creates a session row |
+| `writeRecord(view)` | `UPDATE sessions` (state, config, ended/end reason, duration, notes info, primary status, `updated_at`). Never touches `owner_id` or `title` |
+| `appendSegment` | Upsert `segments` (+ upsert/delete its `translations` row from `segment.translation`) + upsert the `segment` doc (+ the `translation` doc rule §20.3) |
+| `appendTranslation` | Upsert `translations` + the `translation` doc. Unknown segment → ignored (as the file store does) |
+| `rewriteSegments` | Delete the session's segments (cascade translations) and their docs, re-insert all; clears dirty |
+| `writeTranscripts` | **No-op, resolves `true`.** Transcripts are rendered on demand (§20.7) |
+| `writeSpeakers(file)` | Replace the session's `speakers` rows; set `speakers_revision`, `speaker_bindings_json` |
+| `writeNotes(file, md)` | Replace the session's `notes` rows (live at position 0, finals in array order), set `notes_speakers_revision`, replace the `notes` docs from the ready finals. `md` is ignored |
+
+- **Writes after deletion are no-ops.** Every write except `init` is guarded by `EXISTS (SELECT 1 FROM sessions WHERE id
+  = ?)`; a missing row resolves `true` with a `debug` log. A late write of a disposed session can therefore never
+  resurrect a deleted meeting (§20.11).
+- **Failed `init`.** If `init` fails (e.g. an FK error on a missing owner, `SQLITE_BUSY`, disk full), the store
+  remembers the id together with its view. `writeRecord` and `rewriteSegments` then recreate the row and the consent
+  from that view (the normal dirty → repair path). Other writes for such an id return `false`, mark the session dirty
+  and call `onWriteError`. This differs from the deleted-row case above: a row that existed and was deleted stays a
+  silent no-op.
+- Transaction and search-doc helpers live in `backend/src/db/tx.ts` and `backend/src/db/search-docs.ts`.
+- **load(id)** reads the session row, segments by `idx` (+ translations), notes, speakers, consent, and builds exactly what
+  `FileSessionStore.load` builds. The normalisation both stores apply moves into one pure module
+  `backend/src/storage/restore.ts` (owner db): interrupted state (`active|detached|ending` → `failed`), pending/streaming
+  translations → `failed` "Translation was interrupted.", pending or lost notes variants → `failed` with
+  `INTERRUPTED_NOTES_ERROR`, duration rule, `SpeakerRegistry.fromFile({version:1, revision, speakers, bindings},
+  referencedIds)` (same repair of missing speakers and broken chains). Nothing is written back on load (as today).
+- **Equivalence test (the golden guarantee):** the same scripted sequence of calls goes to a `FileSessionStore` and a
+  `DbSessionStore`; `load()` results are deep-equal (`toStrictEqual`, so field presence counts), and
+  `renderTranscriptMarkdown/Text` and `renderNotesDocument` of both are byte-identical to the existing golden files in
+  `backend/test/fixtures/`. The existing `session-store.test.ts`, `storage-v2.test.ts` and `storage-speakers.test.ts`
+  run against both stores (`describe.each`), except the folder-specific cases (v1 loading, "first POST rewrites v1
+  as v2", file contents), which stay files-only and get an import-then-load equivalent for db.
+- **Crash safety.** Backend test: a `DbSessionStore` on a file DB gets `init` + N `appendSegment`, then a second
+  connection is opened without closing the first (a killed process never closes) → `load` has exactly N segments,
+  state `failed`. QA test (§20.15 Q3): a child process running the app is `SIGKILL`ed after the client received N
+  `transcript.final`; the restarted app serves a transcript with at least those N segments.
+
+### 20.6 The seam between the db and api roles: `MeetingRepository`
+`backend/src/meetings/repository.ts` (owner db; created first, verbatim from this block, so api can code and test
+against a fake immediately). Synchronous, like `node:sqlite`.
+```ts
+import type {
+  IsoDateString, LanguageCode, SearchHitKind, SearchNotesField, SegmentId, SessionId, SessionListItem, SessionState,
+} from '@p01/shared';
+
+/** Who is asking. Mirrors canAccessSession (§14.4). */
+export interface OwnerScope {
+  /** Caller's account id; null = anonymous caller (possible only with AUTH_REQUIRED=false). */
+  userId: string | null;
+  /** Also include sessions without an owner. Routes pass `!config.authRequired`. */
+  includeOwnerless: boolean;
+}
+
+export interface ListCursor { startedAtMs: number; sessionId: SessionId }
+export interface SearchCursor { startedAtMs: number; sessionId: SessionId; ord: number; docId: number }
+
+export interface SessionListQuery {
+  scope: OwnerScope;
+  /** 1..100, validated by the route. */
+  limit: number;
+  /** Return items strictly after this position (order: started_at_ms DESC, id DESC). */
+  after: ListCursor | null;
+  /** started_at_ms >= fromMs. */
+  fromMs: number | null;
+  /** started_at_ms < toMs. */
+  toMs: number | null;
+  /** Sessions whose source OR target language equals it. */
+  language: LanguageCode | null;
+  /** SessionManager.loadedIds(): sessions held in memory. Any other session is reported like a load would (§20.5:
+   *  a stored live state becomes "failed", a stored "pending" primary notes status becomes "failed"). */
+  loadedIds: ReadonlySet<SessionId>;
+}
+export interface SessionListPage { items: SessionListItem[]; next: ListCursor | null }
+
+export interface SearchQuery {
+  scope: OwnerScope;
+  /** From searchTokens(q): 1..8 folded tokens, letters/digits only, each >= 2 chars. Prefix terms, all must match. */
+  tokens: readonly string[];
+  /** 1..50, validated by the route. */
+  limit: number;
+  /** Order: started_at_ms DESC, session id DESC, ord ASC, doc id ASC. */
+  after: SearchCursor | null;
+}
+export interface SearchRow {
+  sessionId: SessionId;
+  sessionTitle: string | null;
+  sessionStartedAt: IsoDateString;
+  kind: SearchHitKind;
+  segmentId: SegmentId | null;
+  startMs: number | null;
+  language: LanguageCode | null;
+  notesField: SearchNotesField | null;
+  /** Original text of the matched document; the route cuts the snippet and computes highlights (§20.10). */
+  text: string;
+}
+export interface SearchPage { rows: SearchRow[]; next: SearchCursor | null }
+
+export interface SessionMeta {
+  sessionId: SessionId;
+  ownerId: string | null;
+  /** Stored state (a session that died with the server still reads "active" here). */
+  storedState: SessionState;
+  startedAtMs: number;
+  endedAtMs: number | null;
+  /** Display title (§20.8) and whether it is the user's. */
+  title: string | null;
+  customTitle: boolean;
+}
+
+/** Position in the retention order: COALESCE(ended_at_ms, started_at_ms) and the session id. */
+export interface ExpiredCursor { endedOrStartedMs: number; sessionId: SessionId }
+
+export interface MeetingRepository {
+  listSessions(query: SessionListQuery): SessionListPage;
+  search(query: SearchQuery): SearchPage;
+  getMeta(sessionId: SessionId): SessionMeta | null;
+  /** Sets (string, already validated) or clears (null) the user title and its search doc. Null if the session is unknown. */
+  setTitle(sessionId: SessionId, title: string | null): SessionMeta | null;
+  /** Deletes every meeting row of the session (segments, translations, notes, speakers, consent, search docs, session)
+   *  in ONE transaction. Never touches files or non-meeting tables. False if unknown; safe to repeat. */
+  deleteSession(sessionId: SessionId): boolean;
+  /** Every session owned by the account, any state, oldest first. */
+  sessionIdsOwnedBy(userId: string): SessionId[];
+  /** Up to `limit` sessions with COALESCE(ended_at_ms, started_at_ms) < cutoffMs, oldest first (then id), any owner and
+   *  state. With `after`, only sessions strictly after that (COALESCE(ended_at_ms, started_at_ms), id) position, so a
+   *  caller can page past meetings it cannot delete. */
+  expiredSessionIds(cutoffMs: number, limit: number, after?: ExpiredCursor | null): SessionId[];
+}
+```
+`SqliteMeetingRepository implements MeetingRepository` (`backend/src/meetings/sqlite-repository.ts`, db). Rules it
+implements: `nextCursor`/`next` is non-null only when a further row exists (fetch `limit + 1`); `segmentCount` =
+`COUNT(segments)`; `durationMs` = `ended_at_ms − started_at_ms` when ended, else `max(duration_ms, last end_ms)` (the
+load rule); `speakerNames` follows `activeSpeakers()` + `name = displayName ?? label` (§17.8), cap 20; display title
+§20.8. The api role tests its routes against `backend/test/helpers/fake-meeting-repository.ts` (in-memory, api-owned),
+and the db role tests the real repository; QA covers both together over HTTP.
+
+**Storage factory** (`backend/src/storage/factory.ts`, owner db), the only place that chooses the backend:
+```ts
+export interface ImportReport { imported: number; alreadyImported: number; failed: number; ownerMissing: number }
+export interface SessionStorage {
+  backend: 'files' | 'db';
+  store: SessionStore;
+  /** null with STORAGE_BACKEND=files. */
+  repository: MeetingRepository | null;
+  /** db: imports the DATA_DIR/sessions/* folders not imported yet (§20.9); files: resolves all zeros. Never throws for one bad folder. */
+  importLegacy(): Promise<ImportReport>;
+}
+export function createSessionStorage(deps: { config: AppConfig; db: Database; log: Logger; hooks?: StoreHooks }): SessionStorage;
+```
+`app.ts` (api) opens the database **before** creating the store, calls `createSessionStorage`, awaits `importLegacy()`
+before `listen`, and puts `store`, `meetings: MeetingRepository | null` and `meetingDeletion` (§20.11) into `AppContext`.
+
+### 20.7 Rendered files and golden output
+With `STORAGE_BACKEND=db` nothing is written under `DATA_DIR/sessions/`. The existing routes already render
+`transcript.md/.txt` (`GET /transcript`) and `notes.md` (`GET /notes?format=md`) from the `SessionView` on every request
+(they never read the files), and the exports use the same view. So: **render on demand, no render cache** (a render is a
+few ms; the §13.7 export LRU stays the only cache). Byte-identical output follows from the equivalence test of §20.5.
+`writeTranscripts` and the `markdown` argument of `writeNotes` are ignored by `DbSessionStore`.
+
+### 20.8 Display title
+`title` = user title (`sessions.title`) → else the title of the primary ready final notes → else of any ready final
+variant (variants order) → else the live draft title → else `null`. `customTitle` is true only for the user title. It is
+shown in the list, search hits, `GET /api/sessions/:id` (`SessionInfoResponse.title`, db mode only) and the account
+export. Renderers and export file names do not use it (golden output unchanged; a later issue may).
+
+### 20.9 Importer for `DATA_DIR/sessions/*`
+`backend/src/storage/importer.ts` (owner db). `importLegacySessions({dataDir, fileStore, dbStore, db, log, now})`:
+1. List directories of `<dataDir>/sessions` whose names pass `isValidSessionId`, sorted. Missing folder → all zeros.
+2. Skip ids already in `legacy_imports` or in `sessions` (`alreadyImported`). **This is the idempotency key.**
+3. `view = await fileStore.load(id)`. `null` (unreadable, wrong version) → `failed` (warn with the id only); the folder
+   is retried on the next run. Layout: `session.json` `version` 1 → `v1`, 2 → `v2`. The file store does the v1
+   conversion (§12.7), the interrupted-state rules and the speakers repair, so the imported data equals what the files
+   backend serves today.
+4. `view.ownerId` set but no such row in `users` → `ownerMissing` (warn with the id), not imported. Importing it
+   ownerless would publish it in anonymous mode. Fix: restore the account, or `sessions:claim` (which also updates
+   `session.json`) and run the import again.
+5. `dbStore.importView(view, layout)`: one transaction writes all rows (session with `imported_from`, segments,
+   translations, notes from `liveNotes`/`finalNotes` + `notesSpeakersRevision`, speakers from `view.speakerState`,
+   consent, search docs) **and** the `legacy_imports` row. A failure rolls back the whole session (`failed`).
+- **Source folders are only read.** `FileSessionStore.load` never writes; the importer never calls a write method of
+  the file store. Test: SHA-256 of every file under the fixture copy before = after, and no new files.
+- **When it runs:** at every startup with `STORAGE_BACKEND=db`, before the server listens (so the first request already
+  sees the meetings; a fresh `DATA_DIR` costs one `readdir`), and by `npm run data:import -w backend`
+  (`backend/src/cli/data-import.ts`; prints `Imported N, already imported M, failed K, owner missing L.`; exit 0, or 1 if
+  any failed; safe while the server runs thanks to WAL + `busy_timeout`).
+- Re-running imports only folders that appeared since (for example sessions recorded during a temporary switch to
+  `files`). A folder imported earlier is never imported again, even if it changed in files mode afterwards (documented
+  limitation of the one-release fallback).
+- `sessions:claim` (`backend/src/storage/claim.ts`, db) also runs `UPDATE sessions SET owner_id = ? WHERE owner_id IS
+  NULL` when the database has the table, so claimed meetings are owned in both backends.
+- Logging: one `info` line `legacy import` with the four counts and `durationMs`. Never titles or text.
+
+### 20.10 REST: past meetings and search (owner-scoped)
+All routes live in `backend/src/http/routes/meetings.ts` (api), registered in `routes/index.ts` **before**
+`registerSessionRoutes`: the router takes the first matching route, and `/api/sessions/search` would otherwise reach
+`/api/sessions/:id` (404, since "search" is not a valid id). Common rules:
+- `assertAuthenticated` first (401 `UNAUTHENTICATED` when `AUTH_REQUIRED=true` and anonymous). Scope =
+  `{userId: user?.id ?? null, includeOwnerless: !config.authRequired}`: exactly the sessions `canAccessSession` allows,
+  so with `AUTH_REQUIRED=false` a logged-in user also sees ownerless sessions, and an anonymous caller sees only those.
+- `STORAGE_BACKEND=files` → **503 `INTERNAL_ERROR`** "Past meetings need STORAGE_BACKEND=db." (`retryable: false`) for
+  list, search, PATCH, account delete and account export. (`DELETE /api/sessions/:id` works in both modes, §20.11.)
+- Query parameters: unknown ones are ignored; a known one given twice → 400. Every 400 is `INVALID_MESSAGE` with a
+  message that names the parameter, never echoes its value.
+- Errors use `ApiErrorResponse`; success bodies `Cache-Control: no-store` (`sendJson`).
+
+**`GET /api/sessions?cursor&limit&from&to&language`** → 200 `SessionListResponse`.
+
+| Param | Rule (else 400) |
+|---|---|
+| `limit` | Integer 1–`SESSION_LIST_MAX_LIMIT` (100); default 20 |
+| `from` | `YYYY-MM-DD` (00:00 UTC) or an ISO-8601 date-time with `Z` or offset; inclusive (`started_at_ms >= from`). Years below 1000 → 400 |
+| `to` | Same syntax; exclusive. A date-only `to` means the end of that day (`to + 1 day`, UTC). Years below 1000 → 400. `from >= to` → 400 |
+| `language` | One of `LANGUAGE_CODES`; matches the source or the target language |
+| `cursor` | A `nextCursor` from a previous call with the same filters (below) |
+
+Order: newest first (`started_at_ms DESC, id DESC`). Live sessions are included: for sessions held in memory the route
+replaces `state` with the in-memory state (the stored one can lag, e.g. `detached`); the others are normalised by the
+repository (§20.6 `loadedIds`).
+
+**`GET /api/sessions/search?q&cursor&limit`** → 200 `SearchResponse`. `q` required (§20.4 rules); `limit` 1–50,
+default 20. Matches originals, translations (done only), ready final notes and user titles of the caller's scope, live
+sessions included. Order: newest meeting first, then inside a meeting: user title, notes items, then transcript order
+(segment before its translation). Relevance ranking (bm25) is deliberately not used: it can't give a stable cursor over
+growing live sessions, and "which meeting, when" is the question the screen answers. No hits → `{items: [], nextCursor: null}`.
+- **Snippet** (`backend/src/meetings/snippet.ts`, api, pure): `foldWithOffsets(text)` from `search-text.ts`; a match =
+  a word (run of `[\p{L}\p{N}]` in the folded text) that **starts with** a query token; the highlight covers the whole
+  original word (so "İstanbul" is marked in "İstanbul'da"). Text ≤ 200 UTF-16 units → whole text; else a 160-unit window
+  starting up to 40 units before the first match, widened to word boundaries, with "…" on cut sides. At most 10
+  highlights, `[start, end)` in UTF-16 units of the snippet. Plain text only, never HTML (the client wraps `<mark>`).
+
+**Cursors** (`backend/src/meetings/params.ts`, api): `base64url(JSON)`; list `{"v":1,"k":"list","t":<startedAtMs>,
+"i":"<sessionId>","f":"<filter hash>"}`, search `{"v":1,"k":"search","t":…,"i":…,"o":<ord>,"d":<docId>,"f":"<query
+hash>"}`. `f` = first 16 hex chars of SHA-256 over the normalised filters (`limit` excluded) or over the folded tokens
+joined by spaces. Decoding fails (bad base64/JSON/shape/kind/version) or `f` differs → 400 "cursor is invalid for this
+query". Keyset pagination: rows inserted or deleted elsewhere never shift or repeat a page. The scope comes from the
+caller, never from the cursor, so a cursor from another user reveals nothing.
+
+**`PATCH /api/sessions/:id`** body `SessionTitleRequest` → 200 `SessionTitleResponse`. Access via `accessibleSession`
+(401/404 rules of §17.5). Mutating-route rules of §17.5: `Content-Type: application/json` (415), body ≤ 4 KB (413),
+allowed `Origin` (403). Body: an object with exactly the key `title` (else 400). `title`: `null` (clear) or a string;
+NFC; every `\p{Cc}` control character (incl. line breaks) is rejected **before** whitespace collapse → 400; every
+`\p{Cf}` format character is rejected → 400 except U+200C (ZWNJ) and U+200D (ZWJ), which Persian and Indic scripts need,
+and the emoji tag characters U+E0020–U+E007F, which are allowed only inside a valid emoji tag sequence (U+1F3F4 + tag
+characters + terminating U+E007F, e.g. the England flag). Lone or unterminated tag characters → 400. This covers the
+bidi controls U+202A–U+202E and U+2066–U+2069; whitespace runs collapse to one space; trimmed; length 1–`MAX_SESSION_TITLE_LENGTH` (120) code points
+(`backend/src/meetings/title.ts`, api, pure). Allowed in any session state, live included. Same value again → 200
+without a write.
+
+`GET /api/sessions/:id` additionally returns `title` (db mode), from `getMeta`.
+
+### 20.11 Deletion of one meeting
+**`DELETE /api/sessions/:id`** → 204 (no body). Access via `accessibleSession` (401, 404 for unknown / malformed /
+another user's id); `requireAllowedOrigin` (403). Works in both storage modes. Steps of
+`MeetingDeletion.deleteSession(id)` (`backend/src/meetings/deletion.ts`, api), in this order:
+1. **Live check:** `sessions.forget(id)` (new `SessionManager` method). If the in-memory session is `active`,
+   `detached` or `ending` → returns `'live'` → **409 `INVALID_STATE`** "End the meeting before deleting it." Otherwise
+   it disposes the in-memory session (aborts running notes calls, clears the eviction timer), awaits
+   `store.flush(id)` (in files mode a queued write could otherwise recreate the folder), removes it from the map, and
+   remembers the id so a restore already in flight (`getOrRestore`) drops its result instead of re-adding it. A session
+   whose restore completes during `forget` is disposed too. `unforget` releases the guard after deletion.
+2. **Export jobs:** `ExportJobStore.deleteForSession(id)` (`export_jobs`).
+3. **Email:** `EmailLog.deleteForSession(id)` (`email_sends`).
+4. **Share deliveries:** `share_deliveries` rows of the session, in `ShareService`. A job still running for the session
+   ends `failed` (its session lookup returns null; its later status update hits no row, which the runner must tolerate:
+   test). Pages already created in Notion/Google Docs and emails already sent are outside our system and stay.
+5. **Caches:** `ExportCache.evictSession(id)` (§13.7). The PDF in-flight map holds only a promise and needs nothing.
+6. **Files:** `rm -r --force <DATA_DIR>/sessions/<id>` (id validated by `isValidSessionId` first): transcripts, notes,
+   `segments.jsonl`, `speakers.json`, `summary.*`, any future `meeting-events.jsonl`. Imported folders are removed too:
+   deletion is the user's request, the importer's "never modify" rule is about importing.
+7. **Rows:** `repository.deleteSession(id)` (db mode; one transaction; the `legacy_imports` row stays, so nothing is
+   re-imported). Last, so the meeting stays reachable until everything before it succeeded.
+8. **Cleanup once more:** after the rows are gone, steps 2–5 (related rows and export-cache eviction) run again. The
+   pass is idempotent; a failure there is only logged, not rethrown.
+9. **Store state:** `SessionStore.forget(id)` is called by `SessionManager.forget` and on eviction. It clears the
+   per-session store state (`initFailed`, dirty), so a deleted meeting cannot be recreated by a late write. Init-failed
+   recovery is attempted on every write and logged once per outage.
+
+Each failing step is logged as `meeting deletion step failed {sessionId, step, errName}` and rethrown (→ 500
+`INTERNAL_ERROR`, retryable). The meeting stays reachable and a repeated DELETE finishes the job.
+
+Log `info` `meeting deleted {sessionId, reason: "user" | "account" | "retention"}`.
+
+Afterwards `GET /api/sessions/:id*` → 404, list and search no longer return it, the folder is gone. Repeating the
+DELETE → 404 (same as unknown).
+
+### 20.12 Account deletion and export
+**`DELETE /api/account`** body `AccountDeleteRequest` → 204 + `Set-Cookie` that clears `minuvo_session`.
+`backend/src/http/routes/account.ts` + `backend/src/meetings/account.ts` (api).
+- Needs the **cookie user** (401 `UNAUTHENTICATED` otherwise, also with `AUTH_REQUIRED=false`); extension bearer tokens
+  are not accepted. JSON body ≤ 4 KB with exactly `password` (string, 1–1024 chars), `requireAllowedOrigin`.
+- Password re-check: `AuthService.verifyPassword(userId, password)` (scrypt, constant time) under the same rate limiter
+  as login (key `email:<email>`) → 429 `RATE_LIMITED` with `Retry-After`. Wrong password → **403
+  `INVALID_CREDENTIALS`** "Password is incorrect." (403, not 401: the web app treats any 401 as "logged out", §14.8).
+- `STORAGE_BACKEND=files` → 503 (above).
+- **Single-flight.** A second concurrent `DELETE /api/account` for the same user gets **409 `INVALID_STATE`** "Account
+  deletion already in progress." It is checked before the password check, and the first request's block is untouched.
+- Order: (1) password check (429/403, above); (2) `SessionManager.blockUser(userId)`; (3) live check over the
+  in-memory sessions by `ownerId` **and** over the DB ids of the user. Any live session → unblock, **409
+  `INVALID_STATE`** "End your running meeting first.", nothing changed, sockets stay open; (4) close the user's
+  WebSocket connections (`WsGateway.closeUser(userId)`, close code 1008 "account deleted", injected into the service as
+  a callback); (5) best-effort revoke of every connected integration at the provider (`IntegrationService.disconnect`,
+  in parallel, 5 s each, failures ignored and logged as provider + outcome); (6) `MeetingDeletion` for every id of
+  `repository.sessionIdsOwnedBy(userId)` (reason `account`); (7) re-check live sessions and close the sockets again;
+  (8) `UserStore.deleteUser(userId)`, whose `ON DELETE CASCADE` removes login sessions, extension tokens, integrations,
+  export jobs, share destinations (and their deliveries) and email sends; (9) 204 with the cleared cookie.
+- **Blocking.** While the user is blocked, `session.start` and `session.resume` are refused with a fatal
+  `INVALID_STATE` WebSocket error, message "This account is being deleted.". On any failure the user is unblocked in
+  `finally`, so a repeated request can continue. On success the user stays blocked (the account is gone).
+- Ownerless sessions are not touched (they belong to nobody). Log `info` `account deleted {userId, sessions}` once.
+
+**`GET /api/account/export`** → 200 `application/json; charset=utf-8`, `Content-Disposition: attachment;
+filename="minuvo-export-<yyyy-mm-dd>.json"` (UTC date of the export), `Cache-Control: no-store`. Body
+`AccountExportFile`: the account (`id`, `name`, `email`, `createdAt` ISO) and every owned session, oldest first, built
+from `sessions.find(id)` (live sessions as their current state) plus `getMeta` for the title. The response is
+**streamed** (header, then one serialised session per `res.write`, respecting backpressure), so memory stays bounded by
+one session. Cookie user required (401); db mode only (503); one export at a time per user (second → 429
+`RATE_LIMITED`, retryable, `Retry-After: 5`). No secrets or hashes in it. A ZIP form is issue #7's job, later.
+Log `info` `account exported {userId, sessions, bytes, durationMs}`.
+
+### 20.13 Retention
+`SESSION_RETENTION_DAYS`: empty or `0` = off (default); otherwise an integer 1–3650 (only `^\d+$` is accepted). `backend/src/meetings/retention.ts`
+(api): `RetentionJob` with an injected clock `{now(): number; setTimeout; clearTimeout}` (test hook
+`CreateAppOptions.meetingsClock`, never from env).
+- `runOnce()`: `cutoff = now − days × 86 400 000`; pages through `expiredSessionIds(cutoff, 100, after)` with the
+  `ExpiredCursor` keyset (`COALESCE(ended_at, started_at)`, id) and deletes each with `MeetingDeletion` (reason
+  `retention`). Meetings it cannot delete (live in memory, or a failing deletion) are skipped within the run and retried
+  on the next run, so undeletable meetings cannot starve newer expired ones. Single-flight (an overlapping call returns
+  the running one).
+- Age = `COALESCE(ended_at, started_at)`, so a meeting is kept N days after it ended. Applies to every owner and to
+  ownerless sessions.
+- Schedule: first run 60 s after startup, then every 24 h (`unref`'d timers); `close()` stops it and waits for a
+  running pass. With `STORAGE_BACKEND=files` the job does not start and startup logs one `warn`
+  "SESSION_RETENTION_DAYS ignored: it needs STORAGE_BACKEND=db".
+- Log `info` per run: `retention run {cutoff (ISO), deleted, skippedLive, durationMs}`. Never titles or text.
+- Tests on a fake clock: before the cutoff nothing is deleted; one ms after it exactly the expired meetings go (rows,
+  files, search docs); a live session is skipped; off = no timer is created.
+
+### 20.14 Configuration and logging
+| Env | Rule |
+|---|---|
+| `STORAGE_BACKEND` | `db` (default) or `files`; anything else → `ConfigError`. `files` keeps today's folder storage for one release as a rollback path; the release after #6 removes it (`FileSessionStore` stays only as the importer's reader) |
+| `SESSION_RETENTION_DAYS` | Empty/`0` = off (default); integer 1–3650 days |
+
+Both are parsed in `backend/src/config.ts` (`AppConfig.storageBackend: 'files' | 'db'`, `AppConfig.sessionRetentionDays:
+number | null`) and documented in `docs/env.example`. Startup log line `server listening` gains `storage: "db"|"files"`.
+
+Logging rules (in addition to §1, §13.8, §17.5): transcript text, translations, notes text, titles, speaker names,
+search queries, tokens and snippets are **never** logged at `info` or above, also not inside error objects (log error
+`name`/`code` only for SQLite errors on meeting data). SQL always uses bound parameters. `log.ts` additionally redacts the
+keys `q`, `query`, `snippet` and `title`. A log-capture test runs import → list → search ("İstanbul") → rename → delete →
+account export → account delete and asserts that none of the meeting texts, the query or the title appear.
+
+- **Repository errors** in list, search, PATCH, `GET /api/sessions/:id` and the account export are caught by
+  `guardRepository`, logged with `errName`/`errCode` only, and answered with the generic 500. An export aborted by the
+  client logs at `debug`.
+
+**Operational notes and known limits (issue #6):**
+- `node:sqlite` is synchronous and `busy_timeout = 5000`. While `npm run data:import -w backend` holds the write lock,
+  the server's writes, and its event loop, can block for up to 5 s. Run the CLI with the server stopped, or accept the
+  pause.
+- Search matches FTS across all users first and applies the owner scope after the join, so very short prefixes cost
+  O(all matches). This is acceptable for local and small deployments. Revisit (an owner column in FTS, or a
+  per-session prefilter) with issue #11.
+
+### 20.15 Roles, seam and tasks
+Two backend developers work in parallel with **disjoint files**: **db** (schema, stores, repository, importer, factory)
+and **api** (config, routes, deletion, account, retention, wiring in `app.ts`). The seam is `MeetingRepository` +
+`createSessionStorage` (§20.6), plus `search-text.ts` (§20.4, db) which api imports for queries and snippets. QA owns
+`tests/`. Full task list with files and acceptance: `docs/issues/backlog/06-meetings-db-plan.md`.

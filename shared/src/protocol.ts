@@ -967,6 +967,11 @@ export interface SessionInfoResponse {
   downloads: TranscriptDownloads;
   /** Recording consent recorded at start (ARCHITECTURE §16); null when none was given. */
   consent?: ConsentRecord | null;
+  /**
+   * Display title (ARCHITECTURE §20.8): the user's title, else the notes title, else null.
+   * Absent when the server runs with STORAGE_BACKEND=files.
+   */
+  title?: string | null;
 }
 
 /** GET /api/sessions/:id/notes (JSON). Always HTTP 200 for an existing session. */
@@ -1010,6 +1015,129 @@ export interface SpeakerMergeRequest {
 export interface SpeakersChangedResponse {
   speakers: Speaker[];
   notesStale: boolean;
+}
+
+/* ---- Past meetings, search, deletion, account data (ARCHITECTURE §20, issue #6) ---- */
+
+/** Max length of a user-set meeting title (code points, after trimming and collapsing whitespace). Min is 1. */
+export const MAX_SESSION_TITLE_LENGTH = 120;
+/** GET /api/sessions: default and max `limit`. */
+export const SESSION_LIST_DEFAULT_LIMIT = 20;
+export const SESSION_LIST_MAX_LIMIT = 100;
+/** GET /api/sessions/search: default and max `limit`, max length of `q` (code points, after trimming). */
+export const SEARCH_DEFAULT_LIMIT = 20;
+export const SEARCH_MAX_LIMIT = 50;
+export const MAX_SEARCH_QUERY_LENGTH = 200;
+
+/** One row of the past-meetings list (GET /api/sessions). */
+export interface SessionListItem {
+  sessionId: SessionId;
+  /** Display title: the user's title, else the primary final notes title, else any ready final title, else the live draft title, else null. */
+  title: string | null;
+  /** True when `title` was set by the user (PATCH /api/sessions/:id). */
+  customTitle: boolean;
+  /** As GET /api/sessions/:id reports it (a session that died with the server is "failed"). */
+  state: SessionState;
+  startedAt: IsoDateString;
+  endedAt: IsoDateString | null;
+  durationMs: number;
+  sourceLanguage: LanguageCode;
+  targetLanguage: LanguageCode;
+  bidirectional: boolean;
+  notesLanguages: LanguageCode[];
+  segmentCount: number;
+  /** Status of the primary final notes (variants[0]). */
+  notesStatus: NotesStatus;
+  /** Current names of the active speakers (roots referenced by at least one segment), ordinal order, at most 20. */
+  speakerNames: string[];
+}
+
+/** GET /api/sessions?cursor&limit&from&to&language. Newest first. */
+export interface SessionListResponse {
+  items: SessionListItem[];
+  /** Opaque; pass as `cursor` for the next page. Null on the last page. */
+  nextCursor: string | null;
+}
+
+/** What a search hit matched: an original segment, its translation, a notes item, or the user-set title. */
+export type SearchHitKind = 'segment' | 'translation' | 'notes' | 'title';
+/** For `kind: "notes"`: which part of the notes matched. */
+export type SearchNotesField = 'title' | 'overview' | 'keyPoint' | 'decision' | 'actionItem' | 'openQuestion';
+
+/** One hit of GET /api/sessions/search. */
+export interface SearchHit {
+  sessionId: SessionId;
+  /** Display title of the meeting (same rule as SessionListItem.title). */
+  sessionTitle: string | null;
+  sessionStartedAt: IsoDateString;
+  kind: SearchHitKind;
+  /** segment/translation: the segment; notes: the first source segment of the item (null when none); title: null. */
+  segmentId: SegmentId | null;
+  /** Session-timeline ms of `segmentId` (null when segmentId is null). */
+  startMs: number | null;
+  /** Language of the matched text (segment language, translation language or notes language); null when unknown or for titles. */
+  language: LanguageCode | null;
+  /** Only for kind "notes"; null otherwise. */
+  notesField: SearchNotesField | null;
+  /** Plain text excerpt of the matched text (never HTML), at most ~200 characters, "…" where it was cut. */
+  snippet: string;
+  /** Ranges to highlight in `snippet`: [start, end) in UTF-16 code units, ascending, non-overlapping, at most 10. */
+  highlights: Array<[start: number, end: number]>;
+}
+
+/** GET /api/sessions/search?q&cursor&limit. Newest meeting first, then transcript order inside a meeting. */
+export interface SearchResponse {
+  items: SearchHit[];
+  /** Opaque; only valid with the same `q`. Null on the last page. */
+  nextCursor: string | null;
+}
+
+/** PATCH /api/sessions/:id. A string sets the title (1–120 chars); null removes the user title. */
+export interface SessionTitleRequest {
+  title: string | null;
+}
+
+/** 200 body of PATCH /api/sessions/:id. */
+export interface SessionTitleResponse {
+  sessionId: SessionId;
+  /** Display title after the change (same rule as SessionListItem.title). */
+  title: string | null;
+  customTitle: boolean;
+}
+
+/** DELETE /api/account: the current password confirms the deletion. */
+export interface AccountDeleteRequest {
+  password: string;
+}
+
+/** One meeting in GET /api/account/export. */
+export interface AccountExportSession {
+  sessionId: SessionId;
+  title: string | null;
+  customTitle: boolean;
+  state: SessionState;
+  config: SessionConfig;
+  startedAt: IsoDateString;
+  endedAt: IsoDateString | null;
+  endReason: string | null;
+  durationMs: number;
+  consent: ConsentRecord | null;
+  /** Transcript order, translations included. */
+  segments: TranscriptSegment[];
+  /** All speakers incl. merged ones (empty without speakers). */
+  speakers: Speaker[];
+  notes: NotesInfo;
+  finalNotes: MeetingNotes[];
+  liveNotes: MeetingNotes | null;
+}
+
+/** Body of GET /api/account/export (application/json attachment). Everything stored about the account's meetings. */
+export interface AccountExportFile {
+  schemaVersion: 1;
+  exportedAt: IsoDateString;
+  account: { id: string; name: string; email: string; createdAt: IsoDateString };
+  /** Owned meetings, oldest first. */
+  sessions: AccountExportSession[];
 }
 
 /* ------------------------------------------------------------------ */

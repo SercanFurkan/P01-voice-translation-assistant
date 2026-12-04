@@ -63,3 +63,20 @@ describe('notesVersion / speakersVersion', () => {
     expect(speakersVersion({ version: 4, speakerName: () => undefined, nameFor: () => null })).toBe(4);
   });
 });
+
+describe('ExportCache.evictSession', () => {
+  it('drops every entry of the session and keeps the others', () => {
+    const c = new ExportCache();
+    const a = parts({ lang: 'tr' });
+    const b = parts({ lang: 'en', notesVersion: 'v2' });
+    const other = parts({ sessionId: 's2' });
+    for (const p of [a, b, other]) put(c, p, 10);
+    c.evictSession('s1');
+    expect(c.get(cacheKey(a))).toBeNull();
+    expect(c.get(cacheKey(b))).toBeNull();
+    expect(c.get(cacheKey(other))).not.toBeNull();
+    expect(c.size).toBe(1);
+    c.evictSession('nope'); // unknown id is a no-op
+    expect(c.size).toBe(1);
+  });
+});

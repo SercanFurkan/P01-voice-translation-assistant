@@ -3,6 +3,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, Speaker, SpeakersChangedResponse, SpeakersResponse } from '@p01/shared';
 import type { RunningApp } from '../src/app';
+import type { FileSessionStore } from '../src/storage/session-store';
 import { startTestApp } from './helpers/app';
 import { signup, type Account } from './helpers/auth';
 import { createFakeServices, FakeNotesGenerator, fakeNotes } from './helpers/fake-services';
@@ -471,7 +472,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
         language: req.language,
         actionItems: [{ owner: 'GeneratedOwnerText', task: 'Send the deck', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-2' }],
       });
-    const app = await startTestApp({ MOCK_MODE: 'true' }, createFakeServices({ stt, notes }));
+    const app = await startTestApp({ MOCK_MODE: 'true', }, createFakeServices({ stt, notes }));
     apps.push(app);
     const { c, id } = await meeting(app, stt);
     c.send({ type: 'session.end' });
@@ -499,7 +500,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
   });
 
   it('after the meeting the transcripts and notes.md follow every change (written before the answer)', async () => {
-    const { app, stt } = await boot();
+    const { app, stt } = await boot({ STORAGE_BACKEND: 'files' }); // reads the session folder (sessionDir)
     const { c, id } = await meeting(app, stt);
     c.send({ type: 'session.end' });
     await c.waitFor('session.ended');
@@ -512,7 +513,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
     expect(res.status).toBe(200);
     expect((res.json as SpeakersChangedResponse).notesStale).toBe(true);
     // the files on disk, not only the live render
-    const dir = app.context.store.sessionDir(id);
+    const dir = (app.context.store as FileSessionStore).sessionDir(id);
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
     expect(readFileSync(join(dir, 'transcript.md'), 'utf8')).toContain('Mehmet (tr)');
@@ -587,7 +588,8 @@ describe('ownership (ARCHITECTURE §14.4) on the speaker routes', () => {
 
   it('a stored session (after a restart) is checked against the owner in session.json', async () => {
     const dataDir = makeTmpDir('p01-owner-restart-');
-    const first = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    // Folder storage: reads session.json (sessionDir); the db backend is covered by session-ownership.test.ts.
+    const first = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     const ana = await signup(first.app.url, 'Ana', 'ana@example.com');
     const { c, id } = await meeting(first.app, first.stt, 3, true, ana);
     c.send({ type: 'session.end' });
@@ -596,7 +598,7 @@ describe('ownership (ARCHITECTURE §14.4) on the speaker routes', () => {
     await first.app.close();
     apps.splice(apps.indexOf(first.app), 1);
 
-    const { app } = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    const { app } = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     expect(app.context.sessions.get(id)).toBeUndefined();
     const login = await fetch(`${app.url}/api/auth/login`, {
       method: 'POST',
@@ -615,7 +617,7 @@ describe('ownership (ARCHITECTURE §14.4) on the speaker routes', () => {
     await app.context.store.flush(id);
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
-    expect(JSON.parse(readFileSync(join(app.context.store.sessionDir(id), 'session.json'), 'utf8')).ownerId).toBe(ana.user.id);
+    expect(JSON.parse(readFileSync(join((app.context.store as FileSessionStore).sessionDir(id), 'session.json'), 'utf8')).ownerId).toBe(ana.user.id);
     for (const r of await routes(app, id, ben)) expect(r.status).toBe(404);
   });
 

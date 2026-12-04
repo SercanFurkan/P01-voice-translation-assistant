@@ -15,7 +15,8 @@
     "start": "tsx src/main.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
-    "sessions:claim": "tsx src/cli/sessions-claim.ts"
+    "sessions:claim": "tsx src/cli/sessions-claim.ts",
+    "data:import": "tsx src/cli/data-import.ts"
   },
   "dependencies": {
     "@fontsource/noto-naskh-arabic": "^5.3.0",

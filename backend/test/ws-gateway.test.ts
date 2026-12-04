@@ -106,7 +106,8 @@ describe('session.start', () => {
 
   it('drains an admitted startup in order and rejects a new start once shutdown begins', async () => {
     const { stt, entered, finish } = delayProviderOpen();
-    const running = await startTestApp({}, createFakeServices({ stt }));
+    // Folder storage: the store is read after close(), which also closes the database.
+    const running = await startTestApp({ STORAGE_BACKEND: 'files' }, createFakeServices({ stt }));
     app = running;
     const accepted = await connect();
     const rejected = await connect();

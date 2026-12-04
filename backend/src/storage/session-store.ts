@@ -13,15 +13,15 @@ import type {
 } from '@p01/shared';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
-import { SpeakerRegistry, type SpeakersFile } from '../speakers/registry';
+import type { SpeakersFile } from '../speakers/registry';
 import {
-  INTERRUPTED_NOTES_ERROR,
   convertLegacySession,
   isValidLegacySummary,
   type LegacyConfig,
   type LegacyRecordFields,
   type LegacySummary,
 } from './legacy';
+import { buildRestoredView, normalizeNotes, normalizeSegments } from './restore';
 
 /** Format of `session.json`. The resume token is deliberately never stored. */
 export interface SessionRecord {
@@ -65,13 +65,39 @@ export interface StoreHooks {
 }
 
 /**
+ * Persistence used by the session pipeline (ARCHITECTURE 20.5). Write methods never reject: they resolve `false` on
+ * failure, log it, mark the session dirty and call `hooks.onWriteError`. Writes of one session apply in call order.
+ * `load` returns null for an invalid or unknown id.
+ */
+export interface SessionStore {
+  init(view: SessionView): Promise<boolean>;
+  writeRecord(view: SessionView): Promise<boolean>;
+  appendSegment(id: SessionId, segment: TranscriptSegment): Promise<boolean>;
+  appendTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean>;
+  rewriteSegments(id: SessionId, segments: readonly TranscriptSegment[]): Promise<boolean>;
+  writeTranscripts(id: SessionId, markdown: string, text: string): Promise<boolean>;
+  writeSpeakers(id: SessionId, file: SpeakersFile): Promise<boolean>;
+  writeNotes(
+    id: SessionId,
+    file: { live: MeetingNotes | null; final: MeetingNotes[]; speakersRevision?: number },
+    markdown?: string | null,
+  ): Promise<boolean>;
+  load(id: SessionId): Promise<SessionView | null>;
+  flush(id: SessionId): Promise<void>;
+  isDirty(id: SessionId): boolean;
+  clearDirty(id: SessionId): void;
+  /** The meeting was deleted or left memory: drop everything remembered about it (dirty flag, failed-init view). */
+  forget(id: SessionId): void;
+}
+
+/**
  * Local-file persistence under `<dataDir>/sessions/<id>/` (ARCHITECTURE §9.4).
  *
  * Writes for one session are serialized, so `segments.jsonl` keeps event order. Write methods never reject:
  * they resolve `false` on failure, log it, mark the session as dirty and call `onWriteError`. A dirty session is
  * repaired at the end with {@link rewriteSegments}.
  */
-export class SessionStore {
+export class FileSessionStore implements SessionStore {
   private readonly chains = new Map<SessionId, Promise<unknown>>();
   private readonly dirty = new Set<SessionId>();
 
@@ -84,6 +110,10 @@ export class SessionStore {
   sessionDir(id: SessionId): string {
     if (!isValidSessionId(id)) throw new Error('invalid session id');
     return join(this.dataDir, 'sessions', id);
+  }
+
+  forget(id: SessionId): void {
+    this.dirty.delete(id);
   }
 
   /** True if an earlier write for this session failed (call {@link rewriteSegments} to repair). */
@@ -214,52 +244,29 @@ export class SessionStore {
       liveNotes = file?.live ?? null;
       if (typeof file?.speakersRevision === 'number' && Number.isInteger(file.speakersRevision)) notesSpeakersRevision = file.speakersRevision;
       const stored = Array.isArray(file?.final) ? file!.final.filter((n) => n && typeof n === 'object') : [];
-      notes = {
-        variants: record.notes.variants.map((v) => {
-          if (v.status === 'pending') return { ...v, status: 'failed' as const, error: INTERRUPTED_NOTES_ERROR };
-          if (v.status === 'ready' && !stored.some((n) => n.language === v.language)) {
-            return { ...v, status: 'failed' as const, error: INTERRUPTED_NOTES_ERROR };
-          }
-          return v;
-        }),
-      };
-      finalNotes = notes.variants
-        .filter((v) => v.status === 'ready')
-        .map((v) => stored.find((n) => n.language === v.language)!);
+      ({ notes, finalNotes } = normalizeNotes(record.notes, stored));
     }
 
     // Missing speakers.json (v2 folders, diarization off) -> no speakers. A segment that references a speaker the
     // file lacks (crash between two writes) gets a synthesized speaker; corrupt merge chains are repaired.
-    const referenced = segments.flatMap((s) => (s.speakerId !== undefined ? [s.speakerId] : []));
-    const registry = SpeakerRegistry.fromFile(await readJson<unknown>(join(dir, 'speakers.json')), referenced, { log: this.log });
-
-    // A session that was still running when the process died is reported as failed (interrupted).
-    const interrupted = meta.state === 'active' || meta.state === 'detached' || meta.state === 'ending';
-    const lastEnd = segments.length ? segments[segments.length - 1]!.endMs : 0;
-    const durationMs =
-      meta.endedAt !== null ? Math.max(0, Date.parse(meta.endedAt) - Date.parse(meta.startedAt)) : Math.max(meta.durationMs, lastEnd);
-
-    return {
+    return buildRestoredView({
       sessionId: id,
-      state: interrupted ? 'failed' : meta.state,
+      state: meta.state,
       config,
       startedAt: meta.startedAt,
       endedAt: meta.endedAt,
-      endReason: meta.endReason ?? null,
-      durationMs,
+      endReason: meta.endReason,
+      durationMs: meta.durationMs,
       segments,
       notes,
       liveNotes,
       finalNotes,
-      ...(typeof (raw as { ownerId?: unknown }).ownerId === 'string' ? { ownerId: (raw as { ownerId: string }).ownerId } : {}),
-      ...(typeof (raw as { consent?: unknown }).consent === 'object' && (raw as { consent?: unknown }).consent !== null
-        ? { consent: (raw as { consent: ConsentRecord }).consent }
-        : {}),
-      speakers: registry.list(),
-      speakersRevision: registry.revision,
+      ownerId: (raw as { ownerId?: unknown }).ownerId,
+      consent: (raw as { consent?: unknown }).consent,
       ...(notesSpeakersRevision !== undefined ? { notesSpeakersRevision } : {}),
-      speakerState: registry.toFile(),
-    };
+      speakersFile: await readJson<unknown>(join(dir, 'speakers.json')),
+      log: this.log,
+    });
   }
 
   private async readSegments(dir: string): Promise<TranscriptSegment[]> {
@@ -297,19 +304,7 @@ export class SessionStore {
         target.translation = translation;
       }
     }
-    segments.sort((a, b) => a.index - b.index);
-    // Translations that never finished (crash) become failed so the UI offers a clear state.
-    for (const s of segments) {
-      const st = s.translation?.status;
-      if (s.translation && (st === 'pending' || st === 'streaming')) {
-        s.translation = {
-          status: 'failed',
-          language: s.translation.language,
-          text: null,
-          error: { code: 'TRANSLATION_FAILED', message: 'Translation was interrupted.', retryable: false },
-        };
-      }
-    }
+    normalizeSegments(segments);
     return segments;
   }
 

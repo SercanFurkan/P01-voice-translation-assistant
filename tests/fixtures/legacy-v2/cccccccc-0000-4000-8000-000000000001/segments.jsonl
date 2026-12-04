@@ -1,0 +1,4 @@
+{"kind":"segment","id":"seg-000001","index":0,"text":"İstanbul ofisinde hava ılık, toplantıya başlayalım.","language":"tr","startMs":0,"endMs":4000,"source":"mic","translation":{"status":"pending","language":"en","text":null},"finalizedAt":"2026-12-01T09:00:05.000Z"}
+{"kind":"translation","segmentId":"seg-000001","status":"done","language":"en","text":"The weather is mild in the Istanbul office, let's start the meeting."}
+{"kind":"segment","id":"seg-000002","index":1,"text":"Bütçe onayı cuma gününe kadar tamamlanacak.","language":"tr","startMs":4500,"endMs":8000,"source":"mic","translation":{"status":"pending","language":"en","text":null},"finalizedAt":"2026-12-01T09:00:10.000Z"}
+{"kind":"translation","segmentId":"seg-000002","status":"done","language":"en","text":"The budget approval will be completed by Friday."}

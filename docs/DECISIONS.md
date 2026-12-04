@@ -2,7 +2,7 @@
 
 Owner: **architect**. Exception: anyone may append one line to section 4,
 "Dependency log", when they add a dependency (CLAUDE.md rule). Only the architect
-edits sections 1–3 and 5–7 (second exception: speech fills the "Speaker-prefix token impact"
+edits sections 1–3 and 5–8 (second exception: speech fills the "Speaker-prefix token impact"
 placeholder line in §5.1, task KS3). To change a decision, message the architect and the team lead.
 New dependency lines go at the end of §4, directly above the §5 heading.
 
@@ -127,7 +127,7 @@ Estimated total running cost: **≈ $0.35 per meeting hour** (STT $0.12 + transl
 | Styling | Plain CSS (CSS modules optional), no UI kit | Minimal deps |
 | Tests | **Vitest** (one root `vitest.config.ts` with `test.projects`), so `npm test` runs everything | Native TS/ESM, same config style for Node and browser-ish code |
 | Lint/format | Optional; not required for the MVP | Keep deps minimal |
-| Storage | Local files under `DATA_DIR` (`./data`) for sessions; SQLite (`node:sqlite`, `DATA_DIR/minuvo.db`) for accounts since issue #5 | Meeting tables move to the same database in issue #6 |
+| Storage | Local files under `DATA_DIR` (`./data`) for sessions; SQLite (`node:sqlite`, `DATA_DIR/minuvo.db`) for accounts since issue #5 | Meeting tables move to the same database in issue #6 (§8; `STORAGE_BACKEND=db` default, folders only imported) |
 
 ---
 
@@ -449,3 +449,59 @@ With diarization off, every notes request is byte-identical to today, so the cos
 | A model rejects the flag | If the session's first stream fails with `STT_BAD_REQUEST` before any final, it reopens once without diarization, silently for clients; the meeting continues unattributed |
 | Personal data: display names of people who did not install the app | Names stay in `speakers.json` with the session, never logged at `info`, deleted with the session (#6); consent flow is #3 |
 | Unchanged web app and future v3 changes | It stays on v2 (D1); the server strips by whitelist |
+
+---
+
+## 8. Meetings on the database (issue #6) — status: **designed 2026-12-04**
+
+Contract: ARCHITECTURE §20. Plan: `docs/issues/backlog/06-meetings-db-plan.md`. **No new npm dependency.**
+
+### 8.1 Database access: `node:sqlite`, same file and connection as accounts
+The meeting tables go into the issue #5 database (`DATABASE_PATH`) through the same `openDatabase` and migration runner.
+One file keeps owner foreign keys real (`sessions.owner_id → users`), makes account deletion one cascade, and needs no
+second backup. `better-sqlite3` stays rejected (native build, §4). Added pragma: `synchronous = NORMAL` (with WAL,
+committed data survives a process crash; only power loss can drop the last transactions, like today's un-fsynced
+appends). FTS5 is compiled into Node's SQLite (lead's probe on Node 22.23.5 / SQLite 3.54.1); a migration test asserts it.
+Postgres stays issue #11's decision; the `MeetingRepository` / `SessionStore` interfaces keep that move local.
+
+### 8.2 Search folding: a folded shadow column is always the indexed text
+Probe (lead, 2026-12-04): `unicode61 remove_diacritics 2` folds `İ`→`i` and handles Arabic, but "ILIK" does not find
+"ılık". So FTS5 indexes only `body_norm = foldForSearch(body)` and queries use the same function (ARCHITECTURE §20.4).
+The fold maps **all four I forms (`I İ ı i`) to `i`** instead of Turkish lower-casing (`I`→`ı`): the segment language can
+be wrong or missing, English text uses "I", and users type without Turkish letters ("isik" for "ışık"). It also strips
+combining marks (Turkish/Latin diacritics, Arabic harakat and hamza seats, Cyrillic ё/й) and normalises tatweel and
+alef/yaa variants. Price: a few extra matches (e.g. "kır" also finds "kir"); for meeting search recall matters more.
+Snippets are cut from the original text with an offset map, so users never see folded text. Every query token is a
+prefix term, because Turkish suffixes ("İstanbul'da", "toplantıda") must match the stem. Rejected: trigram tokenizer
+(needs ≥ 3 characters, bigger index, no stem behaviour), a custom C tokenizer (impossible in `node:sqlite`).
+
+### 8.3 `STORAGE_BACKEND` default `db`; the files path is removed in the next release
+`db` is the default because the new screens (list, search, rename, account export) only exist there, and the importer
+moves existing folders automatically at startup without touching them. `files` stays for exactly one release as a
+rollback switch (new endpoints answer 503 there; per-meeting DELETE still works). Switching back to `db` later imports
+the folders created meanwhile. The release after #6 deletes the files path; `FileSessionStore.load` remains only as the
+importer's reader for old folders.
+
+### 8.4 Pagination and ordering: opaque keyset cursors, newest first
+Cursors are base64url JSON with the last row's sort key and a hash of the filters/query, so pages stay stable while
+live meetings keep adding rows, and a cursor reused with other filters is a clean 400. Offset pagination was rejected
+(duplicates and gaps as rows arrive). Search is ordered by meeting date and transcript position, not by bm25: a
+relevance order has no stable keyset over growing data, and the screen answers "which meeting, when". bm25 can be added
+later as a second mode without changing the hit shape.
+
+### 8.5 Rendered files: on demand, no cache
+In db mode no `transcript.md/.txt` or `notes.md` is written. The routes already render them from the session view on
+every request, renders take milliseconds, and a stored copy would be one more place to delete. The §13.7 export LRU stays
+the only cache and is evicted on deletion.
+
+### 8.6 Deletion, account deletion, retention
+- Hard delete, files first, then rows in one transaction, then related job/share rows and caches; a failed step can
+  be repeated. Live meetings → 409. The importer's idempotency row (`legacy_imports`, an id only) survives, so a
+  deleted meeting is never re-imported.
+- Account deletion needs the password again; a wrong password answers **403** `INVALID_CREDENTIALS` (not 401, which
+  the web app treats as "logged out"). Integrations are revoked best effort, then the user row cascades.
+- Account deletion blocks the user first (`SessionManager.blockUser`): `session.start`/`session.resume` are refused
+  with `INVALID_STATE` while it runs, so no new meeting can start during deletion. A failure unblocks in `finally`.
+- `SESSION_RETENTION_DAYS` is **off by default** (deleting data must be the operator's explicit choice). When set, a
+  job runs 60 s after start and then every 24 h, measures age from the meeting's end, applies to all meetings
+  (ownerless too), skips live ones and is tested on a fake clock.

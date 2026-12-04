@@ -1,4 +1,4 @@
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { AppHandle } from '@p01/backend';
 import type { NotesResponse, SessionInfoResponse } from '@p01/shared';
@@ -21,8 +21,9 @@ async function download(app: AppHandle, path: string, contentType: string) {
   return response.text();
 }
 
-it('streams audio and exports the translated meeting and notes', async () => {
-  const { app, dataDir } = await boot();
+it.each(['db', 'files'] as const)('streams audio and exports the translated meeting and notes (%s storage)', async (backend) => {
+  const files = backend === 'files';
+  const { app, dataDir } = await boot({ env: { STORAGE_BACKEND: backend } });
   const { client, started } = await startMeeting(app);
   const { sessionId } = started;
   const sessionDir = join(dataDir, 'sessions', sessionId);
@@ -56,21 +57,29 @@ it('streams audio and exports the translated meeting and notes', async () => {
   )).toEqual(sequence);
   expect(client.ofType('error')).toEqual([]);
 
-  expect(JSON.parse(await readFile(join(sessionDir, 'session.json'), 'utf8'))).toMatchObject({
-    sessionId, state: 'ended', endReason: 'user', segmentCount: 1,
-    notes: { variants: [{ language: 'tr', status: 'ready' }] },
-  });
-  const eventLog = await readFile(join(sessionDir, 'segments.jsonl'), 'utf8');
-  expect(eventLog.trimEnd().split('\n').map((line) => JSON.parse(line))).toMatchObject([
-    { kind: 'segment', ...segment },
-    { kind: 'translation', segmentId: segment.id, status: 'done', text: translation.text },
-  ]);
+  if (files) {
+    expect(JSON.parse(await readFile(join(sessionDir, 'session.json'), 'utf8'))).toMatchObject({
+      sessionId, state: 'ended', endReason: 'user', segmentCount: 1,
+      notes: { variants: [{ language: 'tr', status: 'ready' }] },
+    });
+    const eventLog = await readFile(join(sessionDir, 'segments.jsonl'), 'utf8');
+    expect(eventLog.trimEnd().split('\n').map((line) => JSON.parse(line))).toMatchObject([
+      { kind: 'segment', ...segment },
+      { kind: 'translation', segmentId: segment.id, status: 'done', text: translation.text },
+    ]);
+  } else {
+    // db backend: no per-session folder is ever created.
+    await expect(access(sessionDir)).rejects.toThrow();
+    expect(await json<SessionInfoResponse>(app, `/api/sessions/${sessionId}`)).toMatchObject({
+      state: 'ended', segmentCount: 1, notes: { variants: [{ language: 'tr', status: 'ready' }] },
+    });
+  }
   const markdown = await download(app, ended.downloads.markdown, 'text/markdown');
   const text = await download(app, ended.downloads.text, 'text/plain');
-  expect(markdown).toBe(await readFile(join(sessionDir, 'transcript.md'), 'utf8'));
+  if (files) expect(markdown).toBe(await readFile(join(sessionDir, 'transcript.md'), 'utf8'));
   expect(markdown).toContain(`**[00:00:00] (tr)** ${segment.text}\n> **(en)** ${translation.text}`);
   expect(markdown).toContain('Mock notes');
-  expect(text).toBe(await readFile(join(sessionDir, 'transcript.txt'), 'utf8'));
+  if (files) expect(text).toBe(await readFile(join(sessionDir, 'transcript.txt'), 'utf8'));
   expect(text).toContain(translation.text);
   expect(text).toContain('NOTES (');
 
@@ -78,9 +87,9 @@ it('streams audio and exports the translated meeting and notes', async () => {
   const body = await json<NotesResponse>(app, notesPath);
   expect(body.finalNotes).toEqual([notes]);
   expect(body.notes.variants[0]).toMatchObject({ language: 'tr', status: 'ready' });
-  expect(JSON.parse(await readFile(join(sessionDir, 'notes.json'), 'utf8'))).toMatchObject({ version: 1, final: [notes] });
+  if (files) expect(JSON.parse(await readFile(join(sessionDir, 'notes.json'), 'utf8'))).toMatchObject({ version: 1, final: [notes] });
   const notesMarkdown = await download(app, `${notesPath}?format=md`, 'text/markdown');
-  expect(notesMarkdown).toBe(await readFile(join(sessionDir, 'notes.md'), 'utf8'));
+  if (files) expect(notesMarkdown).toBe(await readFile(join(sessionDir, 'notes.md'), 'utf8'));
   expect(notesMarkdown).toContain(`# ${notes.title}\n`);
   expect(await download(app, ended.downloads.notes, 'text/markdown')).toBe(notesMarkdown);
 }, 10_000);
@@ -217,8 +226,8 @@ it('resumes a disconnected meeting with its final segments and translations', as
   expect(await resumed.waitFor('session.ended')).toMatchObject({ sessionId: started.sessionId, segmentCount: 2 });
 });
 
-it('auto-ends a disconnected meeting when its resume grace expires', async () => {
-  const { app, dataDir } = await boot({ graceMs: 100 });
+it.each(['db', 'files'] as const)('auto-ends a disconnected meeting when its resume grace expires (%s storage)', async (backend) => {
+  const { app, dataDir } = await boot({ graceMs: 100, env: { STORAGE_BACKEND: backend } });
   const { client, started } = await startMeeting(app);
   client.sendAudio(SENTENCE_FRAMES);
   const { text } = await client.waitFor('translation.final');
@@ -228,10 +237,12 @@ it('auto-ends a disconnected meeting when its resume grace expires', async () =>
   await expect.poll(() => json<SessionInfoResponse>(app, sessionPath)).toMatchObject({
     state: 'ended', segmentCount: 1, notes: { variants: [{ status: 'ready' }] },
   });
-  const record = join(dataDir, 'sessions', started.sessionId, 'session.json');
-  await expect.poll(async () => JSON.parse(await readFile(record, 'utf8'))).toMatchObject({
-    endReason: 'resume_timeout', notes: { variants: [{ status: 'ready' }] },
-  });
+  if (backend === 'files') {
+    const record = join(dataDir, 'sessions', started.sessionId, 'session.json');
+    await expect.poll(async () => JSON.parse(await readFile(record, 'utf8'))).toMatchObject({
+      endReason: 'resume_timeout', notes: { variants: [{ status: 'ready' }] },
+    });
+  }
   const transcript = await download(app, started.downloads.markdown, 'text/markdown');
   expect(transcript).toContain(text);
   expect(transcript).toContain('Mock notes');

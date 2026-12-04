@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { silentLogger } from '../src/log';
 import { convertLegacySession } from '../src/storage/legacy';
-import { SessionStore } from '../src/storage/session-store';
+import { FileSessionStore } from '../src/storage/session-store';
+import { BACKENDS, openBackend } from './helpers/store-backends';
 import { READY_INFO, SAMPLE_ID, SAMPLE_LIVE, SAMPLE_NOTES_EN, SAMPLE_NOTES_TR, sampleView } from './helpers/sample';
 import { makeTmpDir } from './helpers/tmp';
 
@@ -12,12 +13,12 @@ const FIXTURES = fileURLToPath(new URL('./fixtures/legacy-v1/', import.meta.url)
 const LEGACY = (n: number): string => `aaaaaaaa-0000-4000-8000-00000000000${n}`;
 
 /** Copy a legacy fixture folder into a fresh data dir; returns the store and the session folder. */
-function legacyStore(n: number): { store: SessionStore; dir: string; root: string } {
+function legacyStore(n: number): { store: FileSessionStore; dir: string; root: string } {
   const root = makeTmpDir();
   mkdirSync(join(root, 'sessions'), { recursive: true });
   const dir = join(root, 'sessions', LEGACY(n));
   cpSync(join(FIXTURES, LEGACY(n)), dir, { recursive: true });
-  return { store: new SessionStore(root, silentLogger), dir, root };
+  return { store: new FileSessionStore(root, silentLogger), dir, root };
 }
 
 /** name -> content for every file in a folder. */
@@ -25,10 +26,60 @@ function snapshot(dir: string): Record<string, string> {
   return Object.fromEntries(readdirSync(dir).sort().map((f) => [f, readFileSync(join(dir, f), 'utf8')]));
 }
 
-describe('notes.json (v2)', () => {
-  it('is written atomically and round-trips live + final variants in variants order', async () => {
+describe.each(BACKENDS)('notes (%s)', (backend) => {
+  it('round-trips live + final variants in variants order', async () => {
+    const store = openBackend(backend).store;
+    await store.init(sampleView({ notes: structuredClone(READY_INFO) }));
+    // stored in a different order than the variants; the loader re-orders
+    await store.writeNotes(SAMPLE_ID, { live: SAMPLE_LIVE, final: [SAMPLE_NOTES_EN, SAMPLE_NOTES_TR] }, '# notes');
+    const loaded = await store.load(SAMPLE_ID);
+    expect(loaded!.finalNotes.map((n) => n.language)).toEqual(['tr', 'en']);
+    expect(loaded!.liveNotes).toEqual(SAMPLE_LIVE);
+    expect(loaded!.notes).toEqual(READY_INFO);
+    expect(loaded!.config.notesLanguages).toEqual(['tr', 'en']);
+  });
+
+  it('a draft survives a crash: live notes load without any final notes', async () => {
+    const store = openBackend(backend).store;
+    await store.init(sampleView({ state: 'active', endedAt: null }));
+    await store.writeNotes(SAMPLE_ID, { live: SAMPLE_LIVE, final: [] });
+    const loaded = await store.load(SAMPLE_ID);
+    expect(loaded!.state).toBe('failed');
+    expect(loaded!.liveNotes!.title).toBe('Canlı notlar');
+    expect(loaded!.finalNotes).toEqual([]);
+  });
+
+  it('interrupted: pending variants become failed NOTES_FAILED (retryable); ready without data too', async () => {
+    const store = openBackend(backend).store;
+    await store.init(
+      sampleView({
+        notes: {
+          variants: [
+            { language: 'tr', origin: 'generated', status: 'ready', error: null },
+            { language: 'en', origin: 'translated', status: 'pending', error: null },
+          ],
+        },
+      }),
+    );
+    await store.writeNotes(SAMPLE_ID, { live: null, final: [SAMPLE_NOTES_TR] });
+    const loaded = await store.load(SAMPLE_ID);
+    expect(loaded!.notes.variants[0]!.status).toBe('ready');
+    expect(loaded!.notes.variants[1]).toMatchObject({ status: 'failed', error: { code: 'NOTES_FAILED', retryable: true } });
+    expect(loaded!.finalNotes.map((n) => n.language)).toEqual(['tr']);
+
+    // notes lost: a "ready" variant cannot be served
+    const store2 = openBackend(backend).store;
+    await store2.init(sampleView({ notes: structuredClone(READY_INFO) }));
+    const loaded2 = await store2.load(SAMPLE_ID);
+    expect(loaded2!.notes.variants.every((v) => v.status === 'failed')).toBe(true);
+    expect(loaded2!.finalNotes).toEqual([]);
+  });
+});
+
+describe('notes.json (v2, files)', () => {
+  it('is written atomically (no temp files) with live + final variants', async () => {
     const root = makeTmpDir();
-    const store = new SessionStore(root, silentLogger);
+    const store = new FileSessionStore(root, silentLogger);
     const view = sampleView({ notes: structuredClone(READY_INFO) });
     await store.init(view);
     // stored in a different order than the variants; the loader re-orders
@@ -47,7 +98,7 @@ describe('notes.json (v2)', () => {
 
   it('null markdown leaves notes.md untouched (live draft updates)', async () => {
     const root = makeTmpDir();
-    const store = new SessionStore(root, silentLogger);
+    const store = new FileSessionStore(root, silentLogger);
     await store.writeNotes(SAMPLE_ID, { live: null, final: [] }, '# first');
     await store.writeNotes(SAMPLE_ID, { live: SAMPLE_LIVE, final: [] });
     expect(readFileSync(join(root, 'sessions', SAMPLE_ID, 'notes.md'), 'utf8')).toBe('# first');
@@ -55,7 +106,7 @@ describe('notes.json (v2)', () => {
 
   it('record v2 has no summary fields and never the resume token', async () => {
     const root = makeTmpDir();
-    const store = new SessionStore(root, silentLogger);
+    const store = new FileSessionStore(root, silentLogger);
     await store.init(sampleView());
     const text = readFileSync(join(root, 'sessions', SAMPLE_ID, 'session.json'), 'utf8');
     const record = JSON.parse(text);
@@ -64,51 +115,12 @@ describe('notes.json (v2)', () => {
     expect(text).not.toMatch(/summary|token/i);
   });
 
-  it('a draft survives a crash: live notes load without any final notes', async () => {
-    const root = makeTmpDir();
-    const store = new SessionStore(root, silentLogger);
-    await store.init(sampleView({ state: 'active', endedAt: null }));
-    await store.writeNotes(SAMPLE_ID, { live: SAMPLE_LIVE, final: [] });
-    const loaded = await store.load(SAMPLE_ID);
-    expect(loaded!.state).toBe('failed');
-    expect(loaded!.liveNotes!.title).toBe('Canlı notlar');
-    expect(loaded!.finalNotes).toEqual([]);
-  });
-
-  it('interrupted: pending variants become failed NOTES_FAILED (retryable); ready without data too', async () => {
-    const root = makeTmpDir();
-    const store = new SessionStore(root, silentLogger);
-    await store.init(
-      sampleView({
-        notes: {
-          variants: [
-            { language: 'tr', origin: 'generated', status: 'ready', error: null },
-            { language: 'en', origin: 'translated', status: 'pending', error: null },
-          ],
-        },
-      }),
-    );
-    await store.writeNotes(SAMPLE_ID, { live: null, final: [SAMPLE_NOTES_TR] });
-    const loaded = await store.load(SAMPLE_ID);
-    expect(loaded!.notes.variants[0]!.status).toBe('ready');
-    expect(loaded!.notes.variants[1]).toMatchObject({ status: 'failed', error: { code: 'NOTES_FAILED', retryable: true } });
-    expect(loaded!.finalNotes.map((n) => n.language)).toEqual(['tr']);
-
-    // notes.json lost: a "ready" variant cannot be served
-    const root2 = makeTmpDir();
-    const store2 = new SessionStore(root2, silentLogger);
-    await store2.init(sampleView({ notes: structuredClone(READY_INFO) }));
-    const loaded2 = await store2.load(SAMPLE_ID);
-    expect(loaded2!.notes.variants.every((v) => v.status === 'failed')).toBe(true);
-    expect(loaded2!.finalNotes).toEqual([]);
-  });
-
   it('rejects unknown record versions', async () => {
     const root = makeTmpDir();
     const dir = join(root, 'sessions', SAMPLE_ID);
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, 'session.json'), JSON.stringify({ version: 3, sessionId: SAMPLE_ID }));
-    expect(await new SessionStore(root, silentLogger).load(SAMPLE_ID)).toBeNull();
+    expect(await new FileSessionStore(root, silentLogger).load(SAMPLE_ID)).toBeNull();
   });
 });
 

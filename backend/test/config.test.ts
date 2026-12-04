@@ -211,3 +211,33 @@ describe('sharing config (ARCHITECTURE §19.2)', () => {
     expect(() => parseConfig({ EMAIL_RATE_LIMIT_PER_HOUR: v })).toThrow(ConfigError);
   });
 });
+
+describe('storage config (ARCHITECTURE §20.14)', () => {
+  it('defaults to db and no retention', () => {
+    const c = parseConfig({});
+    expect(c.storageBackend).toBe('db');
+    expect(c.sessionRetentionDays).toBeNull();
+  });
+
+  it.each([['files', 'files'], ['db', 'db'], [' FILES ', 'files'], ['', 'db']])('STORAGE_BACKEND %j -> %s', (v, want) => {
+    expect(parseConfig({ STORAGE_BACKEND: v }).storageBackend).toBe(want);
+  });
+
+  it('rejects an unknown STORAGE_BACKEND naming the variable, not the value', () => {
+    expect.assertions(2);
+    try {
+      parseConfig({ STORAGE_BACKEND: 'postgres' });
+    } catch (e) {
+      expect(e).toBeInstanceOf(ConfigError);
+      expect((e as ConfigError).message).toContain('STORAGE_BACKEND');
+    }
+  });
+
+  it.each([['', null], ['0', null], ['1', 1], ['30', 30], ['3650', 3650]])('SESSION_RETENTION_DAYS %j -> %s', (v, want) => {
+    expect(parseConfig({ SESSION_RETENTION_DAYS: v }).sessionRetentionDays).toBe(want);
+  });
+
+  it.each(['-1', '3651', '1.5', 'abc', '1e2', '0x10', '+5', '1_0', '30 days'])('rejects SESSION_RETENTION_DAYS=%s', (v) => {
+    expect(() => parseConfig({ SESSION_RETENTION_DAYS: v })).toThrow(/SESSION_RETENTION_DAYS/);
+  });
+});

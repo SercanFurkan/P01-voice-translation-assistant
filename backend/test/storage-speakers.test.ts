@@ -5,9 +5,10 @@ import type { Translator } from '@p01/shared';
 import { parseConfig } from '../src/config';
 import { silentLogger } from '../src/log';
 import { Session } from '../src/session/session';
-import { SessionStore } from '../src/storage/session-store';
+import { FileSessionStore, type SessionStore } from '../src/storage/session-store';
 import { SpeakerRegistry } from '../src/speakers/registry';
 import { openHarness, tick } from './helpers/fakes';
+import { BACKENDS, openBackend } from './helpers/store-backends';
 import { makeTmpDir } from './helpers/tmp';
 import { SAMPLE_ID, sampleView } from './helpers/sample';
 
@@ -18,7 +19,7 @@ const instantTranslator: Translator = {
   },
 };
 
-const newStore = () => new SessionStore(makeTmpDir('p01-spk-'), silentLogger);
+const newStore = () => new FileSessionStore(makeTmpDir('p01-spk-'), silentLogger);
 
 /** An ended v2-style folder (no speakers.json), written by the real store. */
 async function writeFolder(store: SessionStore, id: string, segmentExtra: Record<string, unknown>[] = [{}, {}]) {
@@ -53,7 +54,7 @@ describe('speakers.json', () => {
 
   it('a failing write is reported through the store failure path and marks the session dirty', async () => {
     const onWriteError = vi.fn();
-    const store = new SessionStore(makeTmpDir('p01-spk-'), silentLogger, { onWriteError });
+    const store = new FileSessionStore(makeTmpDir('p01-spk-'), silentLogger, { onWriteError });
     // make the session directory impossible to create: a file where the directory should be
     mkdirSync(join(store.dataDir, 'sessions'), { recursive: true });
     writeFileSync(join(store.dataDir, 'sessions', SAMPLE_ID), 'in the way');
@@ -80,7 +81,71 @@ describe('speakers.json', () => {
   });
 });
 
-describe('SessionStore.load with speakers', () => {
+describe.each(BACKENDS)('load with speakers (%s)', (backend) => {
+  async function folder(extra: Record<string, unknown>[] = [{}, {}]) {
+    const h = openBackend(backend);
+    await writeFolder(h.store, SAMPLE_ID, extra);
+    return h.store;
+  }
+
+  it('sessions without a speakers file load with no speakers and revision 0', async () => {
+    const view = (await (await folder()).load(SAMPLE_ID))!;
+    expect(view.speakers).toEqual([]);
+    expect(view.speakersRevision).toBe(0);
+    expect(view.segments.every((s) => s.speakerId === undefined)).toBe(true);
+  });
+
+  it('a segment that references an unknown speaker gets a synthesized speaker', async () => {
+    const view = (await (await folder([{ speakerId: 'spk-2' }, { speakerId: 'spk-1' }])).load(SAMPLE_ID))!;
+    expect(view.speakers).toEqual([
+      { id: 'spk-1', ordinal: 1, label: 'Speaker 1', displayName: null, origin: 'diarization', mergedInto: null },
+      { id: 'spk-2', ordinal: 2, label: 'Speaker 2', displayName: null, origin: 'diarization', mergedInto: null },
+    ]);
+  });
+
+  it('writeSpeakers round-trips speakers, revision and bindings', async () => {
+    const store = await folder([{ speakerId: 'spk-1' }, { speakerId: 'spk-2' }]);
+    const reg = new SpeakerRegistry();
+    reg.bindFinal(0, '1');
+    reg.bindFinal(1, '2');
+    reg.rename('spk-1', 'Ayşe');
+    reg.merge(['spk-2'], 'spk-1');
+    await store.writeSpeakers(SAMPLE_ID, reg.toFile());
+    const view = (await store.load(SAMPLE_ID))!;
+    expect(view.speakers).toEqual(reg.list());
+    expect(view.speakersRevision).toBe(reg.revision);
+    expect(view.speakerState).toEqual(reg.toFile());
+  });
+
+  it('merge chains and cycles in a damaged file are repaired on load', async () => {
+    const store = await folder([{ speakerId: 'spk-1' }, { speakerId: 'spk-3' }]);
+    const mk = (n: number, mergedInto: string | null) => ({
+      id: `spk-${n}`, ordinal: n, label: `Speaker ${n}`, displayName: null, origin: 'diarization', baseOrigin: 'diarization', mergedInto,
+    });
+    await store.writeSpeakers(SAMPLE_ID, {
+      version: 1,
+      revision: 5,
+      speakers: [mk(1, 'spk-2'), mk(2, 'spk-3'), mk(3, 'spk-4'), mk(4, 'spk-3')],
+      bindings: {},
+    } as never);
+    const view = (await store.load(SAMPLE_ID))!;
+    const byId = new Map(view.speakers.map((s) => [s.id, s]));
+    for (const s of view.speakers) {
+      if (s.mergedInto !== null) expect(byId.get(s.mergedInto)!.mergedInto).toBeNull(); // flat
+    }
+    expect(view.speakersRevision).toBeGreaterThan(5);
+  });
+
+  it('notes speakersRevision is loaded when given and absent otherwise', async () => {
+    const store = await folder();
+    await store.writeNotes(SAMPLE_ID, { live: null, final: [] });
+    expect((await store.load(SAMPLE_ID))!.notesSpeakersRevision).toBeUndefined();
+    await store.writeNotes(SAMPLE_ID, { live: null, final: [], speakersRevision: 4 });
+    expect((await store.load(SAMPLE_ID))!.notesSpeakersRevision).toBe(4);
+  });
+});
+
+describe('FileSessionStore.load with speakers', () => {
   it('v2 folders without speakers.json load with no speakers and revision 0', async () => {
     const store = newStore();
     await writeFolder(store, SAMPLE_ID);

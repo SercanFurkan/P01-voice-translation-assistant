@@ -1,26 +1,31 @@
 import { readdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import type { Database } from '../db/database';
 import { isValidSessionId } from './session-store';
 
 export interface ClaimResult {
   claimed: string[];
   /** Sessions that already have an owner (left untouched). */
   skipped: number;
+  /** Database rows (`sessions.owner_id`) that got the owner; absent when no database was given. */
+  dbClaimed?: number;
 }
 
 /**
  * Give every ownerless session under `<dataDir>/sessions` to `userId` (ARCHITECTURE §14.4). Only `ownerId` is
- * added; v1 and v2 records keep their format. Run while the server is stopped.
+ * added; v1 and v2 records keep their format. With `db`, ownerless rows of the `sessions` table are claimed too
+ * (`owner_id IS NULL` only, so an owned meeting is never touched). Run while the server is stopped.
  */
-export async function claimLegacySessions(dataDir: string, userId: string): Promise<ClaimResult> {
+export async function claimLegacySessions(dataDir: string, userId: string, db?: Database): Promise<ClaimResult> {
+  const dbPart = db ? { dbClaimed: claimInDatabase(db, userId) } : {};
   const root = join(dataDir, 'sessions');
   let ids: string[];
   try {
     ids = (await readdir(root, { withFileTypes: true })).filter((d) => d.isDirectory() && isValidSessionId(d.name)).map((d) => d.name);
   } catch {
-    return { claimed: [], skipped: 0 };
+    return { claimed: [], skipped: 0, ...dbPart };
   }
-  const result: ClaimResult = { claimed: [], skipped: 0 };
+  const result: ClaimResult = { claimed: [], skipped: 0, ...dbPart };
   for (const id of ids.sort()) {
     const path = join(root, id, 'session.json');
     let record: Record<string, unknown>;
@@ -40,4 +45,10 @@ export async function claimLegacySessions(dataDir: string, userId: string): Prom
     result.claimed.push(id);
   }
   return result;
+}
+
+function claimInDatabase(db: Database, userId: string): number {
+  const table = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'sessions'").get();
+  if (!table) return 0;
+  return Number(db.prepare('UPDATE sessions SET owner_id = ?, updated_at = ? WHERE owner_id IS NULL').run(userId, Date.now()).changes);
 }

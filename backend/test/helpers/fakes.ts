@@ -18,7 +18,7 @@ import type {
 import { parseConfig } from '../../src/config';
 import { silentLogger, type Logger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
-import { SessionStore } from '../../src/storage/session-store';
+import { FileSessionStore } from '../../src/storage/session-store';
 import { makeTmpDir } from './tmp';
 import type { ClientSink } from '../../src/session/types';
 import { FAKE_MODES, FakeLiveNotes, FakeNotesGenerator, FakeNotesTranslator, createFakeServices } from './fake-services';
@@ -178,7 +178,7 @@ export interface Harness {
   notesTranslator: FakeNotesTranslator;
   services: SpeechServices;
   deps: SessionDeps;
-  store: SessionStore;
+  store: FileSessionStore;
 }
 
 export async function openHarness(
@@ -207,7 +207,7 @@ export async function openHarness(
   const notesTranslator = opts.notesTranslator ?? new FakeNotesTranslator();
   const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
-  const store = new SessionStore(config.dataDir, opts.log ?? silentLogger);
+  const store = new FileSessionStore(config.dataDir, opts.log ?? silentLogger);
   const deps: SessionDeps = { config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
   const sink = new CapturingSink();
   const session = new Session(

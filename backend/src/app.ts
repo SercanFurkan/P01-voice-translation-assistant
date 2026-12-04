@@ -20,8 +20,12 @@ import { ShareService } from './share/service';
 import type { EgressOptions } from './share/egress';
 import { SmtpEmailSender, type EmailSender } from './share/email/sender';
 import { openDatabase } from './db/database';
+import { RetentionJob, type RetentionClock } from './meetings/retention';
+import { AccountService } from './meetings/account';
+import { MeetingDeletion } from './meetings/deletion';
+import type { MeetingRepository } from './meetings/repository';
 import { SessionManager } from './session/session-manager';
-import { SessionStore } from './storage/session-store';
+import { createSessionStorage } from './storage/factory';
 import { loadSpeechServices } from './services';
 import { WsGateway } from './ws/gateway';
 import type { HeartbeatOptions } from './ws/heartbeat';
@@ -53,6 +57,10 @@ export interface CreateAppOptions {
   egress?: EgressOptions;
   /** Email sender (tests inject a mock). Default: SMTP from SMTP_URL, or none (email disabled). */
   emailSender?: EmailSender;
+  /** Test-only: replaces the repository of the storage backend (route tests use an in-memory fake). Never from env. */
+  meetingRepository?: MeetingRepository;
+  /** Test-only clock of the retention job (fake timers). Never from env. */
+  meetingsClock?: RetentionClock;
 }
 
 export interface AppHandle {
@@ -81,9 +89,14 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     options.logger ?? createLogger({ level: config.logLevel, secrets: collectSecrets(options.env) });
   const services = options.services ?? (loadSpeechServices(options.env));
 
-  const store = new SessionStore(config.dataDir, log, {
-    onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
+  const db = openDatabase(config.databasePath);
+  const storage = createSessionStorage({
+    config,
+    db,
+    log: log.child({ component: 'storage' }),
+    hooks: { onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure() },
   });
+  const store = storage.store;
   const sessions: SessionManager = new SessionManager({ config, services, log, store, onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
@@ -92,7 +105,6 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     fontCss: loadFontCss,
     ...(options.exportBuilders ? { builders: options.exportBuilders } : {}),
   });
-  const db = openDatabase(config.databasePath);
   const auth = new AuthService({
     store: new SqliteUserStore(db),
     log: log.child({ component: 'auth' }),
@@ -127,7 +139,44 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     ...(options.egress ? { egress: options.egress } : {}),
   });
-  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, share, startedAtMs: Date.now() };
+  const meetings: MeetingRepository | null = options.meetingRepository ?? storage.repository;
+  const meetingDeletion = new MeetingDeletion({
+    dataDir: config.dataDir,
+    sessions,
+    repository: meetings,
+    jobStore: integrations.jobStore,
+    emailLog: share.emailLog,
+    share,
+    exportCache: exports.cache,
+    log: log.child({ component: 'meetings' }),
+  });
+  const accounts = meetings
+    ? new AccountService({
+        repository: meetings,
+        sessions,
+        deletion: meetingDeletion,
+        auth,
+        integrations,
+        closeUserSockets: (userId) => void gateway.closeUser(userId, 'account deleted'),
+        log: log.child({ component: 'account' }),
+      })
+    : null;
+  let retention: RetentionJob | null = null;
+  if (config.sessionRetentionDays !== null) {
+    if (storage.backend === 'files') {
+      log.warn('SESSION_RETENTION_DAYS ignored: it needs STORAGE_BACKEND=db');
+    } else if (meetings) {
+      retention = new RetentionJob({
+        days: config.sessionRetentionDays,
+        repository: meetings,
+        deletion: meetingDeletion,
+        sessions,
+        log: log.child({ component: 'retention' }),
+        ...(options.meetingsClock ? { clock: options.meetingsClock } : {}),
+      });
+    }
+  }
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
@@ -161,6 +210,8 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   integrations.jobs.peers.push(integrations.deliveryJobs);
 
   try {
+    // Folders of earlier versions are imported before the first request (ARCHITECTURE §20.9); a bad folder never throws.
+    await storage.importLegacy();
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, config.host, () => {
@@ -173,6 +224,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     throw err;
   }
 
+  retention?.start();
   const port = (server.address() as AddressInfo).port;
   if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
   const host = config.host.includes(':') ? `[${config.host}]` : config.host;
@@ -184,12 +236,14 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     notes: `${services.modes.notes.model}(${services.modes.notes.mode})`,
     liveNotes: services.modes.liveNotes.enabled ? `${services.modes.liveNotes.model}(${services.modes.liveNotes.mode})` : 'off',
     authRequired: config.authRequired,
+    storage: config.storageBackend,
   });
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
     closing ??= (async () => {
       log.info('closing: ending sessions');
+      await retention?.close();
       await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
       gateway.closeAll('server closing');
       await Promise.race([integrations.jobs.whenIdle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);

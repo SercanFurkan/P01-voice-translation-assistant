@@ -314,7 +314,8 @@ describe('POST /notes/:lang', () => {
 
 describe('legacy v1 sessions over REST', () => {
   async function bootLegacy(n: number) {
-    const ctx = await boot();
+    // Folder storage: these tests seed v1 folders after start and read them back (db import: storage-importer.test.ts).
+    const ctx = await boot({ STORAGE_BACKEND: 'files' });
     const id = `aaaaaaaa-0000-4000-8000-00000000000${n}`;
     const dir = join(ctx.app.config.dataDir, 'sessions', id);
     mkdirSync(join(ctx.app.config.dataDir, 'sessions'), { recursive: true });

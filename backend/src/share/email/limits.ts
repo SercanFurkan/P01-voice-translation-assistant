@@ -58,6 +58,11 @@ export class EmailLog {
     return id;
   }
 
+  /** Deletes the send log rows of a meeting (ARCHITECTURE §20.11). */
+  deleteForSession(sessionId: string): number {
+    return Number(this.db.prepare('DELETE FROM email_sends WHERE session_id = ?').run(sessionId).changes);
+  }
+
   finish(id: string, jobId: string, status: 'sent' | 'failed'): void {
     this.db.prepare('UPDATE email_sends SET job_id = ?, status = ?, updated_at = ? WHERE id = ?').run(jobId, status, this.now(), id);
   }

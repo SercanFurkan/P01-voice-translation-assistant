@@ -44,6 +44,10 @@ export interface AppConfig {
   mockMode: boolean;
   /** DATABASE_PATH: SQLite file of the user store. Default `<DATA_DIR>/minuvo.db`; `:memory:` for tests. */
   databasePath: string;
+  /** STORAGE_BACKEND: `db` (default) keeps meetings in SQLite; `files` is the one-release rollback (ARCHITECTURE §20.14). */
+  storageBackend: 'files' | 'db';
+  /** SESSION_RETENTION_DAYS: meetings are deleted this many days after they ended; null = off. */
+  sessionRetentionDays: number | null;
   /** AUTH_REQUIRED: true rejects anonymous /api/sessions/* and /ws. False keeps the anonymous local mode. */
   authRequired: boolean;
   /** SESSION_COOKIE_TTL_MS: absolute lifetime of a login session (and the cookie's Max-Age). */
@@ -261,6 +265,20 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
   const dataDirRaw = blank(env.DATA_DIR) ? './data' : env.DATA_DIR!.trim();
   const dataDir = isAbsolute(dataDirRaw) ? dataDirRaw : resolve(root, dataDirRaw);
 
+  let storageBackend: 'files' | 'db' = 'db';
+  if (!blank(env.STORAGE_BACKEND)) {
+    const v = env.STORAGE_BACKEND!.trim().toLowerCase();
+    if (v === 'db' || v === 'files') storageBackend = v;
+    else problems.push('STORAGE_BACKEND must be db or files');
+  }
+  let sessionRetentionDays: number | null = null;
+  if (!blank(env.SESSION_RETENTION_DAYS)) {
+    const raw = env.SESSION_RETENTION_DAYS!.trim();
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN; // digits only: no "1e2", "0x10", "+5"
+    if (!Number.isInteger(n) || n > 3650) problems.push('SESSION_RETENTION_DAYS must be an integer between 0 and 3650');
+    else if (n > 0) sessionRetentionDays = n;
+  }
+
   const config: AppConfig = {
     port,
     host,
@@ -291,6 +309,8 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
         : isAbsolute(env.DATABASE_PATH!.trim())
           ? env.DATABASE_PATH!.trim()
           : resolve(root, env.DATABASE_PATH!.trim()),
+    storageBackend,
+    sessionRetentionDays,
     authRequired: bool('AUTH_REQUIRED', false),
     sessionCookieTtlMs: int('SESSION_COOKIE_TTL_MS', 30 * 24 * 3_600_000, 60_000, 365 * 24 * 3_600_000),
     sessionIdleTtlMs: int('SESSION_IDLE_TTL_MS', 7 * 24 * 3_600_000, 60_000, 365 * 24 * 3_600_000),

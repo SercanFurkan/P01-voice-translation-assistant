@@ -131,6 +131,11 @@ export class ExportJobStore {
     return toJob(this.db.prepare('SELECT * FROM export_jobs WHERE id = ?').get(id));
   }
 
+  /** Deletes every job row of a meeting (ARCHITECTURE §20.11). A job still running later updates no row, which is harmless. */
+  deleteForSession(sessionId: string): number {
+    return Number(this.db.prepare('DELETE FROM export_jobs WHERE session_id = ?').run(sessionId).changes);
+  }
+
   /** Pending Notion, Google Docs and email jobs: what the 3-job cap of §18.5 counts. Slack/webhook deliveries have their own runner. */
   countPendingExports(userId: string): number {
     return num(this.db.prepare("SELECT COUNT(*) AS n FROM export_jobs WHERE user_id = ? AND status = 'pending' AND destination IN ('notion', 'google-docs', 'email')").get(userId)?.n);

@@ -22,6 +22,9 @@ export interface SessionManagerDeps {
   onPrimaryNotesReady?: SessionDeps['onPrimaryNotesReady'];
 }
 
+/** Message of the INVALID_STATE error that start/resume answer while the account is being deleted. */
+export const ACCOUNT_BEING_DELETED = 'This account is being deleted.';
+
 export const ENDED_SESSION_RETENTION_MS = 3_600_000;
 
 type NotesActionFailure = 'not_found' | 'shutting_down';
@@ -33,12 +36,68 @@ export class SessionManager {
   private readonly opening = new Map<SessionId, Promise<void>>();
   private readonly restoring = new Map<SessionId, Promise<Session | null>>();
   private readonly evictionTimers = new Map<SessionId, NodeJS.Timeout>();
+  /** Ids of meetings being deleted: a restore already in flight drops its result instead of re-adding them. */
+  private readonly forgotten = new Set<SessionId>();
   private shuttingDown = false;
+  /** Accounts being deleted: no session may start or resume for them (ARCHITECTURE §20.12). */
+  private readonly blockedUsers = new Set<string>();
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
   get(id: SessionId): Session | undefined {
     return this.sessions.get(id);
+  }
+
+  /** Ids of the sessions held in memory (any state). Used by the past-meetings list to report live states. */
+  loadedIds(): Set<SessionId> {
+    return new Set(this.sessions.keys());
+  }
+
+  /**
+   * Prepare the deletion of a meeting (ARCHITECTURE §20.11). Returns 'live' (and changes nothing) while the
+   * in-memory session is active, detached or ending. Otherwise disposes the in-memory session (aborting running
+   * notes calls), clears its eviction timer, drops it from the map and makes a restore in flight discard its result.
+   */
+  async forget(id: SessionId): Promise<'live' | 'ok'> {
+    const session = this.sessions.get(id);
+    if (session && !session.hasEnded) return 'live';
+    const opening = this.opening.get(id);
+    if (opening) return 'live';
+    // From now on no restore may re-add the session, until the caller calls unforget (success or failure).
+    this.forgotten.add(id);
+    const inFlight = this.restoring.get(id);
+    const restored = inFlight ? await inFlight.catch(() => null) : null;
+    // A restore that finished just before the flag was set registered its session (and eviction timer): drop it too.
+    const doomed = new Set<Session>([session, restored, this.sessions.get(id)].filter((s): s is Session => s !== undefined && s !== null));
+    const timer = this.evictionTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.evictionTimers.delete(id);
+    this.sessions.delete(id);
+    await Promise.all([...doomed].map((s) => s.dispose()));
+    // Writes still queued in the store must land BEFORE the caller removes the folder, or they would recreate it.
+    await this.deps.store.flush(id);
+    this.deps.store.forget(id); // failed-init view and dirty flag must not outlive the meeting (no resurrection)
+    return 'ok';
+  }
+
+  /** Ends the protection of {@link forget}; call it when the deletion is over (also when it failed). */
+  unforget(id: SessionId): void {
+    this.forgotten.delete(id);
+  }
+
+  /** Refuse start and resume for the user until {@link unblockUser}. */
+  blockUser(userId: string): void {
+    this.blockedUsers.add(userId);
+  }
+
+  unblockUser(userId: string): void {
+    this.blockedUsers.delete(userId);
+  }
+
+  /** Is any in-memory session of the user still running (active, detached, ending) or starting? */
+  hasLiveSessionOf(userId: string): boolean {
+    for (const s of this.sessions.values()) if (s.ownerId === userId && !s.hasEnded) return true;
+    return false;
   }
 
   /** Live session or one rebuilt from disk; null if unknown. */
@@ -59,6 +118,8 @@ export class SessionManager {
     // Another user's session is reported exactly like an unknown one (§14.4).
     const session = found && canAccess(found.ownerId) ? found : undefined;
     if (!session) throw new AppError('SESSION_NOT_FOUND', 'Session not found. It may have been lost when the server restarted.');
+    // After the ownership check, so another user's id still answers SESSION_NOT_FOUND.
+    if (session.ownerId && this.blockedUsers.has(session.ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     const a = Buffer.from(resumeToken);
     const b = Buffer.from(session.resumeToken);
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw new AppError('RESUME_REJECTED', 'Resume token rejected.');
@@ -107,13 +168,14 @@ export class SessionManager {
    * like any ended session. Null if unknown or still running in another process.
    */
   private async getOrRestore(id: SessionId): Promise<Session | null> {
+    if (this.forgotten.has(id)) return null;
     const live = this.sessions.get(id);
     if (live) return live;
     const pending = this.restoring.get(id);
     if (pending) return pending;
     const job = (async () => {
       const view = await this.deps.store.load(id);
-      if (!view || this.shuttingDown) return null;
+      if (!view || this.shuttingDown || this.forgotten.has(id)) return null;
       const again = this.sessions.get(id);
       if (again) return again;
       const session = Session.restore(view, this.deps);
@@ -139,6 +201,7 @@ export class SessionManager {
       }
       session.dispose();
       this.sessions.delete(session.id);
+      this.deps.store.forget(session.id);
     }, this.deps.retentionMs ?? ENDED_SESSION_RETENTION_MS);
     timer.unref();
     this.evictionTimers.set(session.id, timer);
@@ -174,6 +237,7 @@ export class SessionManager {
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
   async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
     this.requireRunning();
+    if (ownerId !== null && this.blockedUsers.has(ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     if (this.runningCount() >= MAX_CONCURRENT_SESSIONS) {
       throw new AppError('SESSION_LIMIT_REACHED', `At most ${MAX_CONCURRENT_SESSIONS} sessions can run at once.`);
     }

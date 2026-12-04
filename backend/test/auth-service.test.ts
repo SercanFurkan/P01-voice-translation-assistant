@@ -274,3 +274,45 @@ describe('pairing', () => {
     await expectAuthError(() => auth.pollPairing(p.pairingId, p.pollToken), 404, 'NOT_FOUND');
   });
 });
+
+describe('verifyPassword and deleteUser (ARCHITECTURE §20.12)', () => {
+  it('true for the right password, false for a wrong one or an unknown user', async () => {
+    const { auth } = setup();
+    const { user } = await auth.signup(ANA, '1.1.1.1');
+    expect(await auth.verifyPassword(user.id, ANA.password)).toBe(true);
+    expect(await auth.verifyPassword(user.id, 'nope-nope-1')).toBe(false);
+    expect(await auth.verifyPassword('no-such-user', ANA.password)).toBe(false);
+  });
+
+  it('counts attempts on the login limiter (key email:<email>): 429 with the wait, window resets', async () => {
+    const { auth, clock } = setup({ rateLimitMax: 3 });
+    const { user } = await auth.signup(ANA, '1.1.1.1'); // signup itself used 1 of 3
+    expect(await auth.verifyPassword(user.id, 'bad-1')).toBe(false);
+    expect(await auth.verifyPassword(user.id, 'bad-2')).toBe(false);
+    const err = await expectAuthError(auth.verifyPassword(user.id, ANA.password), 429, 'RATE_LIMITED');
+    expect(err.retryAfterMs).toBeGreaterThan(0);
+    clock.t += 61_000;
+    expect(await auth.verifyPassword(user.id, ANA.password)).toBe(true);
+  });
+
+  it('a correct password resets the counter', async () => {
+    const { auth } = setup({ rateLimitMax: 3 });
+    const { user } = await auth.signup(ANA, '1.1.1.1');
+    expect(await auth.verifyPassword(user.id, 'bad-1')).toBe(false);
+    expect(await auth.verifyPassword(user.id, ANA.password)).toBe(true);
+    for (let i = 0; i < 3; i++) expect(await auth.verifyPassword(user.id, 'bad')).toBe(false);
+  });
+
+  it('deleteUser removes the account with its login sessions and extension tokens', async () => {
+    const { auth } = setup();
+    const signed = await auth.signup(ANA, '1.1.1.1');
+    const ext = auth.issueExtensionToken(signed.user.id);
+    expect(auth.accountOf(signed.user.id)).toMatchObject({ email: ANA.email, name: 'Ana' });
+    expect(auth.deleteUser(signed.user.id)).toBe(true);
+    expect(auth.accountOf(signed.user.id)).toBeNull();
+    expect(auth.userFromSession(signed.sessionToken)).toBeNull();
+    expect(() => auth.verifyExtensionToken(ext.token)).toThrow(AuthError);
+    await expectAuthError(auth.login({ email: ANA.email, password: ANA.password }, '2.2.2.2'), 401, 'INVALID_CREDENTIALS');
+    expect(auth.deleteUser(signed.user.id)).toBe(false);
+  });
+});

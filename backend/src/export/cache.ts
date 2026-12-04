@@ -79,6 +79,11 @@ export class ExportCache {
     }
   }
 
+  /** Drops every entry of the session (the meeting was deleted). */
+  evictSession(sessionId: string): void {
+    for (const [key, e] of [...this.map]) if (e.sessionId === sessionId) this.delete(key);
+  }
+
   private delete(key: string): void {
     const e = this.map.get(key);
     if (!e) return;
