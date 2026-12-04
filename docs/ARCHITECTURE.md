@@ -2947,8 +2947,10 @@ caller, never from the cursor, so a cursor from another user reveals nothing.
 (401/404 rules of §17.5). Mutating-route rules of §17.5: `Content-Type: application/json` (415), body ≤ 4 KB (413),
 allowed `Origin` (403). Body: an object with exactly the key `title` (else 400). `title`: `null` (clear) or a string;
 NFC; every `\p{Cc}` control character (incl. line breaks) is rejected **before** whitespace collapse → 400; every
-`\p{Cf}` format character is rejected → 400 except U+200C (ZWNJ) and U+200D (ZWJ), which Persian and Indic scripts need
-(this covers the bidi controls U+202A–U+202E and U+2066–U+2069); whitespace runs collapse to one space; trimmed; length 1–`MAX_SESSION_TITLE_LENGTH` (120) code points
+`\p{Cf}` format character is rejected → 400 except U+200C (ZWNJ) and U+200D (ZWJ), which Persian and Indic scripts need,
+and the emoji tag characters U+E0020–U+E007F, which are allowed only inside a valid emoji tag sequence (U+1F3F4 + tag
+characters + terminating U+E007F, e.g. the England flag). Lone or unterminated tag characters → 400. This covers the
+bidi controls U+202A–U+202E and U+2066–U+2069; whitespace runs collapse to one space; trimmed; length 1–`MAX_SESSION_TITLE_LENGTH` (120) code points
 (`backend/src/meetings/title.ts`, api, pure). Allowed in any session state, live included. Same value again → 200
 without a write.
 
@@ -2975,6 +2977,11 @@ another user's id); `requireAllowedOrigin` (403). Works in both storage modes. S
    deletion is the user's request, the importer's "never modify" rule is about importing.
 7. **Rows:** `repository.deleteSession(id)` (db mode; one transaction; the `legacy_imports` row stays, so nothing is
    re-imported). Last, so the meeting stays reachable until everything before it succeeded.
+8. **Cleanup once more:** after the rows are gone, steps 2–5 (related rows and export-cache eviction) run again. The
+   pass is idempotent; a failure there is only logged, not rethrown.
+9. **Store state:** `SessionStore.forget(id)` is called by `SessionManager.forget` and on eviction. It clears the
+   per-session store state (`initFailed`, dirty), so a deleted meeting cannot be recreated by a late write. Init-failed
+   recovery is attempted on every write and logged once per outage.
 
 Each failing step is logged as `meeting deletion step failed {sessionId, step, errName}` and rethrown (→ 500
 `INTERNAL_ERROR`, retryable). The meeting stays reachable and a repeated DELETE finishes the job.
@@ -2993,6 +3000,8 @@ DELETE → 404 (same as unknown).
   as login (key `email:<email>`) → 429 `RATE_LIMITED` with `Retry-After`. Wrong password → **403
   `INVALID_CREDENTIALS`** "Password is incorrect." (403, not 401: the web app treats any 401 as "logged out", §14.8).
 - `STORAGE_BACKEND=files` → 503 (above).
+- **Single-flight.** A second concurrent `DELETE /api/account` for the same user gets **409 `INVALID_STATE`** "Account
+  deletion already in progress." It is checked before the password check, and the first request's block is untouched.
 - Order: (1) password check (429/403, above); (2) `SessionManager.blockUser(userId)`; (3) live check over the
   in-memory sessions by `ownerId` **and** over the DB ids of the user. Any live session → unblock, **409
   `INVALID_STATE`** "End your running meeting first.", nothing changed, sockets stay open; (4) close the user's
