@@ -258,7 +258,7 @@ describe('export jobs', () => {
 
 describe('WebSocket push of job updates', () => {
   it('reaches the owner\'s v3 socket, not the owner\'s v2 socket and not another user', async () => {
-    const full = { MOCK_MODE: 'true', LIVE_NOTES: 'false' };
+    const full = { MOCK_MODE: 'true', LIVE_NOTES: 'false', USER_SESSION_LIMIT: '5' };
     h = await bootIntegrations(full, createSpeechServices(full));
     const ana = await signup(h.app.url, 'Ana', 'ana@example.com');
     const bob = await signup(h.app.url, 'Bob', 'bob@example.com');

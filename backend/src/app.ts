@@ -26,6 +26,8 @@ import { MeetingDeletion } from './meetings/deletion';
 import type { MeetingRepository } from './meetings/repository';
 import { MetricsRegistry } from './metrics/registry';
 import type { HealthProbe } from './metrics/types';
+import { UsageLedger } from './usage/ledger';
+import type { UsagePrices } from './usage/prices';
 import { SessionManager } from './session/session-manager';
 import { createSessionStorage } from './storage/factory';
 import { loadSpeechServices } from './services';
@@ -63,6 +65,10 @@ export interface CreateAppOptions {
   meetingRepository?: MeetingRepository;
   /** Test-only clock of the retention job (fake timers). Never from env. */
   meetingsClock?: RetentionClock;
+  /** Test-only clock of the usage ledger (fake UTC days). Never from env. */
+  usageClock?: { now(): number };
+  /** Test-only price table of the usage ledger. Never from env. */
+  usagePrices?: UsagePrices;
 }
 
 export interface AppHandle {
@@ -111,7 +117,22 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     hooks: { onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure() },
   });
   const store = storage.store;
-  const sessions: SessionManager = new SessionManager({ config, services, log, store, onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
+  const usage = new UsageLedger({
+    db,
+    log: log.child({ component: 'usage' }),
+    dailyCostLimitUsd: config.dailyCostLimitUsd,
+    sttModel: options.env.SONIOX_STT_MODEL?.trim() || 'stt-rt-v6',
+    mock: {
+      stt: services.modes.stt.mode === 'mock',
+      translation: services.modes.translator.mode === 'mock',
+      notes: services.modes.notes.mode === 'mock',
+      liveNotes: services.modes.liveNotes.mode === 'mock',
+    },
+    ...(options.usageClock ? { clock: options.usageClock } : {}),
+    ...(options.usagePrices ? { prices: options.usagePrices } : {}),
+  });
+  metrics.bind({ cost: () => usage.costSnapshot() });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -128,6 +149,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       extensionTokenTtlMs: config.extensionTokenTtlMs,
       rateLimitMax: config.loginRateLimitMax,
       rateLimitIpMax: config.loginRateLimitIpMax,
+      pairingRateLimitIpMax: config.pairingRateLimitIpMax,
       rateLimitWindowMs: config.loginRateLimitWindowMs,
     },
   });
@@ -171,6 +193,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         deletion: meetingDeletion,
         auth,
         integrations,
+        usage,
         closeUserSockets: (userId) => void gateway.closeUser(userId, 'account deleted'),
         log: log.child({ component: 'account' }),
       })
@@ -190,7 +213,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     }
   }
-  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, metrics, health, startedAtMs: Date.now() };
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
@@ -241,6 +264,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   }
 
   retention?.start();
+  usage.start();
   const port = (server.address() as AddressInfo).port;
   if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
   const host = config.host.includes(':') ? `[${config.host}]` : config.host;
@@ -267,6 +291,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      usage.close(); // final usage flush, after the last session ended
       metrics.close();
       db.close();
     })();

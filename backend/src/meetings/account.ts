@@ -1,4 +1,4 @@
-import type { AccountExportFile, AccountExportSession, IntegrationProvider } from '@p01/shared';
+import type { AccountExportFile, AccountExportSession, AccountUsageRecord, IntegrationProvider } from '@p01/shared';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
 import type { MeetingDeletion } from './deletion';
@@ -38,6 +38,8 @@ export interface AccountServiceDeps {
     list(userId: string): { providers: Array<{ provider: IntegrationProvider; status: string }> };
     disconnect(userId: string, provider: IntegrationProvider): Promise<void>;
   };
+  /** Usage records of the account for the export (ARCHITECTURE §21.7). Absent: the export has no `usage` key. */
+  usage?: { recordsOf(userId: string): AccountUsageRecord[] };
   /** Closes the user's WebSocket connections (code 1008). */
   closeUserSockets: (userId: string) => void;
   log: Logger;
@@ -168,7 +170,7 @@ export class AccountService {
         await out((count > 0 ? ',' : '') + JSON.stringify(toExportSession(view, meta?.title ?? null, meta?.customTitle ?? false)));
         count++;
       }
-      await out(']}');
+      await out(d.usage ? `],"usage":${JSON.stringify(d.usage.recordsOf(userId))}}` : ']}');
       d.log.info('account exported', { userId, sessions: count, bytes, durationMs: this.now() - started });
       return { sessions: count, bytes };
     } finally {

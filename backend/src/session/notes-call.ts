@@ -5,6 +5,15 @@ import type { Logger } from '../log';
 export type NotesCallKind = 'live' | 'final' | 'translation';
 export type NotesOutcome<T> = { ok: true; value: T } | { ok: false; error: ErrorInfo };
 
+export interface NotesCallEvent {
+  kind: NotesCallKind;
+  model: string;
+  /** Tokens reported by the provider; null when it reported none (failed or cancelled calls). */
+  usage: NotesUsage | null;
+  /** Error code of a failed call, null on success. */
+  error: ErrorCode | null;
+}
+
 /** Running totals of one session, for the cost log at the end (numbers only). */
 export class NotesUsageTotals {
   liveCalls = 0;
@@ -12,14 +21,21 @@ export class NotesUsageTotals {
   translationCalls = 0;
   inputTokens = 0;
   outputTokens = 0;
+  /** Set by the session: usage ledger and metrics see every call (also after the meeting ended). */
+  observer?: (event: NotesCallEvent) => void;
 
-  add(kind: NotesCallKind, usage: NotesUsage | null): void {
+  add(kind: NotesCallKind, usage: NotesUsage | null, model = '', error: ErrorCode | null = null): void {
     if (kind === 'live') this.liveCalls++;
     else if (kind === 'final') this.finalCalls++;
     else this.translationCalls++;
     if (usage) {
       this.inputTokens += usage.inputTokens;
       this.outputTokens += usage.outputTokens;
+    }
+    try {
+      this.observer?.({ kind, model, usage, error });
+    } catch {
+      /* bookkeeping must never break a notes call */
     }
   }
 }
@@ -87,7 +103,7 @@ export async function runNotesCall<T>(
     cancel?.removeEventListener('abort', onCancel);
   }
 
-  totals.add(kind, usage);
+  totals.add(kind, usage, model, outcome.ok ? null : outcome.error.code);
   const u = usage as NotesUsage | null;
   log.info('notes call', {
     kind,
