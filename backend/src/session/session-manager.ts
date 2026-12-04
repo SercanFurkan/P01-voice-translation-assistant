@@ -33,12 +33,47 @@ export class SessionManager {
   private readonly opening = new Map<SessionId, Promise<void>>();
   private readonly restoring = new Map<SessionId, Promise<Session | null>>();
   private readonly evictionTimers = new Map<SessionId, NodeJS.Timeout>();
+  /** Ids of meetings being deleted: a restore already in flight drops its result instead of re-adding them. */
+  private readonly forgotten = new Set<SessionId>();
   private shuttingDown = false;
 
   constructor(private readonly deps: SessionManagerDeps) {}
 
   get(id: SessionId): Session | undefined {
     return this.sessions.get(id);
+  }
+
+  /** Ids of the sessions held in memory (any state). Used by the past-meetings list to report live states. */
+  loadedIds(): Set<SessionId> {
+    return new Set(this.sessions.keys());
+  }
+
+  /**
+   * Prepare the deletion of a meeting (ARCHITECTURE §20.11). Returns 'live' (and changes nothing) while the
+   * in-memory session is active, detached or ending. Otherwise disposes the in-memory session (aborting running
+   * notes calls), clears its eviction timer, drops it from the map and makes a restore in flight discard its result.
+   */
+  async forget(id: SessionId): Promise<'live' | 'ok'> {
+    const session = this.sessions.get(id);
+    if (session && !session.hasEnded) return 'live';
+    const opening = this.opening.get(id);
+    if (opening) return 'live';
+    const timer = this.evictionTimers.get(id);
+    if (timer) clearTimeout(timer);
+    this.evictionTimers.delete(id);
+    this.sessions.delete(id);
+    // From now on no restore may re-add the session, until the caller calls unforget (success or failure).
+    this.forgotten.add(id);
+    const inFlight = this.restoring.get(id);
+    if (inFlight) await inFlight.catch(() => null);
+    this.sessions.delete(id); // a restore that finished just before the flag was set
+    await session?.dispose();
+    return 'ok';
+  }
+
+  /** Ends the protection of {@link forget}; call it when the deletion is over (also when it failed). */
+  unforget(id: SessionId): void {
+    this.forgotten.delete(id);
   }
 
   /** Live session or one rebuilt from disk; null if unknown. */
@@ -107,13 +142,14 @@ export class SessionManager {
    * like any ended session. Null if unknown or still running in another process.
    */
   private async getOrRestore(id: SessionId): Promise<Session | null> {
+    if (this.forgotten.has(id)) return null;
     const live = this.sessions.get(id);
     if (live) return live;
     const pending = this.restoring.get(id);
     if (pending) return pending;
     const job = (async () => {
       const view = await this.deps.store.load(id);
-      if (!view || this.shuttingDown) return null;
+      if (!view || this.shuttingDown || this.forgotten.has(id)) return null;
       const again = this.sessions.get(id);
       if (again) return again;
       const session = Session.restore(view, this.deps);

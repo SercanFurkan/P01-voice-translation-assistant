@@ -97,6 +97,11 @@ export class ShareService {
     return this.emailLog!.check(userId, sessionId);
   }
 
+  /** Deletes the delivery records of a meeting (ARCHITECTURE §20.11). Messages already delivered stay where they are. */
+  deleteDeliveriesForSession(sessionId: string): number {
+    return Number(this.options.db.prepare('DELETE FROM share_deliveries WHERE session_id = ?').run(sessionId).changes);
+  }
+
   /** Public link of a session in the web app (`PUBLIC_BASE_URL`, else the local server). */
   sessionUrl(sessionId: string): string {
     const { config } = this.options;
