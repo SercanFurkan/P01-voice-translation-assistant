@@ -4,6 +4,7 @@ import type { AppConfig } from './config';
 import type { IntegrationService } from './integrations/service';
 import type { ExportService } from './export/service';
 import type { Logger } from './log';
+import type { HealthProbe, MetricsSink, MetricsSource } from './metrics/types';
 import type { ShareService } from './share/service';
 import type { AccountService } from './meetings/account';
 import type { MeetingDeletion } from './meetings/deletion';
@@ -31,6 +32,10 @@ export interface AppContext {
   integrations: IntegrationService;
   /** Email, Slack and webhook sharing (§19). */
   share: ShareService;
+  /** Counters and gauges (§21.9): read by /api/metrics, written by sessions, gateway and routes. */
+  metrics: MetricsSource & MetricsSink;
+  /** Inputs of /readyz (§21.10). */
+  health: HealthProbe;
   /** Date.now() at process/app start. */
   startedAtMs: number;
 }

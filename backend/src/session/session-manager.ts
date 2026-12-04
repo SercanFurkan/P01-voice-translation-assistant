@@ -234,6 +234,15 @@ export class SessionManager {
     return n;
   }
 
+  /** Gauges for the metrics snapshot: in-memory sessions by running state. */
+  stateCounts(): { active: number; detached: number; ending: number } {
+    const counts = { active: 0, detached: 0, ending: 0 };
+    for (const s of this.sessions.values()) {
+      if (s.state === 'active' || s.state === 'detached' || s.state === 'ending') counts[s.state]++;
+    }
+    return counts;
+  }
+
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
   async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
     this.requireRunning();

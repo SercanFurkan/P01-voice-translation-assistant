@@ -24,6 +24,8 @@ import { RetentionJob, type RetentionClock } from './meetings/retention';
 import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
 import type { MeetingRepository } from './meetings/repository';
+import { MetricsRegistry } from './metrics/registry';
+import type { HealthProbe } from './metrics/types';
 import { SessionManager } from './session/session-manager';
 import { createSessionStorage } from './storage/factory';
 import { loadSpeechServices } from './services';
@@ -90,6 +92,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const services = options.services ?? (loadSpeechServices(options.env));
 
   const db = openDatabase(config.databasePath);
+  const metrics = new MetricsRegistry();
+  const health: HealthProbe & { draining: boolean } = {
+    draining: false,
+    databaseOk: () => {
+      try {
+        db.prepare('SELECT 1').get();
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  };
   const storage = createSessionStorage({
     config,
     db,
@@ -176,7 +190,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     }
   }
-  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, startedAtMs: Date.now() };
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, metrics, health, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
@@ -187,6 +201,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
 
   const gateway = new WsGateway(context, options.wsHeartbeat ? { heartbeat: options.wsHeartbeat } : {});
   gateway.attach(server);
+  metrics.bind({ sessions: () => sessions.stateCounts(), wsConnections: () => gateway.connectionCount });
   integrations.jobs = new ExportJobRunner({
     service: integrations,
     log: log.child({ component: 'export-jobs' }),
@@ -220,6 +235,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     });
   } catch (err) {
+    metrics.close();
     db.close();
     throw err;
   }
@@ -251,6 +267,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         server.close(() => resolve());
         server.closeAllConnections();
       });
+      metrics.close();
       db.close();
     })();
     return closing;
