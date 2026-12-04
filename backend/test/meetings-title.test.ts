@@ -36,6 +36,9 @@ describe('normalizeTitle', () => {
     const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
     expect(normalizeTitle(`${england} final`)).toEqual({ ok: true, title: `${england} final` });
     expect(normalizeTitle('ab\u{E0001}cd')).toMatchObject({ ok: false }); // LANGUAGE TAG is below the allowed range
+    expect(normalizeTitle('ab\u{E0067}cd')).toMatchObject({ ok: false }); // lone tag character
+    expect(normalizeTitle('\u{1F3F4}\u{E0067}\u{E0062}')).toMatchObject({ ok: false }); // not terminated by U+E007F
+    expect(normalizeTitle('\u{E0067}\u{E007F} x')).toMatchObject({ ok: false }); // tags without the black flag
   });
 
   it('rejects empty and whitespace-only', () => {

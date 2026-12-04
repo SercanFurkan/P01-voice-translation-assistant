@@ -69,7 +69,6 @@ export class AccountService {
    * continues where it stopped (what is already gone is simply not there).
    */
   async deleteAccount(userId: string, password: string): Promise<DeleteAccountResult> {
-    const d = this.deps;
     if (this.deleting.has(userId)) return { ok: false, reason: 'in_progress' };
     this.deleting.add(userId); // single-flight per user, taken before the first await
     try {

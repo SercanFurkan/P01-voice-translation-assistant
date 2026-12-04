@@ -112,11 +112,11 @@ export class FileSessionStore implements SessionStore {
     return join(this.dataDir, 'sessions', id);
   }
 
-  /** True if an earlier write for this session failed (call {@link rewriteSegments} to repair). */
   forget(id: SessionId): void {
     this.dirty.delete(id);
   }
 
+  /** True if an earlier write for this session failed (call {@link rewriteSegments} to repair). */
   isDirty(id: SessionId): boolean {
     return this.dirty.has(id);
   }
