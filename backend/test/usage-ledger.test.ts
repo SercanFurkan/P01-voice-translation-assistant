@@ -221,6 +221,61 @@ describe('UsageLedger', () => {
     expect(msUntilUtcMidnight(Date.UTC(2026, 11, 5, 0, 0, 0))).toBe(DAY);
   });
 
+  describe('deleted accounts (K1)', () => {
+    const deleteUser = (db: DatabaseSync, id: string) => db.prepare('DELETE FROM users WHERE id = ?').run(id);
+
+    it('forgetUser flushes first, then later deltas are written as anonymous', () => {
+      const { db, ledger } = setup();
+      const m = ledger.meter('s1', 'u1', T0, true);
+      m.addAudioMs(1000);
+      ledger.forgetUser('u1');
+      expect(one(db, 'SELECT * FROM usage_user_days')).toMatchObject({ user_id: 'u1', stt_audio_ms: 1000 });
+      deleteUser(db, 'u1');
+      m.addAudioMs(500);
+      ledger.flush();
+      expect(one(db, 'SELECT user_id, stt_audio_ms AS a FROM usage_sessions')).toMatchObject({ user_id: null, a: 1500 });
+      expect(one(db, 'SELECT stt_audio_ms AS a FROM usage_global_days').a).toBe(1500);
+      expect(ledger.userMinutesToday('u1')).toBe(0);
+    });
+
+    it('a meter that still names a deleted user never blocks the flush of others (guarded SQL)', () => {
+      const { db, ledger, logs } = setup();
+      ledger.meter('gone', 'u1', T0, true).addAudioMs(1000);
+      ledger.meter('other', 'u2', T0, true).addAudioMs(2000);
+      deleteUser(db, 'u1'); // without forgetUser: the guard must hold
+      ledger.flush();
+      ledger.flush();
+      expect(one(db, "SELECT user_id FROM usage_sessions WHERE session_id = 'gone'").user_id).toBeNull();
+      expect(one(db, "SELECT stt_audio_ms AS a FROM usage_sessions WHERE session_id = 'other'").a).toBe(2000);
+      expect(db.prepare('SELECT user_id FROM usage_user_days').all().map((r) => r.user_id)).toEqual(['u2']);
+      expect(one(db, 'SELECT stt_audio_ms AS a, sessions FROM usage_global_days')).toMatchObject({ a: 3000, sessions: 2 });
+      expect(logs.filter((l) => l.level === 'warn')).toHaveLength(0);
+    });
+
+    it('a record that fails alone is skipped, the rest and the global day are still written', () => {
+      const { db, ledger } = setup();
+      db.exec('CREATE TRIGGER boom BEFORE INSERT ON usage_sessions WHEN NEW.session_id = \'bad\' BEGIN SELECT RAISE(ABORT, \'boom\'); END');
+      ledger.meter('bad', 'u1', T0, true).addAudioMs(1000);
+      ledger.meter('good', 'u2', T0, true).addAudioMs(2000);
+      expect(() => ledger.flush()).not.toThrow();
+      expect(db.prepare('SELECT session_id FROM usage_sessions').all().map((r) => r.session_id)).toEqual(['good']);
+      expect(one(db, 'SELECT stt_audio_ms AS a FROM usage_global_days').a).toBe(3000);
+      ledger.meter('good', 'u2', T0).addAudioMs(1);
+      ledger.flush();
+      expect(one(db, "SELECT stt_audio_ms AS a FROM usage_sessions WHERE session_id = 'good'").a).toBe(2001);
+    });
+  });
+
+  describe('estimates for unreported notes calls (m1)', () => {
+    it('uses the estimate and flags the row when the call reported nothing', () => {
+      const { db, ledger } = setup();
+      const m = ledger.meter('s1', null, T0, true);
+      m.addNotes('final', 'claude-sonnet-5-5', null, { inputTokens: 1000, outputTokens: 0 });
+      ledger.flush();
+      expect(one(db, 'SELECT * FROM usage_sessions')).toMatchObject({ notes_final_calls: 1, notes_input_tokens: 1000, translation_estimated: 1, cost_micro_usd: 2000 });
+    });
+  });
+
   describe('alerts', () => {
     it('logs the 80% warn and the 100% error once per UTC day', () => {
       const t = { v: T0 };

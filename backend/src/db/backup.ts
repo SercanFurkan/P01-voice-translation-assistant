@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -35,6 +35,10 @@ const COUNT_TABLES = ['users', 'sessions', 'segments', 'usage_sessions'] as cons
  */
 export function verifyDatabase(path: string): VerifyResult {
   const result: VerifyResult = { ok: false, schema: null, counts: {}, problems: [] };
+  if (!existsSync(path)) {
+    result.problems.push('file not found');
+    return result;
+  }
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(path);
@@ -127,6 +131,12 @@ export function takeBackup(options: BackupOptions): BackupResult {
   if (!verified.ok) {
     rmSync(tmpPath, { force: true });
     throw new BackupError(`verification failed (${verified.problems.join(', ')})`);
+  }
+  const fd = openSync(tmpPath, 'r');
+  try {
+    fsyncSync(fd); // the bytes are on disk before the name appears
+  } finally {
+    closeSync(fd);
   }
   renameSync(tmpPath, finalPath);
   chmodSync(finalPath, 0o600);

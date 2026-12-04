@@ -39,7 +39,7 @@ export interface AccountServiceDeps {
     disconnect(userId: string, provider: IntegrationProvider): Promise<void>;
   };
   /** Usage records of the account for the export (ARCHITECTURE §21.7). Absent: the export has no `usage` key. */
-  usage?: { recordsOf(userId: string): AccountUsageRecord[] };
+  usage?: { recordsOf(userId: string): AccountUsageRecord[]; forgetUser(userId: string): void };
   /** Closes the user's WebSocket connections (code 1008). */
   closeUserSockets: (userId: string) => void;
   log: Logger;
@@ -97,6 +97,7 @@ export class AccountService {
       // Re-check right before the row goes: sockets that connected during the revocations are closed again.
       if (this.hasLiveMeeting(userId)) return { ok: false, reason: 'live_meeting' };
       d.closeUserSockets(userId);
+      d.usage?.forgetUser(userId); // flush and anonymize the meters before the user row (and its foreign keys) go
       d.auth.deleteUser(userId);
       done = true;
       d.log.info('account deleted', { userId, sessions: ids.length });

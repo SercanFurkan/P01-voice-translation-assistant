@@ -8,6 +8,7 @@ import { ConfigError, loadDotEnv, parseConfig } from '../config';
 import { BackupError, takeBackup } from '../db/backup';
 
 function main(): number {
+  process.umask(0o077); // new folders and files are private from the first byte
   try {
     loadDotEnv();
     const config = parseConfig(process.env);

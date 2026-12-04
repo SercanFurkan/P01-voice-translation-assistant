@@ -22,6 +22,8 @@ export interface SessionManagerDeps {
   /** Usage and cost records, minute limit and cost guard (ARCHITECTURE §21.6-21.8). Without it only the session limits apply. */
   usage?: UsageLedger;
   metrics?: MetricsSink;
+  /** True once the process drains (SIGTERM): no new sessions. */
+  isDraining?: () => boolean;
   /** Clock for retryAfterMs (tests). Default Date.now. */
   now?: () => number;
 }
@@ -251,6 +253,7 @@ export class SessionManager {
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
   async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
     this.requireRunning();
+    if (this.deps.isDraining?.()) throw new AppError('INVALID_STATE', 'The server is shutting down.', true);
     if (ownerId !== null && this.blockedUsers.has(ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     this.checkLimits(ownerId);
     const session = new Session(input, sink, this.deps);

@@ -14,7 +14,8 @@ export interface UsageMeter {
   addAudioMs(ms: number): void;
   /** usage null: the estimate is used and the row is flagged translation_estimated. */
   addTranslation(model: string, usage: NotesUsage | null, estimate: NotesUsage): void;
-  addNotes(kind: 'live' | 'final' | 'translation', model: string, usage: NotesUsage | null): void;
+  /** usage null: `estimate` (when given) is used and the row is flagged estimated; without it the call counts 0 tokens. */
+  addNotes(kind: 'live' | 'final' | 'translation', model: string, usage: NotesUsage | null, estimate?: NotesUsage): void;
   /** Running totals of this process for the session (end-of-session log line). */
   totals(): { sttAudioMs: number; translationTokens: number; costUsd: number };
 }
@@ -118,7 +119,7 @@ export class UsageLedger {
     const meter: UsageMeter = {
       addAudioMs: (ms) => this.addAudio(state, ms),
       addTranslation: (model, usage, estimate) => this.addTranslation(state, model, usage, estimate),
-      addNotes: (kind, model, usage) => this.addNotes(state, kind, model, usage),
+      addNotes: (kind, model, usage, estimate) => this.addNotes(state, kind, model, usage, estimate),
       totals: () => ({ sttAudioMs: state.totalAudioMs, translationTokens: state.totalTokens, costUsd: state.totalMicro / 1e6 }),
     };
     this.meters.set(sessionId, { state, meter });
@@ -182,6 +183,19 @@ export class UsageLedger {
       limitReached: limit !== null && estimate >= limit,
       sttMinutesToday: this.sttMinutesToday(),
     };
+  }
+
+  /**
+   * The account is about to be deleted: write what is pending, then detach the user's meters so later deltas are
+   * recorded as anonymous (a deleted user id must never reach an INSERT).
+   */
+  forgetUser(userId: string): void {
+    try {
+      this.flushPending();
+    } catch (err) {
+      this.log.warn('usage flush failed', { err });
+    }
+    for (const { state } of this.meters.values()) if (state.ownerId === userId) state.ownerId = null;
   }
 
   /** The session is gone from memory: its meter is dropped after the next flush. */
@@ -301,13 +315,14 @@ export class UsageLedger {
     this.addCost(state, this.opts.mock.translation ? 0 : this.llmCost(model, used));
   }
 
-  private addNotes(state: MeterState, kind: 'live' | 'final' | 'translation', model: string, usage: NotesUsage | null): void {
+  private addNotes(state: MeterState, kind: 'live' | 'final' | 'translation', model: string, usage: NotesUsage | null, estimate?: NotesUsage): void {
     this.rollDay();
     const p = state.pending;
+    if (usage === null && estimate) p.estimated = true; // failed, aborted or unreported calls are still paid for
     if (kind === 'live') p.notesLive++;
     else if (kind === 'final') p.notesFinal++;
     else p.notesTranslation++;
-    const used = usage ?? { inputTokens: 0, outputTokens: 0 };
+    const used = usage ?? estimate ?? { inputTokens: 0, outputTokens: 0 };
     p.notesIn += used.inputTokens;
     p.notesOut += used.outputTokens;
     const mock = kind === 'live' ? this.opts.mock.liveNotes : kind === 'final' ? this.opts.mock.notes : this.opts.mock.translation;
@@ -352,7 +367,7 @@ export class UsageLedger {
       `INSERT INTO usage_sessions (session_id, user_id, day, started_at_ms, updated_at_ms, stt_model, stt_audio_ms,
          translation_calls, translation_input_tokens, translation_output_tokens, translation_estimated,
          notes_live_calls, notes_final_calls, notes_translation_calls, notes_input_tokens, notes_output_tokens, cost_micro_usd)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, (SELECT id FROM users WHERE id = ?), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(session_id) DO UPDATE SET
          updated_at_ms = excluded.updated_at_ms,
          stt_audio_ms = stt_audio_ms + excluded.stt_audio_ms,
@@ -367,8 +382,10 @@ export class UsageLedger {
          notes_output_tokens = notes_output_tokens + excluded.notes_output_tokens,
          cost_micro_usd = cost_micro_usd + excluded.cost_micro_usd`,
     );
+    // Only for users that still exist: a deleted account must not block the flush (foreign key).
     const addUserDay = this.db.prepare(
-      `INSERT INTO usage_user_days (user_id, day, stt_audio_ms, cost_micro_usd) VALUES (?, ?, ?, ?)
+      `INSERT INTO usage_user_days (user_id, day, stt_audio_ms, cost_micro_usd)
+       SELECT ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users WHERE id = ?)
        ON CONFLICT(user_id, day) DO UPDATE SET stt_audio_ms = stt_audio_ms + excluded.stt_audio_ms,
          cost_micro_usd = cost_micro_usd + excluded.cost_micro_usd`,
     );
@@ -377,36 +394,37 @@ export class UsageLedger {
        ON CONFLICT(day) DO UPDATE SET stt_audio_ms = stt_audio_ms + excluded.stt_audio_ms,
          cost_micro_usd = cost_micro_usd + excluded.cost_micro_usd, sessions = sessions + excluded.sessions`,
     );
-    const users = new Map<string, { audioMs: number; cost: number }>();
     let audioMs = 0;
     let cost = 0;
     let sessions = 0;
+    let failed = 0;
     this.db.exec('BEGIN');
     try {
       for (const s of dirty) {
         const p = s.pending;
-        upsertSession.run(
-          s.sessionId, s.ownerId, utcDay(s.startedAtMs), s.startedAtMs, now, s.sttModel, p.audioMs,
-          p.translationCalls, p.translationIn, p.translationOut, p.estimated ? 1 : 0,
-          p.notesLive, p.notesFinal, p.notesTranslation, p.notesIn, p.notesOut, p.costMicro,
-        );
+        // The global totals always get the delta. A record that fails alone is logged and dropped, never retried
+        // forever, so it cannot block the records of other sessions.
         audioMs += p.audioMs;
         cost += p.costMicro;
         if (s.countSession) sessions++;
-        if (s.ownerId !== null) {
-          const u = users.get(s.ownerId) ?? { audioMs: 0, cost: 0 };
-          u.audioMs += p.audioMs;
-          u.cost += p.costMicro;
-          users.set(s.ownerId, u);
+        try {
+          upsertSession.run(
+            s.sessionId, s.ownerId, utcDay(s.startedAtMs), s.startedAtMs, now, s.sttModel, p.audioMs,
+            p.translationCalls, p.translationIn, p.translationOut, p.estimated ? 1 : 0,
+            p.notesLive, p.notesFinal, p.notesTranslation, p.notesIn, p.notesOut, p.costMicro,
+          );
+          if (s.ownerId !== null) addUserDay.run(s.ownerId, day, p.audioMs, p.costMicro, s.ownerId);
+        } catch {
+          failed++;
         }
       }
-      for (const [userId, u] of users) addUserDay.run(userId, day, u.audioMs, u.cost);
       addGlobalDay.run(day, audioMs, cost, sessions);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
       throw err;
     }
+    if (failed > 0) this.log.warn('usage records skipped', { count: failed });
     for (const s of dirty) {
       s.pending = emptyDelta();
       s.countSession = false;

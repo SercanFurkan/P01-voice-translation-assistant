@@ -128,6 +128,14 @@ describe('verifyDatabase', () => {
     expect(verifyDatabase(bad).ok).toBe(false);
   });
 
+  it('does not create a missing file and reports it', () => {
+    const dir = makeTmpDir('p01-bak-');
+    const f = join(dir, 'missing.db');
+    const v = verifyDatabase(f);
+    expect(v).toMatchObject({ ok: false, problems: ['file not found'] });
+    expect(existsSync(f)).toBe(false);
+  });
+
   it('fails a file that is not a database and never throws', () => {
     const dir = makeTmpDir('p01-bak-');
     const f = join(dir, 'junk.db');
@@ -167,5 +175,7 @@ describe('CLIs', () => {
     writeFileSync(junk, 'garbage'.repeat(1000));
     expect(run('db-verify.ts', [junk], {}).status).toBe(1);
     expect(run('db-verify.ts', [], {}).status).toBe(2);
+    expect(run('db-verify.ts', [join(dir, 'nope.db')], {}).status).toBe(1);
+    expect(existsSync(join(dir, 'nope.db'))).toBe(false);
   });
 });

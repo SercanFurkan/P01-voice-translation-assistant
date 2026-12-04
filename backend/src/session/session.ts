@@ -34,7 +34,7 @@ import type { AppConfig } from '../config';
 import { AppError, errorInfo, toErrorInfo } from '../errors';
 import type { Logger } from '../log';
 import type { MetricsSink } from '../metrics/types';
-import { estimateTranslationUsage } from '../usage/prices';
+import { estimateTokens, estimateTranslationUsage } from '../usage/prices';
 import type { UsageLedger, UsageMeter } from '../usage/ledger';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
 import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
@@ -217,7 +217,7 @@ export class Session {
     this.sink = sink;
     this.log = deps.log.child({ sessionId: this.id });
     this.notesUsage.observer = (e) => {
-      this.meter()?.addNotes(e.kind, e.model, e.usage);
+      this.meter()?.addNotes(e.kind, e.model, e.usage, this.estimateNotesInput(e.kind));
       deps.metrics?.notesCall(e.kind, e.error === null);
       if (e.error !== null) deps.metrics?.error(e.error);
       if (this.disposed) deps.usage?.release(this.id);
@@ -302,6 +302,14 @@ export class Session {
   /* ------------------------------------------------------------------ */
   /* Lifecycle                                                           */
   /* ------------------------------------------------------------------ */
+
+  /** Input-only estimate for a notes call that reported no usage (failed, timed out or aborted calls cost money too). */
+  private estimateNotesInput(kind: 'live' | 'final' | 'translation'): NotesUsage {
+    if (kind === 'translation') return { inputTokens: 1500, outputTokens: 0 };
+    let tokens = 150;
+    for (const seg of this.segments) tokens += estimateTokens(seg.text);
+    return { inputTokens: tokens, outputTokens: 0 };
+  }
 
   /** Usage meter of this session (same object per id); null without a ledger. */
   private meter(isNew = false): UsageMeter | null {
@@ -719,8 +727,8 @@ export class Session {
     if (!plan || !this.isTranslationOpen(segment)) return;
     const startedAt = Date.now();
     let reported: NotesUsage | null = null;
+    const context = this.contextFor(segment);
     try {
-      const context = this.contextFor(segment);
       const result = await this.deps.services.translator.translate(
         {
           segmentId: segment.id,
@@ -764,6 +772,8 @@ export class Session {
         pipelineMs,
       });
     } catch (err) {
+      // A failed or aborted call may still have been billed for its input.
+      this.meter()?.addTranslation(this.deps.services.translator.model, reported, estimateTranslationUsage(segment.text, context.map((c) => c.text), ''));
       if (!this.isTranslationOpen(segment)) return;
       const error = toErrorInfo(err, 'TRANSLATION_FAILED', 'Translation failed.');
       this.failTranslation(segment, error);

@@ -64,7 +64,7 @@ describe('meetings migrations', () => {
     expect(match(db, '"merhaba"*')).toBe(1);
     db.prepare("DELETE FROM search_docs WHERE session_id = 'a'").run();
     expect(match(db, '"merhaba"*')).toBe(0);
-    db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+    db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
     db.close();
   });
 
@@ -90,7 +90,7 @@ describe('meetings migrations', () => {
       expect(count(db, t), t).toBe(0);
     }
     expect(match(db, '"istanbul"*')).toBe(0);
-    db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+    db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
     db.close();
   });
 

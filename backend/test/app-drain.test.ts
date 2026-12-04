@@ -35,6 +35,50 @@ describe('security headers on every response', () => {
     }
   });
 
+  it('an export download (attachment) and a 405 carry the api header set', async () => {
+    h = await bootUsage({ accounts: false });
+    const a = await startSession(h, null);
+    await speak(h, a.sink);
+    await a.session.end('user');
+    await a.session.settled();
+    const download = await fetch(`${h.app.url}/api/sessions/${a.session.id}/transcript?format=md`);
+    expect(download.status).toBe(200);
+    expect(download.headers.get('content-disposition')).toMatch(/^attachment/);
+    const notAllowed = await fetch(`${h.app.url}/api/health`, { method: 'DELETE' });
+    expect(notAllowed.status).toBe(405);
+    for (const res of [download, notAllowed]) {
+      expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(res.headers.get('x-frame-options')).toBe('DENY');
+      expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+      expect(res.headers.get('content-security-policy')).toContain("default-src 'none'");
+    }
+  });
+
+  it('source maps are 404 in production and served otherwise', async () => {
+    const { mkdirSync, writeFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const { makeTmpDir } = await import('./helpers/tmp');
+    const { startApp } = await import('../src/app');
+    const { silentLogger } = await import('../src/log');
+    const { createFakeServices } = await import('./helpers/fake-services');
+    const dist = makeTmpDir('p01-dist-');
+    mkdirSync(join(dist, 'assets'));
+    writeFileSync(join(dist, 'index.html'), '<!doctype html>');
+    writeFileSync(join(dist, 'assets', 'app.js.map'), '{"version":3}');
+    const prod = {
+      NODE_ENV: 'production', MOCK_MODE: 'false', AUTH_REQUIRED: 'true', PUBLIC_BASE_URL: 'https://minuvo.example', TRUST_PROXY: 'loopback',
+      DAILY_COST_LIMIT_USD: '50', SONIOX_API_KEY: 'k'.repeat(20), ANTHROPIC_API_KEY: 'k'.repeat(20), ALLOWED_ORIGINS: 'https://minuvo.example', LOG_LEVEL: 'info',
+    };
+    for (const [env, expected] of [[prod, 404], [{ MOCK_MODE: 'true' }, 200]] as const) {
+      const app = await startApp({ env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), ...env }, services: createFakeServices(), logger: silentLogger, frontendDistDir: dist });
+      try {
+        expect((await fetch(`${app.url}/assets/app.js.map`)).status).toBe(expected);
+      } finally {
+        await app.close();
+      }
+    }
+  });
+
   it('static files get the html and asset sets', async () => {
     const { mkdirSync, writeFileSync } = await import('node:fs');
     const { join } = await import('node:path');
@@ -107,6 +151,12 @@ describe('drain and shutdown', () => {
       raw.close();
     }
     h = undefined;
+  });
+
+  it('refuses new sessions while draining, with the shutdown error', async () => {
+    h = await bootUsage({ accounts: false });
+    h.app.beginDrain();
+    await expect(startSession(h, null)).rejects.toMatchObject({ code: 'INVALID_STATE', message: 'The server is shutting down.', retryable: true });
   });
 
   it('logs the production warnings once at startup', async () => {

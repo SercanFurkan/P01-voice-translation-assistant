@@ -144,6 +144,68 @@ describe('usage recording', () => {
   });
 });
 
+describe('failed calls are still billed (estimate)', () => {
+  it('a failed translation and a failed notes call count their estimated input and flag the row', async () => {
+    const h = await boot();
+    h.translator.translate = async () => {
+      throw Object.assign(new Error('x'), { code: 'TRANSLATION_FAILED', retryable: true });
+    };
+    h.notes.impl = async () => {
+      throw Object.assign(new Error('x'), { code: 'NOTES_FAILED', retryable: true });
+    };
+    const a = await startSession(h, h.accounts.ana!);
+    h.stt.current.final('Merhaba dunya', 'tr', 0, 1000);
+    await tick(50);
+    await a.session.end('user');
+    await a.session.settled();
+    const row = session(h, a.session.id);
+    expect(row).toMatchObject({ translation_calls: 1, translation_input_tokens: 150 + 5, translation_output_tokens: 0, translation_estimated: 1, notes_final_calls: 1 });
+    expect(Number(row.notes_input_tokens)).toBe(150 + 5);
+    expect(Number(row.cost_micro_usd)).toBeGreaterThan(0);
+  });
+});
+
+describe('account deletion (K1)', () => {
+  it('end meeting, delete account within the flush window: nothing is lost, nobody is blocked', async () => {
+    const h = await boot();
+    const ana = h.accounts.ana!;
+    const bob = h.accounts.bob!;
+    const a = await startSession(h, ana);
+    a.session.writeAudio(audio(3000));
+    await a.session.end('user');
+    await a.session.settled();
+    const b = await startSession(h, bob);
+    b.session.writeAudio(audio(5000));
+    const res = await fetch(`${h.app.url}/api/account`, {
+      method: 'DELETE',
+      headers: { 'Content-Type': 'application/json', Cookie: ana.cookie },
+      body: JSON.stringify({ password: 'password-123' }),
+    });
+    expect(res.status).toBe(204);
+    b.session.writeAudio(audio(1000));
+    h.app.context.usage.flush();
+    h.app.context.usage.flush();
+    const mine = session(h, a.session.id);
+    expect(mine).toMatchObject({ user_id: null, stt_audio_ms: 3000 }); // anonymous cost history
+    expect(session(h, b.session.id)).toMatchObject({ user_id: bob.user.id, stt_audio_ms: 6000 });
+    expect(rows(h, 'SELECT user_id FROM usage_user_days').map((r) => r.user_id)).toEqual([bob.user.id]); // ana's days cascaded
+    expect(rows(h, 'SELECT stt_audio_ms AS a FROM usage_global_days')[0]).toMatchObject({ a: 9000 });
+    expect(h.app.context.usage.recordsOf(bob.user.id)).toHaveLength(1);
+    const exp = await fetch(`${h.app.url}/api/account/export`, { headers: { Cookie: bob.cookie } });
+    expect(exp.status).toBe(200);
+    expect(((await exp.json()) as { usage: unknown[] }).usage).toHaveLength(1);
+    b.session.writeAudio(audio(100));
+    await h.app.close(); // the final flush must not throw
+    apps.length = 0;
+    const raw = new DatabaseSync(h.app.config.databasePath);
+    try {
+      expect(Number(raw.prepare('SELECT stt_audio_ms AS a FROM usage_global_days').get()!.a)).toBe(9100);
+    } finally {
+      raw.close();
+    }
+  });
+});
+
 describe('metrics hooks', () => {
   it('counts starts, ends, resumes, pipeline samples, translations and notes calls', async () => {
     const h = await boot();

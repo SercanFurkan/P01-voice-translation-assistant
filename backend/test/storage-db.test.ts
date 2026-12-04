@@ -350,7 +350,7 @@ describe('DbSessionStore: search docs stay consistent', () => {
     expect(docs(db).filter((r) => r.kind === 'notes')).toHaveLength(6);
     await store.rewriteSegments(SAMPLE_ID, [SAMPLE_SEGMENTS[0]!]);
     expect(docs(db).filter((r) => r.kind === 'segment')).toHaveLength(1);
-    db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+    db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
   });
 });
 

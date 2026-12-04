@@ -136,7 +136,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.usagePrices ? { prices: options.usagePrices } : {}),
   });
   metrics.bind({ cost: () => usage.costSnapshot() });
-  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, isDraining: () => health.draining, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -221,7 +221,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const router = new Router();
   registerRoutes(router);
   const securityHeaders = buildSecurityHeaders(config);
-  router.setFallback(createStaticHandler(config.frontendDistDir, { htmlHeaders: securityHeaders.html, assetHeaders: securityHeaders.asset }));
+  router.setFallback(createStaticHandler(config.frontendDistDir, { htmlHeaders: securityHeaders.html, assetHeaders: securityHeaders.asset, blockSourceMaps: config.production }));
 
   const server = createServer((req, res) => {
     setHeaders(res, securityHeaders.api);
