@@ -20,6 +20,7 @@ import { ShareService } from './share/service';
 import type { EgressOptions } from './share/egress';
 import { SmtpEmailSender, type EmailSender } from './share/email/sender';
 import { openDatabase } from './db/database';
+import { RetentionJob, type RetentionClock } from './meetings/retention';
 import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
 import type { MeetingRepository } from './meetings/repository';
@@ -58,6 +59,8 @@ export interface CreateAppOptions {
   emailSender?: EmailSender;
   /** Test-only: replaces the repository of the storage backend (route tests use an in-memory fake). Never from env. */
   meetingRepository?: MeetingRepository;
+  /** Test-only clock of the retention job (fake timers). Never from env. */
+  meetingsClock?: RetentionClock;
 }
 
 export interface AppHandle {
@@ -158,6 +161,21 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         log: log.child({ component: 'account' }),
       })
     : null;
+  let retention: RetentionJob | null = null;
+  if (config.sessionRetentionDays !== null) {
+    if (storage.backend === 'files') {
+      log.warn('SESSION_RETENTION_DAYS ignored: it needs STORAGE_BACKEND=db');
+    } else if (meetings) {
+      retention = new RetentionJob({
+        days: config.sessionRetentionDays,
+        repository: meetings,
+        deletion: meetingDeletion,
+        sessions,
+        log: log.child({ component: 'retention' }),
+        ...(options.meetingsClock ? { clock: options.meetingsClock } : {}),
+      });
+    }
+  }
   const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
@@ -206,6 +224,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     throw err;
   }
 
+  retention?.start();
   const port = (server.address() as AddressInfo).port;
   if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
   const host = config.host.includes(':') ? `[${config.host}]` : config.host;
@@ -224,6 +243,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const close = (): Promise<void> => {
     closing ??= (async () => {
       log.info('closing: ending sessions');
+      await retention?.close();
       await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
       gateway.closeAll('server closing');
       await Promise.race([integrations.jobs.whenIdle(), new Promise((resolve) => setTimeout(resolve, 5000).unref())]);
