@@ -241,3 +241,90 @@ describe('storage config (ARCHITECTURE §20.14)', () => {
     expect(() => parseConfig({ SESSION_RETENTION_DAYS: v })).toThrow(/SESSION_RETENTION_DAYS/);
   });
 });
+
+describe('parseConfig: going-online fields (§21.15)', () => {
+  const p = (env: Record<string, string>) => parseConfig(env, { projectRoot: '/proj' });
+  const msg = (env: Record<string, string>): string => {
+    try {
+      p(env);
+    } catch (e) {
+      return (e as Error).message;
+    }
+    return '';
+  };
+
+  it('has the documented defaults', () => {
+    const c = p({});
+    expect(c.production).toBe(false);
+    expect(c.trustProxy).toEqual([]);
+    expect(c.sessionLimit).toBe(5);
+    expect(c.userSessionLimit).toBe(2);
+    expect(c.userDailyMinutes).toBe(480);
+    expect(c.wsConnectionsPerIp).toBe(20);
+    expect(c.pairingRateLimitIpMax).toBe(10);
+    expect(c.dailyCostLimitUsd).toBeNull();
+    expect(c.metricsToken).toBeNull();
+    expect(c.backupDir).toBe(resolve('/proj', 'data', 'backups'));
+    expect(c.backupKeep).toBe(14);
+  });
+
+  it('parses NODE_ENV production only when it equals production', () => {
+    expect(p({ NODE_ENV: ' Production ' }).production).toBe(true);
+    expect(p({ NODE_ENV: 'prod' }).production).toBe(false);
+    expect(p({ NODE_ENV: '' }).production).toBe(false);
+  });
+
+  it('range-checks integers and names only the variable', () => {
+    for (const [name, bad] of [
+      ['SESSION_LIMIT', '0'],
+      ['SESSION_LIMIT', '10001'],
+      ['USER_SESSION_LIMIT', '101'],
+      ['USER_DAILY_MINUTES', '10081'],
+      ['WS_CONNECTIONS_PER_IP', '0'],
+      ['PAIRING_RATE_LIMIT_IP_MAX', '10001'],
+      ['BACKUP_KEEP', '366'],
+    ] as const) {
+      const m = msg({ [name]: bad });
+      expect(m).toContain(name);
+      expect(m).not.toContain(`=${bad}`);
+    }
+    expect(p({ USER_DAILY_MINUTES: '0' }).userDailyMinutes).toBeNull();
+    expect(p({ USER_DAILY_MINUTES: '60' }).userDailyMinutes).toBe(60);
+  });
+
+  it('parses DAILY_COST_LIMIT_USD as a decimal with at most 2 places', () => {
+    expect(p({ DAILY_COST_LIMIT_USD: '25' }).dailyCostLimitUsd).toBe(25);
+    expect(p({ DAILY_COST_LIMIT_USD: '12.5' }).dailyCostLimitUsd).toBe(12.5);
+    for (const bad of ['0', '0.00', '-1', '1.234', '1e3', 'abc', '100000.01', '.5']) {
+      expect(msg({ DAILY_COST_LIMIT_USD: bad })).toContain('DAILY_COST_LIMIT_USD');
+    }
+  });
+
+  it('requires METRICS_TOKEN of at least 32 chars without echoing it', () => {
+    const short = 'short-secret-value';
+    const m = msg({ METRICS_TOKEN: short });
+    expect(m).toContain('METRICS_TOKEN');
+    expect(m).not.toContain(short);
+    const ok = 'a'.repeat(32);
+    expect(p({ METRICS_TOKEN: ok }).metricsToken).toBe(ok);
+  });
+
+  it('parses TRUST_PROXY addresses, CIDRs and loopback', () => {
+    expect(p({ TRUST_PROXY: '10.0.0.0/8, 2001:db8::1' }).trustProxy).toEqual(['10.0.0.0/8', '2001:db8::1']);
+    expect(p({ TRUST_PROXY: 'loopback' }).trustProxy).toEqual(['127.0.0.0/8', '::1/128', '::ffff:127.0.0.0/104']);
+    for (const bad of ['nope', '10.0.0.0/33', '::1/129', '1.2.3.4/', '1.2.3.4/x', '999.1.1.1', '10.0.0.1, bad']) {
+      const m = msg({ TRUST_PROXY: bad });
+      expect(m).toContain('TRUST_PROXY contains an invalid address');
+    }
+  });
+
+  it('resolves BACKUP_DIR relative to the repo root', () => {
+    expect(p({ BACKUP_DIR: 'bk' }).backupDir).toBe(resolve('/proj', 'bk'));
+    expect(p({ BACKUP_DIR: '/abs/bk' }).backupDir).toBe('/abs/bk');
+  });
+
+  it('defaults REQUIRE_CONSENT to true in production even on loopback', () => {
+    expect(p({ HOST: '127.0.0.1' }).requireConsent).toBe(false);
+    expect(p({ HOST: '127.0.0.1', NODE_ENV: 'production' }).requireConsent).toBe(true);
+  });
+});
