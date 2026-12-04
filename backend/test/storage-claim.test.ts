@@ -59,7 +59,7 @@ describe('claimLegacySessions with a database', () => {
       db.prepare('SELECT COUNT(*) AS n FROM search_fts WHERE search_fts MATCH ?').get(`scope_token : ("${token}")`)!.n;
     expect(Number(hit(scopeTokenOf('ana')))).toBe(before);
     expect(Number(hit('anon'))).toBe(0);
-    db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+    db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
   });
 
   it('rolls the doc re-tokening back when the owner update fails', async () => {

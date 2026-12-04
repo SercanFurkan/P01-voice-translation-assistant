@@ -152,6 +152,11 @@ describe('GET /api/metrics without METRICS_TOKEN', () => {
     }
   });
 
+  it.each(['X-Real-IP', 'Via', 'X-Forwarded-Host', 'X-Forwarded-Proto'])('404 when %s is present', async (name) => {
+    const r = await rig();
+    expect((await fetch(`${r.base}/api/metrics`, { headers: { [name]: 'x' } })).status).toBe(404);
+  });
+
   it('404 when X-Forwarded-For or Forwarded is present', async () => {
     const r = await rig();
     expect((await fetch(`${r.base}/api/metrics`, { headers: { 'X-Forwarded-For': '203.0.113.5' } })).status).toBe(404);

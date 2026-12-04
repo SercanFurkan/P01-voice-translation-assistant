@@ -11,9 +11,12 @@ function digest(value: string): Buffer {
   return createHash('sha256').update(value).digest();
 }
 
+/** Any of these means the request passed through a proxy, so it is not local. */
+const PROXY_HEADERS = ['x-forwarded-for', 'forwarded', 'x-real-ip', 'via', 'x-forwarded-host', 'x-forwarded-proto'];
+
 /** True when the TCP peer is loopback and no proxy header is present (a request through the local proxy is not local). */
 function isLocalRequest(req: IncomingMessage): boolean {
-  if (req.headers['x-forwarded-for'] !== undefined || req.headers['forwarded'] !== undefined) return false;
+  if (PROXY_HEADERS.some((h) => req.headers[h] !== undefined)) return false;
   const peer = clientIp(req, []);
   return peer === '::1' || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(peer);
 }

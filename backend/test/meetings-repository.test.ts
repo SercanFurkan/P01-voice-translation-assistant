@@ -378,7 +378,7 @@ describe('SqliteMeetingRepository: meta, delete, ownership, expiry', () => {
     expect(c.repo.search({ scope: { userId: 'u1', includeOwnerless: false }, tokens: ['weg'], limit: 5, after: null }).rows).toEqual([]);
     expect(c.repo.deleteSession(a)).toBe(false);
     expect(c.repo.deleteSession(idOf(77))).toBe(false);
-    c.db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+    c.db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
   });
 
   it('deleteSession keeps the legacy_imports row', async () => {
@@ -527,6 +527,6 @@ describe('search owner scope (ARCHITECTURE §21.13)', () => {
     c.repo.setTitle(a, 'Zebra roadmap');
     const row = c.db.prepare("SELECT scope_token AS t FROM search_docs WHERE session_id = ? AND kind = 'title'").get(a);
     expect(row?.t).toBe(scopeTokenOf('u1'));
-    c.db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+    c.db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
   });
 });

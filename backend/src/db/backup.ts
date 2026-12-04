@@ -49,7 +49,7 @@ export function verifyDatabase(path: string): VerifyResult {
     if (result.schema === null) result.problems.push('schema_migrations missing or empty');
     if (tables.has('search_fts')) {
       try {
-        db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
+        db.exec("INSERT INTO search_fts(search_fts, rank) VALUES('integrity-check', 1)");
       } catch {
         result.problems.push('fts integrity-check failed');
       }
