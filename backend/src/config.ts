@@ -138,7 +138,7 @@ export function parseEncryptionKey(raw: string | undefined): Buffer | null {
   return null;
 }
 
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+export const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 /** Thrown for invalid environment values. Messages name the variable, never its value. */
 export class ConfigError extends Error {
@@ -349,6 +349,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
   if (!blank(env.METRICS_TOKEN)) {
     const t = env.METRICS_TOKEN!.trim();
     if (t.length < 32) problems.push('METRICS_TOKEN must be at least 32 characters');
+    else if (/\s/.test(t)) problems.push('METRICS_TOKEN must not contain whitespace');
     else metricsToken = t;
   }
 
@@ -421,12 +422,10 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     },
   };
 
-  if (problems.length > 0) throw new ConfigError(problems);
   config.integrations = parseIntegrations(env, config.publicBaseUrl);
   Object.assign(config.sharing, parseEmail(env));
-  if (config.production) {
-    const { problems: prod } = checkProduction(env, config);
-    if (prod.length > 0) throw new ConfigError(prod);
-  }
+  // One error with the parse problems and the production problems together.
+  const all = config.production ? [...problems, ...checkProduction(env, config).problems] : problems;
+  if (all.length > 0) throw new ConfigError(all);
   return config;
 }

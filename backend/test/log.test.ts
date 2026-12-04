@@ -141,7 +141,7 @@ describe('meeting text redaction (ARCHITECTURE §20.14)', () => {
 });
 
 describe('client address redaction (ARCHITECTURE §21.4)', () => {
-  it.each(['ip', 'ips', 'clientIp', 'remoteAddress', 'xForwardedFor'])('redacts the key %s, also nested', (key) => {
+  it.each(['ip', 'ips', 'clientIp', 'remoteAddress', 'xForwardedFor', 'peer', 'remoteIp', 'remote_ip', 'x-real-ip', 'xRealIp', 'forwarded'])('redacts the key %s, also nested', (key) => {
     const { lines, log } = capture();
     log.warn('x', { [key]: '203.0.113.9', nested: { [key]: ['198.51.100.7'] }, scope: 'ip' });
     const out = lines.join('\n');

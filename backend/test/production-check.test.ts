@@ -58,6 +58,8 @@ describe('checkProduction', () => {
     ['P10', { LOG_LEVEL: 'debug' }, 'LOG_LEVEL'],
     ['P11', { DATABASE_PATH: ':memory:' }, 'DATABASE_PATH'],
     ['P12', { REQUIRE_CONSENT: 'false' }, 'REQUIRE_CONSENT'],
+    ['P14 ipv4 /0', { TRUST_PROXY: '0.0.0.0/0' }, 'TRUST_PROXY'],
+    ['P14 ipv6 /0', { TRUST_PROXY: 'loopback, ::/0' }, 'TRUST_PROXY'],
     ['P13', { OAUTH_REDIRECT_BASE_URL: 'http://oauth.example.com' }, 'OAUTH_REDIRECT_BASE_URL', 'oauth.example.com'],
   ];
 
@@ -82,6 +84,7 @@ describe('checkProduction', () => {
     ['W3', { ALLOWED_ORIGINS: `https://app.example.com,${DEV_EXTENSION_ORIGIN}` }, 'extension origin'],
     ['W4', { PDF_CHROMIUM_SANDBOX: 'false' }, 'PDF_CHROMIUM_SANDBOX'],
     ['W5', { METRICS_TOKEN: undefined }, 'METRICS_TOKEN'],
+    ['W7', { HOST: '0.0.0.0' }, 'HOST'],
     ['W6', { SMTP_URL: 'smtp://user:secretpw@mail.example.com:25', EMAIL_FROM: 'a@example.com' }, 'SMTP_URL'],
   ];
   for (const [name, overrides, text] of warn) {
@@ -95,6 +98,19 @@ describe('checkProduction', () => {
       expect(r.warnings[0]).not.toContain('secretpw');
     });
   }
+
+  it('does not warn about HOST on loopback hosts, and /8 or /32 trust is fine', () => {
+    for (const host of ['127.0.0.1', 'localhost', '::1']) expect(check({ ...SAFE, HOST: host }).warnings).toEqual([]);
+    expect(check({ ...SAFE, TRUST_PROXY: '10.0.0.0/8, 192.168.1.5/32' }).problems).toEqual([]);
+  });
+
+  it('compares origins with default ports normalised (https://x:443 == https://x)', () => {
+    const r = check({ ...SAFE, PUBLIC_BASE_URL: 'https://app.example.com:443', ALLOWED_ORIGINS: `https://app.example.com,${EXT}` });
+    expect(r.problems).toEqual([]);
+    const r2 = check({ ...SAFE, ALLOWED_ORIGINS: `https://APP.example.com:443,${EXT}` });
+    expect(r2.problems).toEqual([]);
+    expect(check({ ...SAFE, ALLOWED_ORIGINS: `https://app.example.com:8443,${EXT}` }).problems.join()).toContain('ALLOWED_ORIGINS');
+  });
 
   it('does not warn for smtps or port 587', () => {
     expect(check({ ...SAFE, SMTP_URL: 'smtp://u:p@mail.example.com:587', EMAIL_FROM: 'a@example.com' }).warnings).toEqual([]);

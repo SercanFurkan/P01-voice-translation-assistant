@@ -338,4 +338,25 @@ describe('parseConfig: going-online fields (§21.15)', () => {
     expect(p({ HOST: '127.0.0.1' }).requireConsent).toBe(false);
     expect(p({ ...SAFE_PROD, HOST: '127.0.0.1' }).requireConsent).toBe(true);
   });
+
+  it('rejects METRICS_TOKEN with whitespace, naming only the variable', () => {
+    const tok = `${'a'.repeat(20)} ${'b'.repeat(20)}`;
+    const m = msg({ METRICS_TOKEN: tok });
+    expect(m).toContain('METRICS_TOKEN must not contain whitespace');
+    expect(m).not.toContain(tok);
+  });
+
+  it('reports base parse problems and production problems in ONE ConfigError', () => {
+    let err: unknown;
+    try {
+      p({ NODE_ENV: 'production', SESSION_LIMIT: '0', MOCK_MODE: 'true' });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(ConfigError);
+    const joined = (err as ConfigError).problems.join('\n');
+    expect(joined).toContain('SESSION_LIMIT');
+    expect(joined).toContain('MOCK_MODE');
+    expect(joined).toContain('AUTH_REQUIRED');
+  });
 });

@@ -15,6 +15,7 @@ function dist(): string {
   writeFileSync(join(dir, 'other.html'), '<p></p>');
   writeFileSync(join(dir, 'assets', 'app-123.js'), 'x=1');
   writeFileSync(join(dir, 'robots.txt'), 'ok');
+  writeFileSync(join(dir, 'assets', 'app-123.js.map'), '{}');
   return dir;
 }
 
@@ -25,9 +26,10 @@ afterEach(async () => {
   await Promise.all(all.map((s) => new Promise<void>((r) => s.close(() => r()))));
 });
 
-async function serve(options?: Parameters<typeof createStaticHandler>[1]): Promise<string> {
+async function serve(options?: Parameters<typeof createStaticHandler>[1], preHeaders: Record<string, string> = {}): Promise<string> {
   const handler = createStaticHandler(dist(), options);
   const server = createServer((req, res) => {
+    for (const [k, v] of Object.entries(preHeaders)) res.setHeader(k, v);
     void Promise.resolve(handler(req, res, new URL(req.url ?? '/', 'http://x'))).then((ok: boolean) => {
       if (!ok) {
         res.writeHead(404);
@@ -79,5 +81,23 @@ describe('static handler security headers', () => {
   it('missing files still fall through (404)', async () => {
     const base = await serve({ htmlHeaders: HTML, assetHeaders: ASSET });
     expect((await fetch(`${base}/assets/nope.js`)).status).toBe(404);
+  });
+
+  it('assets do not inherit the API Content-Security-Policy set earlier; html keeps its own', async () => {
+    const api = { 'Content-Security-Policy': "default-src 'none'", 'X-Frame-Options': 'DENY' };
+    const base = await serve({ htmlHeaders: { ...HTML, 'Content-Security-Policy': "default-src 'self'" }, assetHeaders: ASSET }, api);
+    const js = await fetch(`${base}/assets/app-123.js`);
+    expect(js.headers.get('content-security-policy')).toBeNull();
+    expect(js.headers.get('x-frame-options')).toBe('DENY');
+    expect((await fetch(`${base}/`)).headers.get('content-security-policy')).toBe("default-src 'self'");
+  });
+
+  it('source maps: served by default, 404 with blockSourceMaps', async () => {
+    const open = await serve({ assetHeaders: ASSET });
+    expect((await fetch(`${open}/assets/app-123.js.map`)).status).toBe(200);
+    const blocked = await serve({ assetHeaders: ASSET, blockSourceMaps: true });
+    expect((await fetch(`${blocked}/assets/app-123.js.map`)).status).toBe(404);
+    expect((await fetch(`${blocked}/assets/app-123.js.MAP`)).status).toBe(404);
+    expect((await fetch(`${blocked}/assets/app-123.js`)).status).toBe(200);
   });
 });

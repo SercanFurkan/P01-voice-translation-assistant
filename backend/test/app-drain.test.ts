@@ -53,7 +53,7 @@ describe('security headers on every response', () => {
       expect(page.headers.get('permissions-policy')).toContain('microphone=(self)');
       const asset = await fetch(`${app.url}/assets/app.js`);
       expect(asset.headers.get('cross-origin-resource-policy')).toBe('same-origin');
-      expect(asset.headers.get('content-security-policy')).not.toContain('script-src'); // the page CSP is for html only
+      expect(asset.headers.get('content-security-policy')).toBeNull(); // assets do not inherit the API CSP (default-src 'none')
     } finally {
       await app.close();
     }

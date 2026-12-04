@@ -11,7 +11,7 @@ const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|b
 const SHARE_KEY_RE = /^(recipients?|e-?mails?|to|webhook_?url|destination_?url|signatures?)$/i;
 
 /** Client addresses are personal data (ARCHITECTURE §21.4): never logged, exact keys only. */
-const IP_KEY_RE = /^(ips?|client_?ip|remote_?address|x-?forwarded-?for|xForwardedFor)$/i;
+const IP_KEY_RE = /^(ips?|peer|client_?ip|remote_?ip|remote_?address|x-?forwarded-?for|x-?real-?ip|forwarded)$/i;
 
 /** Meeting text (ARCHITECTURE §20.14): search queries, snippets and user titles are never logged. */
 const MEETING_TEXT_KEY_RE = /^(q|query|snippet|title)$/i;

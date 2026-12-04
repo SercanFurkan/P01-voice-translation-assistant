@@ -42,7 +42,7 @@ describe('meetings migrations', () => {
   it('apply on a database that already has 001-003', () => {
     const db = new DatabaseSync(':memory:');
     expect(migrate(db, readMigrations().filter((m) => m.version <= 3))).toEqual([1, 2, 3]);
-    expect(migrate(db).slice(0, 2)).toEqual([4, 5]); // later migrations (006, 007, ...) follow
+    expect(migrate(db)).toEqual(readMigrations().map((m) => m.version).filter((v) => v > 3));
     expect(migrate(db)).toEqual([]);
     db.close();
   });

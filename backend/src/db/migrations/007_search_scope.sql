@@ -1,13 +1,14 @@
 -- Owner scope token per search document (ARCHITECTURE 21.13): FTS indexes it, so a search MATCH only walks the caller's
 -- own documents instead of every user's. 'u<owner id without dashes>' or 'anon' for ownerless sessions.
-ALTER TABLE search_docs ADD COLUMN scope_token TEXT NOT NULL DEFAULT 'anon';
-UPDATE search_docs SET scope_token = COALESCE(
-  (SELECT 'u' || replace(s.owner_id, '-', '') FROM sessions s WHERE s.id = search_docs.session_id), 'anon');
-
+-- Triggers and index go first so the UPDATE below does not feed the old index.
 DROP TRIGGER search_docs_ai;
 DROP TRIGGER search_docs_ad;
 DROP TRIGGER search_docs_au;
 DROP TABLE search_fts;
+
+ALTER TABLE search_docs ADD COLUMN scope_token TEXT NOT NULL DEFAULT 'anon';
+UPDATE search_docs SET scope_token = COALESCE(
+  (SELECT 'u' || replace(s.owner_id, '-', '') FROM sessions s WHERE s.id = search_docs.session_id), 'anon');
 
 CREATE VIRTUAL TABLE search_fts USING fts5(
   body_norm, scope_token, content='search_docs', content_rowid='id',

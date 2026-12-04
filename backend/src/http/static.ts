@@ -39,9 +39,14 @@ export interface StaticOptions {
   htmlHeaders?: Record<string, string>;
   /** Security headers for every other file. */
   assetHeaders?: Record<string, string>;
+  /** Answer 404 for `*.map` files (production: source maps are not published). */
+  blockSourceMaps?: boolean;
 }
 
 function send(res: ServerResponse, method: string, path: string, size: number, cacheControl: string, extra: Record<string, string> = {}): void {
+  // The API set (default-src 'none') is applied to every response first; files must not inherit it. Workers and
+  // scripts loaded later would otherwise be governed by it.
+  if (extname(path).toLowerCase() !== '.html') res.removeHeader('Content-Security-Policy');
   res.writeHead(200, {
     ...extra,
     'Content-Type': MIME[extname(path).toLowerCase()] ?? 'application/octet-stream',
@@ -77,6 +82,7 @@ export function createStaticHandler(rootDir: string, options: StaticOptions = {}
     }
     if (pathname.includes('\0')) return false;
     const method = (req.method ?? 'GET').toUpperCase();
+    if (options.blockSourceMaps && pathname.toLowerCase().endsWith('.map')) return false;
 
     const target = normalize(join(root, pathname));
     if (target !== root && !target.startsWith(root + sep)) return false;
