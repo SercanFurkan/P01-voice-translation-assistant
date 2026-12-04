@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "live": {
+    "sessionId": "bbbbbbbb-0000-4000-8000-000000000002",
+    "kind": "live",
+    "language": "tr",
+    "origin": "generated",
+    "translatedFrom": null,
+    "title": "Canlı notlar",
+    "overview": "Ekip cuma günü yayına çıkmayı kararlaştırdı.\nDokümantasyon hâlâ açık.",
+    "keyPoints": [
+      {
+        "text": "Testler tamamlandı",
+        "sourceSegmentIds": [
+          "seg-000001"
+        ]
+      },
+      {
+        "text": "Kritik hata yok",
+        "sourceSegmentIds": []
+      }
+    ],
+    "decisions": [
+      {
+        "text": "Sürüm 2 cuma günü yayınlanacak",
+        "sourceSegmentIds": [
+          "seg-000003",
+          "seg-000001"
+        ]
+      }
+    ],
+    "actionItems": [
+      {
+        "owner": "Ahmet",
+        "task": "Kılavuzu | dokümanı güncelle",
+        "due": "2026-11-27",
+        "sourceSegmentIds": [
+          "seg-000004"
+        ]
+      },
+      {
+        "owner": null,
+        "task": "Notları gönder",
+        "due": null,
+        "sourceSegmentIds": []
+      }
+    ],
+    "openQuestions": [
+      {
+        "text": "Avrupa lansmanı aynı gün mü?",
+        "sourceSegmentIds": [
+          "seg-000006"
+        ]
+      }
+    ],
+    "coveredSegmentCount": 3,
+    "generatedAt": "2026-11-20T15:00:00.000Z",
+    "model": "claude-haiku-5-5"
+  },
+  "final": []
+}

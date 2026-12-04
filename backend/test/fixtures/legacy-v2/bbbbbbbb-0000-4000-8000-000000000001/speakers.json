@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "revision": 3,
+  "speakers": [
+    {
+      "id": "spk-1",
+      "ordinal": 1,
+      "label": "Speaker 1",
+      "displayName": "Ayşe",
+      "origin": "manual",
+      "mergedInto": null,
+      "baseOrigin": "diarization"
+    },
+    {
+      "id": "spk-2",
+      "ordinal": 2,
+      "label": "Speaker 2",
+      "displayName": null,
+      "origin": "diarization",
+      "mergedInto": null,
+      "baseOrigin": "diarization"
+    }
+  ],
+  "bindings": {
+    "s0:1": "spk-1",
+    "s0:2": "spk-2"
+  }
+}

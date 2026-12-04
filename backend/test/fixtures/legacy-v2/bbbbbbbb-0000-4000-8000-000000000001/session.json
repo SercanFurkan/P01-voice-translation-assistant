@@ -1,0 +1,42 @@
+{
+  "version": 2,
+  "sessionId": "bbbbbbbb-0000-4000-8000-000000000001",
+  "state": "ended",
+  "config": {
+    "sourceLanguage": "tr",
+    "targetLanguage": "en",
+    "bidirectional": true,
+    "notesLanguages": [
+      "tr",
+      "en"
+    ],
+    "audioSources": [
+      "mic",
+      "tab"
+    ],
+    "translatePartials": false,
+    "liveNotes": true,
+    "diarization": true
+  },
+  "startedAt": "2026-11-20T14:03:00.000Z",
+  "endedAt": "2026-11-20T14:45:10.000Z",
+  "endReason": null,
+  "segmentCount": 6,
+  "durationMs": 2530000,
+  "notes": {
+    "variants": [
+      {
+        "language": "tr",
+        "origin": "generated",
+        "status": "ready",
+        "error": null
+      },
+      {
+        "language": "en",
+        "origin": "translated",
+        "status": "ready",
+        "error": null
+      }
+    ]
+  }
+}

@@ -25,8 +25,8 @@ async function main(): Promise<number> {
       console.error('No account with this email. Sign up first, then run the command again.');
       return 1;
     }
-    const { claimed, skipped } = await claimLegacySessions(config.dataDir, user.id);
-    console.log(`Assigned ${claimed.length} session(s) to ${user.email}; ${skipped} already had an owner.`);
+    const { claimed, skipped, dbClaimed } = await claimLegacySessions(config.dataDir, user.id, db);
+    console.log(`Assigned ${claimed.length} folder(s) and ${dbClaimed ?? 0} database meeting(s) to ${user.email}; ${skipped} folder(s) already had an owner.`);
     return 0;
   } finally {
     db.close();

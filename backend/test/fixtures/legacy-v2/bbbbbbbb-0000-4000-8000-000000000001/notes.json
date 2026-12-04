@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "live": {
+    "sessionId": "7f3c9a1b-0000-4000-8000-000000000001",
+    "kind": "live",
+    "language": "tr",
+    "origin": "generated",
+    "translatedFrom": null,
+    "title": "Canlı notlar",
+    "overview": "Ekip cuma günü yayına çıkmayı kararlaştırdı.\nDokümantasyon hâlâ açık.",
+    "keyPoints": [
+      {
+        "text": "Testler tamamlandı",
+        "sourceSegmentIds": [
+          "seg-000001"
+        ]
+      },
+      {
+        "text": "Kritik hata yok",
+        "sourceSegmentIds": []
+      }
+    ],
+    "decisions": [
+      {
+        "text": "Sürüm 2 cuma günü yayınlanacak",
+        "sourceSegmentIds": [
+          "seg-000003",
+          "seg-000001"
+        ]
+      }
+    ],
+    "actionItems": [
+      {
+        "owner": "Ahmet",
+        "task": "Kılavuzu | dokümanı güncelle",
+        "due": "2026-11-27",
+        "sourceSegmentIds": [
+          "seg-000004"
+        ]
+      },
+      {
+        "owner": null,
+        "task": "Notları gönder",
+        "due": null,
+        "sourceSegmentIds": []
+      }
+    ],
+    "openQuestions": [
+      {
+        "text": "Avrupa lansmanı aynı gün mü?",
+        "sourceSegmentIds": [
+          "seg-000006"
+        ]
+      }
+    ],
+    "coveredSegmentCount": 3,
+    "generatedAt": "2026-11-20T15:00:00.000Z",
+    "model": "claude-haiku-5-5"
+  },
+  "final": [
+    {
+      "sessionId": "bbbbbbbb-0000-4000-8000-000000000001",
+      "kind": "final",
+      "language": "tr",
+      "origin": "generated",
+      "translatedFrom": null,
+      "title": "Sürüm planlaması",
+      "overview": "Ekip cuma günü yayına çıkmayı kararlaştırdı.\nDokümantasyon hâlâ açık.",
+      "keyPoints": [
+        {
+          "text": "Testler tamamlandı",
+          "sourceSegmentIds": [
+            "seg-000001"
+          ]
+        },
+        {
+          "text": "Kritik hata yok",
+          "sourceSegmentIds": []
+        }
+      ],
+      "decisions": [
+        {
+          "text": "Sürüm 2 cuma günü yayınlanacak",
+          "sourceSegmentIds": [
+            "seg-000003",
+            "seg-000001"
+          ]
+        }
+      ],
+      "actionItems": [
+        {
+          "owner": "Ahmet",
+          "task": "Kılavuzu | dokümanı güncelle",
+          "due": "2026-11-27",
+          "sourceSegmentIds": [
+            "seg-000004"
+          ]
+        },
+        {
+          "owner": null,
+          "task": "Notları gönder",
+          "due": null,
+          "sourceSegmentIds": []
+        }
+      ],
+      "openQuestions": [
+        {
+          "text": "Avrupa lansmanı aynı gün mü?",
+          "sourceSegmentIds": [
+            "seg-000006"
+          ]
+        }
+      ],
+      "coveredSegmentCount": 6,
+      "generatedAt": "2026-11-20T15:00:00.000Z",
+      "model": "claude-opus-5-5"
+    },
+    {
+      "sessionId": "bbbbbbbb-0000-4000-8000-000000000001",
+      "kind": "final",
+      "language": "en",
+      "origin": "translated",
+      "translatedFrom": "tr",
+      "title": "Release planning",
+      "overview": "The team agreed to ship on Friday.\nDocumentation is still open.",
+      "keyPoints": [
+        {
+          "text": "Tests are complete",
+          "sourceSegmentIds": [
+            "seg-000001"
+          ]
+        },
+        {
+          "text": "No critical bugs",
+          "sourceSegmentIds": []
+        }
+      ],
+      "decisions": [
+        {
+          "text": "Ship version 2 on Friday",
+          "sourceSegmentIds": [
+            "seg-000003",
+            "seg-000001"
+          ]
+        }
+      ],
+      "actionItems": [
+        {
+          "owner": "Ahmet",
+          "task": "Update the docs | user guide",
+          "due": "2026-11-27",
+          "sourceSegmentIds": [
+            "seg-000004"
+          ]
+        },
+        {
+          "owner": null,
+          "task": "Send the notes",
+          "due": null,
+          "sourceSegmentIds": []
+        }
+      ],
+      "openQuestions": [
+        {
+          "text": "Will the European launch be the same day?",
+          "sourceSegmentIds": [
+            "seg-000006"
+          ]
+        }
+      ],
+      "coveredSegmentCount": 6,
+      "generatedAt": "2026-11-20T15:00:00.000Z",
+      "model": "claude-haiku-5-5"
+    }
+  ],
+  "speakersRevision": 3
+}

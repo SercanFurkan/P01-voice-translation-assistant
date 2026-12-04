@@ -1,0 +1,2 @@
+{"kind":"segment","id":"seg-000001","index":0,"text":"Merhaba, herkese günaydın.","language":"tr","startMs":5000,"endMs":8000,"source":"mixed","translation":{"status":"done","language":"en","text":"Hello, good morning everyone."},"finalizedAt":"2026-11-20T14:03:10.000Z"}
+{"kind":"segment","id":"seg-000002","index":1,"text":"Ve bu hâlâ bekliyor.","language":"tr","startMs":3730000,"endMs":3733000,"source":"mixed","translation":{"status":"pending","language":"en","text":null},"finalizedAt":"2026-11-20T14:03:10.000Z"}
