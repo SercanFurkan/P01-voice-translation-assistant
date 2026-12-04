@@ -27,6 +27,25 @@ export function ownerScope(ctx: RouteContext): OwnerScope {
   return { userId: requestUser(ctx)?.id ?? null, includeOwnerless: !ctx.app.config.authRequired };
 }
 
+/**
+ * Runs a repository call. A throw is logged with `errName`/`errCode` only (SQLite and JSON errors can quote meeting
+ * text or the search query) and answered as the generic 500; the router's own handler would log the whole error.
+ */
+export function guardRepository<T>(ctx: RouteContext, op: string, fn: () => T): { ok: true; value: T } | { ok: false } {
+  try {
+    return { ok: true, value: fn() };
+  } catch (err) {
+    const code = (err as { code?: unknown } | null)?.code;
+    ctx.app.log.error('meeting repository call failed', {
+      op,
+      errName: err instanceof Error ? err.name : 'unknown',
+      ...(typeof code === 'string' ? { errCode: code } : {}),
+    });
+    sendApiError(ctx.res, 500, 'INTERNAL_ERROR', 'Internal server error.', true);
+    return { ok: false };
+  }
+}
+
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export function registerMeetingRoutes(router: Router): void {
@@ -41,15 +60,19 @@ export function registerMeetingRoutes(router: Router): void {
       if (err instanceof ParamError) return void sendApiError(ctx.res, 400, 'INVALID_MESSAGE', err.message);
       throw err;
     }
-    const page = repository.listSessions({
-      scope: ownerScope(ctx),
-      limit: params.limit,
-      after: params.after,
-      fromMs: params.fromMs,
-      toMs: params.toMs,
-      language: params.language,
-      loadedIds: ctx.app.sessions.loadedIds(),
-    });
+    const result = guardRepository(ctx, 'list', () =>
+      repository.listSessions({
+        scope: ownerScope(ctx),
+        limit: params.limit,
+        after: params.after,
+        fromMs: params.fromMs,
+        toMs: params.toMs,
+        language: params.language,
+        loadedIds: ctx.app.sessions.loadedIds(),
+      }),
+    );
+    if (!result.ok) return;
+    const page = result.value;
     // The stored state of a session held in memory can lag (e.g. "detached"): report the live one.
     const items = page.items.map((item) => {
       const live = ctx.app.sessions.get(item.sessionId);
@@ -70,7 +93,9 @@ export function registerMeetingRoutes(router: Router): void {
       if (err instanceof ParamError) return void sendApiError(ctx.res, 400, 'INVALID_MESSAGE', err.message);
       throw err;
     }
-    const page = repository.search({ scope: ownerScope(ctx), tokens: params.tokens, limit: params.limit, after: params.after });
+    const result = guardRepository(ctx, 'search', () => repository.search({ scope: ownerScope(ctx), tokens: params.tokens, limit: params.limit, after: params.after }));
+    if (!result.ok) return;
+    const page = result.value;
     const items: SearchHit[] = page.rows.map((row) => {
       const { snippet, highlights } = buildSnippet(row.text, params.tokens);
       return {
@@ -104,10 +129,14 @@ export function registerMeetingRoutes(router: Router): void {
     }
     const title = normalizeTitle(body.title);
     if (!title.ok) return void sendApiError(ctx.res, 400, 'INVALID_MESSAGE', title.message);
-    const current = repository.getMeta(view.sessionId);
-    if (!current) return void sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
-    const unchanged = title.title === null ? !current.customTitle : current.customTitle && current.title === title.title;
-    const meta = unchanged ? current : repository.setTitle(view.sessionId, title.title);
+    const updated = guardRepository(ctx, 'rename', () => {
+      const current = repository.getMeta(view.sessionId);
+      if (!current) return null;
+      const unchanged = title.title === null ? !current.customTitle : current.customTitle && current.title === title.title;
+      return unchanged ? current : repository.setTitle(view.sessionId, title.title);
+    });
+    if (!updated.ok) return;
+    const meta = updated.value;
     if (!meta) return void sendApiError(ctx.res, 404, 'NOT_FOUND', 'Session not found.');
     const response: SessionTitleResponse = { sessionId: view.sessionId, title: meta.title, customTitle: meta.customTitle };
     sendJson(ctx.res, 200, response);

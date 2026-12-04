@@ -1,7 +1,7 @@
 import type { LanguageCode, SearchHitKind, SearchNotesField, SessionId, SessionListItem, SessionState } from '@p01/shared';
 import { foldForSearch } from '../../src/meetings/search-text';
 import type {
-  MeetingRepository, OwnerScope, SearchCursor, SearchPage, SearchQuery, SearchRow, SessionListPage, SessionListQuery,
+  ExpiredCursor, MeetingRepository, OwnerScope, SearchCursor, SearchPage, SearchQuery, SearchRow, SessionListPage, SessionListQuery,
   SessionMeta,
 } from '../../src/meetings/repository';
 
@@ -206,10 +206,12 @@ export class FakeMeetingRepository implements MeetingRepository {
     return [...this.sessions.values()].filter((s) => s.ownerId === userId).sort((a, b) => a.startedAtMs - b.startedAtMs).map((s) => s.sessionId);
   }
 
-  expiredSessionIds(cutoffMs: number, limit: number): SessionId[] {
+  expiredSessionIds(cutoffMs: number, limit: number, after: ExpiredCursor | null = null): SessionId[] {
+    const age = (s: Stored) => s.endedAtMs ?? s.startedAtMs;
     return [...this.sessions.values()]
-      .filter((s) => (s.endedAtMs ?? s.startedAtMs) < cutoffMs)
-      .sort((a, b) => (a.endedAtMs ?? a.startedAtMs) - (b.endedAtMs ?? b.startedAtMs))
+      .filter((s) => age(s) < cutoffMs)
+      .filter((s) => !after || age(s) > after.endedOrStartedMs || (age(s) === after.endedOrStartedMs && s.sessionId > after.sessionId))
+      .sort((a, b) => age(a) - age(b) || (a.sessionId < b.sessionId ? -1 : 1))
       .slice(0, limit)
       .map((s) => s.sessionId);
   }

@@ -5,7 +5,7 @@ import { createSpeechServices } from '@p01/speech';
 import type { ApiErrorResponse, SearchResponse, SessionInfoResponse, SessionListResponse, SessionTitleResponse } from '@p01/shared';
 import type { RunningApp } from '../src/app';
 import { startApp } from '../src/app';
-import { silentLogger } from '../src/log';
+import { createLogger, silentLogger } from '../src/log';
 import { makeTmpDir } from './helpers/tmp';
 import { signup, type Account } from './helpers/auth';
 import { CapturingSink } from './helpers/fakes';
@@ -448,5 +448,55 @@ describe('with the database backend (real repository)', () => {
     expect(res.status).toBe(204);
     expect(app.context.meetings!.sessionIdsOwnedBy(ana.user.id)).toEqual([]);
     expect(await app.context.store.load(sid)).toBeNull();
+  });
+});
+
+describe('a failing repository never leaks meeting text into the logs', () => {
+  class Throwing extends FakeMeetingRepository {
+    private boom(): never {
+      throw Object.assign(new SyntaxError('Unexpected token in {"text":"Gizli toplanti metni zorlu-sorgu"}'), { code: 'ERR_SQLITE_ERROR' });
+    }
+    override listSessions(): never { return this.boom(); }
+    override search(): never { return this.boom(); }
+    override getMeta(): never { return this.boom(); }
+    override setTitle(): never { return this.boom(); }
+    override sessionIdsOwnedBy(): never { return this.boom(); }
+  }
+
+  it('list, search, rename, GET /:id and account export answer a generic 500 and log only errName/errCode', async () => {
+    const lines: string[] = [];
+    const full = { MOCK_MODE: 'true', AUTH_REQUIRED: 'true' };
+    const repo = new Throwing();
+    const app = await startApp({
+      env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), STORAGE_BACKEND: 'files', ...full },
+      services: createSpeechServices(full),
+      logger: createLogger({ level: 'debug', sink: (l) => lines.push(l) }),
+      meetingRepository: repo,
+    });
+    apps.push(app);
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const session = await app.context.sessions.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, new CapturingSink(), ana.user.id);
+    await session.end('user');
+    await session.settled();
+
+    const responses = [
+      await api(app, '/api/sessions', {}, ana.cookie),
+      await api(app, '/api/sessions/search?q=zorlu-sorgu', {}, ana.cookie),
+      await patch(app, session.id, { title: 'Yeni baslik' }, ana.cookie),
+      await api(app, `/api/sessions/${session.id}`, {}, ana.cookie),
+      await api(app, '/api/account/export', {}, ana.cookie),
+    ];
+    for (const res of responses) {
+      expect(res.status).toBe(500);
+      expect(await errorOf(res)).toMatchObject({ code: 'INTERNAL_ERROR', message: expect.not.stringContaining('Gizli') });
+    }
+    const log = lines.join('\n');
+    expect(log).not.toContain('Gizli');
+    expect(log).not.toContain('zorlu');
+    expect(log).not.toContain('Yeni baslik');
+    const failures = lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((e) => e.msg === 'meeting repository call failed');
+    expect(failures.length).toBeGreaterThanOrEqual(4);
+    expect(failures[0]).toMatchObject({ errName: 'SyntaxError', errCode: 'ERR_SQLITE_ERROR' });
+    expect(lines.some((l) => l.includes('account export failed') && l.includes('SyntaxError'))).toBe(true);
   });
 });

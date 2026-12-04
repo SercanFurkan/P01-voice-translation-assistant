@@ -55,7 +55,7 @@ const errorCode = (r: Reply) => (r.json as ApiErrorResponse).error.code;
 /** A running app whose STT is a FakeStt, so tests decide which speaker label each final carries. */
 async function boot(env: Record<string, string | undefined> = {}) {
   const stt = new FakeStt();
-  const app = await startTestApp({ MOCK_MODE: 'true', STORAGE_BACKEND: 'files' /* these tests read the session folders */, ...env }, createFakeServices({ stt }));
+  const app = await startTestApp({ MOCK_MODE: 'true', ...env }, createFakeServices({ stt }));
   apps.push(app);
   return { app, stt };
 }
@@ -472,7 +472,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
         language: req.language,
         actionItems: [{ owner: 'GeneratedOwnerText', task: 'Send the deck', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-2' }],
       });
-    const app = await startTestApp({ MOCK_MODE: 'true', STORAGE_BACKEND: 'files' /* reads the session folder */ }, createFakeServices({ stt, notes }));
+    const app = await startTestApp({ MOCK_MODE: 'true', }, createFakeServices({ stt, notes }));
     apps.push(app);
     const { c, id } = await meeting(app, stt);
     c.send({ type: 'session.end' });
@@ -500,7 +500,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
   });
 
   it('after the meeting the transcripts and notes.md follow every change (written before the answer)', async () => {
-    const { app, stt } = await boot();
+    const { app, stt } = await boot({ STORAGE_BACKEND: 'files' }); // reads the session folder (sessionDir)
     const { c, id } = await meeting(app, stt);
     c.send({ type: 'session.end' });
     await c.waitFor('session.ended');
@@ -588,7 +588,8 @@ describe('ownership (ARCHITECTURE §14.4) on the speaker routes', () => {
 
   it('a stored session (after a restart) is checked against the owner in session.json', async () => {
     const dataDir = makeTmpDir('p01-owner-restart-');
-    const first = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    // Folder storage: reads session.json (sessionDir); the db backend is covered by session-ownership.test.ts.
+    const first = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     const ana = await signup(first.app.url, 'Ana', 'ana@example.com');
     const { c, id } = await meeting(first.app, first.stt, 3, true, ana);
     c.send({ type: 'session.end' });
@@ -597,7 +598,7 @@ describe('ownership (ARCHITECTURE §14.4) on the speaker routes', () => {
     await first.app.close();
     apps.splice(apps.indexOf(first.app), 1);
 
-    const { app } = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    const { app } = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     expect(app.context.sessions.get(id)).toBeUndefined();
     const login = await fetch(`${app.url}/api/auth/login`, {
       method: 'POST',

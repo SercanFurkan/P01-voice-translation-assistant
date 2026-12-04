@@ -273,8 +273,9 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
   }
   let sessionRetentionDays: number | null = null;
   if (!blank(env.SESSION_RETENTION_DAYS)) {
-    const n = Number(env.SESSION_RETENTION_DAYS);
-    if (!Number.isInteger(n) || n < 0 || n > 3650) problems.push('SESSION_RETENTION_DAYS must be an integer between 0 and 3650');
+    const raw = env.SESSION_RETENTION_DAYS!.trim();
+    const n = /^\d+$/.test(raw) ? Number(raw) : NaN; // digits only: no "1e2", "0x10", "+5"
+    if (!Number.isInteger(n) || n > 3650) problems.push('SESSION_RETENTION_DAYS must be an integer between 0 and 3650');
     else if (n > 0) sessionRetentionDays = n;
   }
 

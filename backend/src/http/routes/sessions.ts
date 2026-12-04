@@ -7,6 +7,7 @@ import type { SessionView } from '../../session/view';
 import { sendApiError, sendJson, sendText } from '../respond';
 import type { Router, RouteContext } from '../router';
 import { accessibleSession } from '../session-access';
+import { guardRepository } from './meetings';
 
 export function sessionInfo(view: SessionView, title?: string | null): SessionInfoResponse {
   return {
@@ -29,8 +30,11 @@ export function registerSessionRoutes(router: Router): void {
     const view = await accessibleSession(ctx);
     if (!view) return;
     // The display title exists only with STORAGE_BACKEND=db (§20.8).
-    const meta = ctx.app.meetings?.getMeta(view.sessionId);
-    sendJson(ctx.res, 200, sessionInfo(view, meta ? meta.title : ctx.app.meetings ? null : undefined));
+    const repository = ctx.app.meetings;
+    const meta = repository ? guardRepository(ctx, 'meta', () => repository.getMeta(view.sessionId)) : null;
+    if (meta && !meta.ok) return;
+    const title = meta?.ok ? meta.value : null;
+    sendJson(ctx.res, 200, sessionInfo(view, title ? title.title : repository ? null : undefined));
   });
 
   router.get('/api/sessions/:id/transcript', async (ctx) => {

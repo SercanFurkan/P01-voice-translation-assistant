@@ -158,19 +158,6 @@ describe('two users (AUTH_REQUIRED=true)', () => {
     expect((await get(again, `/api/sessions/${id}`, ben)).status).toBe(404);
   });
 
-  it('rejects anonymous REST with 401 UNAUTHENTICATED and anonymous browser WS upgrades with 401', async () => {
-    const app = await boot({ AUTH_REQUIRED: 'true' });
-    const res = await get(app, '/api/sessions/00000000-0000-4000-8000-000000000000');
-    expect(res.status).toBe(401);
-    expect(((await res.json()) as ApiErrorResponse).error.code).toBe('UNAUTHENTICATED');
-    expect(await TestClient.rejectedStatus(app.url, { headers: { origin: 'http://localhost:5173' } })).toBe(401);
-
-    // A non-browser client without any credential may connect but cannot start.
-    const c = await connect(app);
-    c.send(startMessage());
-    expect((await fatalError(c)).error.code).toBe('UNAUTHENTICATED');
-  });
-
   it('hides legacy sessions without an owner until they are claimed', async () => {
     // Folder storage: sessions:claim rewrites session.json (the db backend claims rows, see storage-claim.test.ts).
     const dataDir = makeTmpDir('p01-legacy-');

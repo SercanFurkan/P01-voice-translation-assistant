@@ -105,6 +105,33 @@ describe('RetentionJob.runOnce (fake clock)', () => {
     expect((await s.job.runOnce()).deleted).toBe(250);
   });
 
+  it('permanently failing meetings do not starve the ones behind them (keyset paging)', async () => {
+    const clock = new FakeClock();
+    const repo = new FakeMeetingRepository();
+    const old = clock.t - 10 * DAY;
+    for (let i = 1; i <= 120; i++) repo.add({ sessionId: sid(i), startedAtMs: old + i, endedAtMs: old + i }); // 120 undeletable
+    repo.add({ sessionId: sid(500), startedAtMs: old + 1000, endedAtMs: old + 1000 }); // deletable, newest of the expired
+    const tried: string[] = [];
+    const job = new RetentionJob({
+      days: 1,
+      repository: repo,
+      deletion: {
+        deleteSession: async (id) => {
+          tried.push(id);
+          if (id !== sid(500)) throw Object.assign(new Error('EACCES'), { name: 'EACCES' });
+          repo.deleteSession(id);
+          return 'deleted';
+        },
+      },
+      sessions: { get: () => undefined },
+      log: silentLogger,
+      clock,
+    });
+    expect(await job.runOnce()).toEqual({ deleted: 1, skippedLive: 0, failed: 120 });
+    expect(repo.has(sid(500))).toBe(false);
+    expect(tried).toHaveLength(121); // each tried exactly once per run
+  });
+
   it('is single-flight', async () => {
     const s = setup(1);
     const old = s.clock.t - 10 * DAY;

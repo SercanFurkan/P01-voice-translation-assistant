@@ -117,8 +117,6 @@ describe('MeetingDeletion.deleteSession (ARCHITECTURE §20.11)', () => {
     await expect(s.del.deleteSession(A, 'user')).rejects.toThrow();
     expect(s.repository.has(A)).toBe(true);
     expect(s.repository.calls).not.toContain('deleteSession');
-    expect(s.count('export_jobs', A)).toBe(1);
-    expect(s.cache.get(`k-${A}`)).not.toBeNull();
     expect(s.unforgets).toEqual([A]); // the id is not protected after a failure
     fail = false;
     expect(await s.del.deleteSession(A, 'user')).toBe('deleted');
@@ -142,6 +140,39 @@ describe('MeetingDeletion.deleteSession (ARCHITECTURE §20.11)', () => {
     const s = setup();
     await expect(s.del.deleteSession('../..', 'user')).rejects.toThrow();
     expect(s.forgets).toEqual([]);
+  });
+});
+
+describe('a failing step never orphans rows (ARCHITECTURE §20.11)', () => {
+  it.each([
+    ['export_jobs', (s: ReturnType<typeof setup>) => (s.deps.jobStore.deleteForSession = () => { throw Object.assign(new Error('boom: Gizli metin'), { name: 'SqliteError' }); })],
+    ['email_sends', (s: ReturnType<typeof setup>) => (s.deps.emailLog!.deleteForSession = () => { throw Object.assign(new Error('boom: Gizli metin'), { name: 'SqliteError' }); })],
+    ['share_deliveries', (s: ReturnType<typeof setup>) => (s.deps.share.deleteDeliveriesForSession = () => { throw Object.assign(new Error('boom: Gizli metin'), { name: 'SqliteError' }); })],
+  ])('a %s failure leaves the meeting reachable, is logged by step with the error name only, and a retry finishes', async (step, breakIt) => {
+    const lines: string[] = [];
+    const s = setup({}, { lines });
+    const real = { jobs: s.deps.jobStore.deleteForSession, mail: s.deps.emailLog!.deleteForSession, share: s.deps.share.deleteDeliveriesForSession };
+    breakIt(s);
+    await expect(s.del.deleteSession(A, 'user')).rejects.toThrow();
+    expect(s.repository.has(A)).toBe(true); // the meeting is still there: the retry can find it
+    expect(existsSync(join(s.dataDir, 'sessions', A))).toBe(true);
+    const entry = lines.map((l) => JSON.parse(l) as Record<string, unknown>).find((e) => e.msg === 'meeting deletion step failed');
+    expect(entry).toMatchObject({ level: 'error', sessionId: A, step, errName: 'SqliteError' });
+    expect(lines.join('\n')).not.toContain('Gizli');
+    s.deps.jobStore.deleteForSession = real.jobs;
+    s.deps.emailLog!.deleteForSession = real.mail;
+    s.deps.share.deleteDeliveriesForSession = real.share;
+    expect(await s.del.deleteSession(A, 'user')).toBe('deleted');
+    for (const t of ['export_jobs', 'email_sends', 'share_deliveries']) expect(s.count(t, A)).toBe(0);
+    expect(s.repository.has(A)).toBe(false);
+  });
+
+  it('a meeting-rows failure leaves the meeting (and a retry works)', async () => {
+    const s = setup();
+    s.repository.failDeleteOnce = true;
+    await expect(s.del.deleteSession(A, 'user')).rejects.toThrow();
+    expect(s.repository.has(A)).toBe(true);
+    expect(await s.del.deleteSession(A, 'user')).toBe('deleted');
   });
 });
 

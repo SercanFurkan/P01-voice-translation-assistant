@@ -237,7 +237,7 @@ describe('storage config (ARCHITECTURE §20.14)', () => {
     expect(parseConfig({ SESSION_RETENTION_DAYS: v }).sessionRetentionDays).toBe(want);
   });
 
-  it.each(['-1', '3651', '1.5', 'abc'])('rejects SESSION_RETENTION_DAYS=%s', (v) => {
+  it.each(['-1', '3651', '1.5', 'abc', '1e2', '0x10', '+5', '1_0', '30 days'])('rejects SESSION_RETENTION_DAYS=%s', (v) => {
     expect(() => parseConfig({ SESSION_RETENTION_DAYS: v })).toThrow(/SESSION_RETENTION_DAYS/);
   });
 });

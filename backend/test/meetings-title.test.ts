@@ -23,6 +23,15 @@ describe('normalizeTitle', () => {
     expect(normalizeTitle(`ab${c}cd`)).toMatchObject({ ok: false });
   });
 
+  it.each(['\u200b', '\ufeff', '\u00ad', '\u2060', '\u200e', '\u200f'])('rejects invisible format character U+%s', (c) => {
+    expect(normalizeTitle(`ab${c}cd`)).toMatchObject({ ok: false });
+  });
+
+  it('keeps ZWNJ and ZWJ (Persian, emoji sequences)', () => {
+    expect(normalizeTitle('می\u200cخواهم')).toEqual({ ok: true, title: 'می\u200cخواهم' });
+    expect(normalizeTitle('👩\u200d💻 sprint')).toEqual({ ok: true, title: '👩\u200d💻 sprint' });
+  });
+
   it('rejects empty and whitespace-only', () => {
     expect(normalizeTitle('')).toMatchObject({ ok: false });
     expect(normalizeTitle('    ')).toMatchObject({ ok: false });

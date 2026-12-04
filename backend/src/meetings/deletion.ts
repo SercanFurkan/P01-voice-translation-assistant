@@ -31,26 +31,33 @@ export class MeetingDeletion {
   constructor(private readonly deps: MeetingDeletionDeps) {}
 
   /**
-   * Order: live check, folder, rows, related rows, caches. A failure of the folder removal leaves everything else
-   * intact, so the call can be repeated. Never logs titles or text.
+   * Order: live check, related rows, caches, folder, meeting rows. A failure leaves the meeting reachable, so the call
+   * can be repeated. Never logs titles or text.
    * Returns 'live' (nothing deleted) while the meeting is running; throws on a storage failure.
    */
   async deleteSession(id: SessionId, reason: DeletionReason): Promise<DeletionOutcome> {
     const d = this.deps;
     if (!isValidSessionId(id)) throw new Error('invalid session id');
     if ((await d.sessions.forget(id)) === 'live') return 'live';
-    try {
+    // Every step that fails is logged with the error name only, then rethrown. Rows outside the meeting go FIRST and
+    // the meeting itself last, so a failed DELETE leaves a reachable meeting and a repeat finishes it (no orphans).
+    const step = async (name: string, fn: () => unknown): Promise<void> => {
       try {
-        await (d.removeDir ?? ((p) => rm(p, { recursive: true, force: true })))(join(d.dataDir, 'sessions', id));
+        await fn();
       } catch (err) {
-        d.log.error('meeting folder removal failed', { sessionId: id, errName: err instanceof Error ? err.name : 'unknown' });
+        d.log.error('meeting deletion step failed', { sessionId: id, step: name, errName: err instanceof Error ? err.name : 'unknown' });
         throw err;
       }
-      d.repository?.deleteSession(id);
-      d.jobStore.deleteForSession(id);
-      d.emailLog?.deleteForSession(id);
-      d.share.deleteDeliveriesForSession(id);
-      d.exportCache.evictSession(id);
+    };
+    try {
+      await step('export_jobs', () => d.jobStore.deleteForSession(id));
+      await step('email_sends', () => d.emailLog?.deleteForSession(id));
+      await step('share_deliveries', () => d.share.deleteDeliveriesForSession(id));
+      await step('export_cache', () => d.exportCache.evictSession(id));
+      // Folder, then rows: each of them is what makes the meeting reachable (files / db mode), so it goes last-ish and
+      // any failure leaves a meeting that a repeated DELETE can still find and finish.
+      await step('folder', () => (d.removeDir ?? ((p) => rm(p, { recursive: true, force: true })))(join(d.dataDir, 'sessions', id)));
+      await step('rows', () => d.repository?.deleteSession(id));
     } finally {
       d.sessions.unforget(id);
     }

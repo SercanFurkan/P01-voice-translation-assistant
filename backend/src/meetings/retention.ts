@@ -1,6 +1,6 @@
 import type { Logger } from '../log';
 import type { MeetingDeletion } from './deletion';
-import type { MeetingRepository } from './repository';
+import type { ExpiredCursor, MeetingRepository } from './repository';
 
 const DAY_MS = 86_400_000;
 export const RETENTION_FIRST_RUN_MS = 60_000;
@@ -78,14 +78,18 @@ export class RetentionJob {
     const d = this.deps;
     const started = this.clock.now();
     const cutoff = started - d.days * DAY_MS;
-    const seen = new Set<string>();
     const result: RetentionResult = { deleted: 0, skippedLive: 0, failed: 0 };
     try {
+      // Keyset paging: meetings that cannot be deleted (live, or a failing folder) are passed, never re-read, so
+      // they cannot starve the ones behind them. They are retried on the next run.
+      let after: ExpiredCursor | null = null;
       for (;;) {
-        const fresh = d.repository.expiredSessionIds(cutoff, BATCH).filter((id) => !seen.has(id));
-        if (fresh.length === 0) break;
-        for (const id of fresh) {
-          seen.add(id);
+        const batch = d.repository.expiredSessionIds(cutoff, BATCH, after);
+        if (batch.length === 0) break;
+        const last = d.repository.getMeta(batch[batch.length - 1]!);
+        if (!last) break; // vanished meanwhile (deleted elsewhere): the next run continues
+        after = { endedOrStartedMs: last.endedAtMs ?? last.startedAtMs, sessionId: last.sessionId };
+        for (const id of batch) {
           const live = d.sessions.get(id);
           if (live && !live.hasEnded) {
             result.skippedLive++;

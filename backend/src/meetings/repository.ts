@@ -66,6 +66,9 @@ export interface SessionMeta {
   customTitle: boolean;
 }
 
+/** Position in the retention order: COALESCE(ended_at_ms, started_at_ms) and the session id. */
+export interface ExpiredCursor { endedOrStartedMs: number; sessionId: SessionId }
+
 export interface MeetingRepository {
   listSessions(query: SessionListQuery): SessionListPage;
   search(query: SearchQuery): SearchPage;
@@ -77,6 +80,8 @@ export interface MeetingRepository {
   deleteSession(sessionId: SessionId): boolean;
   /** Every session owned by the account, any state, oldest first. */
   sessionIdsOwnedBy(userId: string): SessionId[];
-  /** Up to `limit` sessions with COALESCE(ended_at_ms, started_at_ms) < cutoffMs, oldest first, any owner and state. */
-  expiredSessionIds(cutoffMs: number, limit: number): SessionId[];
+  /** Up to `limit` sessions with COALESCE(ended_at_ms, started_at_ms) < cutoffMs, oldest first (then id), any owner and
+   *  state. With `after`, only sessions strictly after that (COALESCE(ended_at_ms, started_at_ms), id) position, so a
+   *  caller can page past meetings it cannot delete. */
+  expiredSessionIds(cutoffMs: number, limit: number, after?: ExpiredCursor | null): SessionId[];
 }

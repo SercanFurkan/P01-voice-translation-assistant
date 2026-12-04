@@ -35,7 +35,8 @@ function parseLimit(params: URLSearchParams, def: number, max: number): number {
 }
 
 function validYmd(y: number, m: number, d: number): boolean {
-  if (m < 1 || m > 12 || d < 1) return false;
+  // Years below 1000 are refused: Date.UTC maps 0..99 to 19xx.
+  if (y < 1000 || m < 1 || m > 12 || d < 1) return false;
   return d <= new Date(Date.UTC(y, m, 0)).getUTCDate();
 }
 

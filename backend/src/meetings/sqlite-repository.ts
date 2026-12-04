@@ -4,6 +4,7 @@ import { putTitleDoc } from '../db/search-docs';
 import { withTransaction } from '../db/tx';
 import { toFtsQuery } from './search-text';
 import type {
+  ExpiredCursor,
   ListCursor,
   MeetingRepository,
   OwnerScope,
@@ -178,13 +179,14 @@ export class SqliteMeetingRepository implements MeetingRepository {
       .map((r) => str(r.id));
   }
 
-  expiredSessionIds(cutoffMs: number, limit: number): SessionId[] {
+  expiredSessionIds(cutoffMs: number, limit: number, after: ExpiredCursor | null = null): SessionId[] {
     return this.db
       .prepare(
         `SELECT id FROM sessions WHERE COALESCE(ended_at_ms, started_at_ms) < ?
+           AND (? IS NULL OR COALESCE(ended_at_ms, started_at_ms) > ? OR (COALESCE(ended_at_ms, started_at_ms) = ? AND id > ?))
          ORDER BY COALESCE(ended_at_ms, started_at_ms) ASC, id ASC LIMIT ?`,
       )
-      .all(cutoffMs, limit)
+      .all(cutoffMs, after?.endedOrStartedMs ?? null, after?.endedOrStartedMs ?? 0, after?.endedOrStartedMs ?? 0, after?.sessionId ?? '', limit)
       .map((r) => str(r.id));
   }
 

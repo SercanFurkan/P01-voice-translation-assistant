@@ -408,6 +408,12 @@ describe('SqliteMeetingRepository: meta, delete, ownership, expiry', () => {
     expect(c.repo.expiredSessionIds(T0 + 1001, 10)).toEqual([old2, old1]);
     expect(c.repo.expiredSessionIds(T0 + 5001, 10)).toEqual([old2, old1, edge]);
     expect(c.repo.expiredSessionIds(T0 + 5001, 2)).toEqual([old2, old1]);
+    // keyset: strictly after a (COALESCE(ended, started), id) position, ties broken by id
+    expect(c.repo.expiredSessionIds(T0 + 5001, 10, { endedOrStartedMs: T0 + 10, sessionId: old2 })).toEqual([old1, edge]);
+    expect(c.repo.expiredSessionIds(T0 + 5001, 10, { endedOrStartedMs: T0 + 1000, sessionId: old1 })).toEqual([edge]);
+    expect(c.repo.expiredSessionIds(T0 + 5001, 10, { endedOrStartedMs: T0 + 5000, sessionId: edge })).toEqual([]);
+    expect(c.repo.expiredSessionIds(T0 + 5001, 10, { endedOrStartedMs: T0 + 1000, sessionId: '' })).toEqual([old1, edge]);
+    expect(c.repo.expiredSessionIds(T0 + 5001, 10, null)).toEqual([old2, old1, edge]);
   });
 });
 
