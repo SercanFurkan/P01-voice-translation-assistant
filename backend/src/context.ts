@@ -5,6 +5,8 @@ import type { IntegrationService } from './integrations/service';
 import type { ExportService } from './export/service';
 import type { Logger } from './log';
 import type { ShareService } from './share/service';
+import type { MeetingDeletion } from './meetings/deletion';
+import type { MeetingRepository } from './meetings/repository';
 import type { SessionManager } from './session/session-manager';
 import type { SessionStore } from './storage/session-store';
 
@@ -16,6 +18,10 @@ export interface AppContext {
   sessions: SessionManager;
   store: SessionStore;
   exports: ExportService;
+  /** Past meetings: list, search, title, retention queries. Null with STORAGE_BACKEND=files (§20.6). */
+  meetings: MeetingRepository | null;
+  /** Deletes one meeting everywhere (§20.11). */
+  meetingDeletion: MeetingDeletion;
   /** Accounts, login sessions and extension credentials (§14). */
   auth: AuthService;
   /** OAuth integrations and export jobs (§18). */

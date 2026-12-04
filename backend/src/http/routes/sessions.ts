@@ -8,7 +8,7 @@ import { sendApiError, sendJson, sendText } from '../respond';
 import type { Router, RouteContext } from '../router';
 import { accessibleSession } from '../session-access';
 
-export function sessionInfo(view: SessionView): SessionInfoResponse {
+export function sessionInfo(view: SessionView, title?: string | null): SessionInfoResponse {
   return {
     sessionId: view.sessionId,
     state: view.state,
@@ -20,13 +20,17 @@ export function sessionInfo(view: SessionView): SessionInfoResponse {
     notes: view.notes,
     downloads: downloadsFor(view.sessionId),
     consent: view.consent ?? null,
+    ...(title !== undefined ? { title } : {}),
   };
 }
 
 export function registerSessionRoutes(router: Router): void {
   router.get('/api/sessions/:id', async (ctx) => {
     const view = await accessibleSession(ctx);
-    if (view) sendJson(ctx.res, 200, sessionInfo(view));
+    if (!view) return;
+    // The display title exists only with STORAGE_BACKEND=db (§20.8).
+    const meta = ctx.app.meetings?.getMeta(view.sessionId);
+    sendJson(ctx.res, 200, sessionInfo(view, meta ? meta.title : ctx.app.meetings ? null : undefined));
   });
 
   router.get('/api/sessions/:id/transcript', async (ctx) => {

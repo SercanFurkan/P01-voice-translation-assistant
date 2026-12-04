@@ -3,6 +3,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, Speaker, SpeakersChangedResponse, SpeakersResponse } from '@p01/shared';
 import type { RunningApp } from '../src/app';
+import type { FileSessionStore } from '../src/storage/session-store';
 import { startTestApp } from './helpers/app';
 import { signup, type Account } from './helpers/auth';
 import { createFakeServices, FakeNotesGenerator, fakeNotes } from './helpers/fake-services';
@@ -54,7 +55,7 @@ const errorCode = (r: Reply) => (r.json as ApiErrorResponse).error.code;
 /** A running app whose STT is a FakeStt, so tests decide which speaker label each final carries. */
 async function boot(env: Record<string, string | undefined> = {}) {
   const stt = new FakeStt();
-  const app = await startTestApp({ MOCK_MODE: 'true', ...env }, createFakeServices({ stt }));
+  const app = await startTestApp({ MOCK_MODE: 'true', STORAGE_BACKEND: 'files' /* these tests read the session folders */, ...env }, createFakeServices({ stt }));
   apps.push(app);
   return { app, stt };
 }
@@ -471,7 +472,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
         language: req.language,
         actionItems: [{ owner: 'GeneratedOwnerText', task: 'Send the deck', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-2' }],
       });
-    const app = await startTestApp({ MOCK_MODE: 'true' }, createFakeServices({ stt, notes }));
+    const app = await startTestApp({ MOCK_MODE: 'true', STORAGE_BACKEND: 'files' /* reads the session folder */ }, createFakeServices({ stt, notes }));
     apps.push(app);
     const { c, id } = await meeting(app, stt);
     c.send({ type: 'session.end' });
@@ -512,7 +513,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
     expect(res.status).toBe(200);
     expect((res.json as SpeakersChangedResponse).notesStale).toBe(true);
     // the files on disk, not only the live render
-    const dir = app.context.store.sessionDir(id);
+    const dir = (app.context.store as FileSessionStore).sessionDir(id);
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
     expect(readFileSync(join(dir, 'transcript.md'), 'utf8')).toContain('Mehmet (tr)');
@@ -615,7 +616,7 @@ describe('ownership (ARCHITECTURE §14.4) on the speaker routes', () => {
     await app.context.store.flush(id);
     const { readFileSync } = await import('node:fs');
     const { join } = await import('node:path');
-    expect(JSON.parse(readFileSync(join(app.context.store.sessionDir(id), 'session.json'), 'utf8')).ownerId).toBe(ana.user.id);
+    expect(JSON.parse(readFileSync(join((app.context.store as FileSessionStore).sessionDir(id), 'session.json'), 'utf8')).ownerId).toBe(ana.user.id);
     for (const r of await routes(app, id, ben)) expect(r.status).toBe(404);
   });
 

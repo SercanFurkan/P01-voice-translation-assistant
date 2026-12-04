@@ -20,6 +20,8 @@ import { ShareService } from './share/service';
 import type { EgressOptions } from './share/egress';
 import { SmtpEmailSender, type EmailSender } from './share/email/sender';
 import { openDatabase } from './db/database';
+import { MeetingDeletion } from './meetings/deletion';
+import type { MeetingRepository } from './meetings/repository';
 import { SessionManager } from './session/session-manager';
 import { FileSessionStore } from './storage/session-store';
 import { loadSpeechServices } from './services';
@@ -53,6 +55,8 @@ export interface CreateAppOptions {
   egress?: EgressOptions;
   /** Email sender (tests inject a mock). Default: SMTP from SMTP_URL, or none (email disabled). */
   emailSender?: EmailSender;
+  /** Test-only: replaces the repository of the storage backend (route tests use an in-memory fake). Never from env. */
+  meetingRepository?: MeetingRepository;
 }
 
 export interface AppHandle {
@@ -81,6 +85,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     options.logger ?? createLogger({ level: config.logLevel, secrets: collectSecrets(options.env) });
   const services = options.services ?? (loadSpeechServices(options.env));
 
+  const db = openDatabase(config.databasePath);
   const store = new FileSessionStore(config.dataDir, log, {
     onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
   });
@@ -92,7 +97,6 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     fontCss: loadFontCss,
     ...(options.exportBuilders ? { builders: options.exportBuilders } : {}),
   });
-  const db = openDatabase(config.databasePath);
   const auth = new AuthService({
     store: new SqliteUserStore(db),
     log: log.child({ component: 'auth' }),
@@ -127,7 +131,18 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     ...(options.egress ? { egress: options.egress } : {}),
   });
-  const context: AppContext = { config, services, log, sessions, store, exports, auth, integrations, share, startedAtMs: Date.now() };
+  const meetings: MeetingRepository | null = options.meetingRepository ?? null;
+  const meetingDeletion = new MeetingDeletion({
+    dataDir: config.dataDir,
+    sessions,
+    repository: meetings,
+    jobStore: integrations.jobStore,
+    emailLog: share.emailLog,
+    share,
+    exportCache: exports.cache,
+    log: log.child({ component: 'meetings' }),
+  });
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, auth, integrations, share, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   router.setFallback(createStaticHandler(config.frontendDistDir));
