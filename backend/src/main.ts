@@ -15,6 +15,7 @@ async function main(): Promise<void> {
     if (stopping) return;
     stopping = true;
     app.context.log.info('shutting down', { signal });
+    app.beginDrain(); // /readyz 503 and no new WebSocket upgrades while sessions end
     // Safety net: never hang on shutdown (sessions get up to ~10 s to drain and persist).
     setTimeout(() => process.exit(1), 30_000).unref();
     app.close().then(

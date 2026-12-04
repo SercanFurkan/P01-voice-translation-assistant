@@ -4,6 +4,8 @@ import type { SpeechServices } from '@p01/shared';
 import { defaultAllowedOrigins, parseConfig, type AppConfig, type Env } from './config';
 import type { AppContext } from './context';
 import { createStaticHandler } from './http/static';
+import { buildSecurityHeaders, setHeaders } from './http/security-headers';
+import { checkProduction } from './production-check';
 import { Router } from './http/router';
 import { registerRoutes } from './http/routes';
 import { ChromiumPdfRenderer } from './export/pdf/chromium-renderer';
@@ -76,6 +78,8 @@ export interface AppHandle {
   url: string;
   /** Ends sessions gracefully, then stops the HTTP server. */
   close(): Promise<void>;
+  /** SIGTERM step 1 (ARCHITECTURE §21.11): /readyz answers 503 and new WS upgrades 503. Idempotent. */
+  beginDrain(): void;
 }
 
 /** Internal handle with extras for tests/main. */
@@ -216,9 +220,12 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
-  router.setFallback(createStaticHandler(config.frontendDistDir));
+  const securityHeaders = buildSecurityHeaders(config);
+  router.setFallback(createStaticHandler(config.frontendDistDir, { htmlHeaders: securityHeaders.html, assetHeaders: securityHeaders.asset }));
 
   const server = createServer((req, res) => {
+    setHeaders(res, securityHeaders.api);
+    res.on('finish', () => metrics.http(res.statusCode));
     void router.handle(req, res, context);
   });
 
@@ -279,9 +286,14 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     storage: config.storageBackend,
   });
 
+  if (config.production) for (const warning of checkProduction(options.env, config).warnings) log.warn(warning);
+  const beginDrain = (): void => {
+    health.draining = true;
+  };
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
     closing ??= (async () => {
+      beginDrain();
       log.info('closing: ending sessions');
       await retention?.close();
       await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
@@ -298,5 +310,5 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     return closing;
   };
 
-  return { port, url, close, config, server, gateway, context };
+  return { port, url, close, beginDrain, config, server, gateway, context };
 }
