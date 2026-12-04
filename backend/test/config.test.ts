@@ -242,6 +242,17 @@ describe('storage config (ARCHITECTURE §20.14)', () => {
   });
 });
 
+const SAFE_PROD = {
+  NODE_ENV: 'production',
+  AUTH_REQUIRED: 'true',
+  SONIOX_API_KEY: 'soniox-dummy-key-value',
+  ANTHROPIC_API_KEY: 'anthropic-dummy-key-value',
+  PUBLIC_BASE_URL: 'https://app.example.com',
+  ALLOWED_ORIGINS: 'https://app.example.com',
+  TRUST_PROXY: 'loopback',
+  DAILY_COST_LIMIT_USD: '50',
+};
+
 describe('parseConfig: going-online fields (§21.15)', () => {
   const p = (env: Record<string, string>) => parseConfig(env, { projectRoot: '/proj' });
   const msg = (env: Record<string, string>): string => {
@@ -269,7 +280,7 @@ describe('parseConfig: going-online fields (§21.15)', () => {
   });
 
   it('parses NODE_ENV production only when it equals production', () => {
-    expect(p({ NODE_ENV: ' Production ' }).production).toBe(true);
+    expect(p({ ...SAFE_PROD, NODE_ENV: ' Production ' }).production).toBe(true);
     expect(p({ NODE_ENV: 'prod' }).production).toBe(false);
     expect(p({ NODE_ENV: '' }).production).toBe(false);
   });
@@ -325,6 +336,6 @@ describe('parseConfig: going-online fields (§21.15)', () => {
 
   it('defaults REQUIRE_CONSENT to true in production even on loopback', () => {
     expect(p({ HOST: '127.0.0.1' }).requireConsent).toBe(false);
-    expect(p({ HOST: '127.0.0.1', NODE_ENV: 'production' }).requireConsent).toBe(true);
+    expect(p({ ...SAFE_PROD, HOST: '127.0.0.1' }).requireConsent).toBe(true);
   });
 });

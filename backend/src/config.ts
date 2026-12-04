@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { isIP } from 'node:net';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkProduction } from './production-check';
 
 /** Repo root (backend/src -> backend -> root). Relative DATA_DIR / frontend/dist are resolved against it. */
 export const PROJECT_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -423,5 +424,9 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
   if (problems.length > 0) throw new ConfigError(problems);
   config.integrations = parseIntegrations(env, config.publicBaseUrl);
   Object.assign(config.sharing, parseEmail(env));
+  if (config.production) {
+    const { problems: prod } = checkProduction(env, config);
+    if (prod.length > 0) throw new ConfigError(prod);
+  }
   return config;
 }
