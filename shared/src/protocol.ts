@@ -160,6 +160,9 @@ export const ERROR_CODES = [
   'RESUME_REJECTED',
   'AUDIO_BUFFER_OVERFLOW',
   'SESSION_LIMIT_REACHED',
+  // Launch limits (ARCHITECTURE §21): per-user daily meeting minutes; server-wide daily cost guard
+  'USAGE_LIMIT_REACHED',
+  'CAPACITY_REACHED',
   // STT
   'STT_UNAVAILABLE',
   'STT_AUTH_FAILED',
@@ -929,6 +932,72 @@ export interface HealthResponse {
   services: ServiceModes;
 }
 
+/* ---- Going online: health, readiness, metrics (ARCHITECTURE §21) ---- */
+
+/** GET /healthz: liveness. No database access, no personal data. */
+export interface LivenessResponse {
+  status: 'ok';
+}
+
+/** GET /readyz: 200 with status "ready", 503 with "not_ready". No personal data. */
+export interface ReadinessResponse {
+  status: 'ready' | 'not_ready';
+  checks: {
+    database: 'ok' | 'fail';
+    /** True after SIGTERM: the server is ending sessions and will stop. */
+    draining: boolean;
+  };
+}
+
+/** Upper-case error codes counted by the metrics registry (server-sent codes only). */
+export type MetricsErrorCounts = Partial<Record<ErrorCode, number>>;
+
+/**
+ * GET /api/metrics (loopback without proxy headers, or Bearer METRICS_TOKEN). Counters since process start unless
+ * stated. Never contains user ids, session ids, emails, IP addresses or meeting text.
+ */
+export interface MetricsResponse {
+  schemaVersion: 1;
+  generatedAt: IsoDateString;
+  version: string;
+  uptimeSec: number;
+  sessions: {
+    /** Gauges: in-memory sessions by state. */
+    active: number;
+    detached: number;
+    ending: number;
+    startedTotal: number;
+    resumedTotal: number;
+    /** Ended sessions by EndReason. */
+    endedTotal: Record<string, number>;
+    /** Refused session.start by error code (SESSION_LIMIT_REACHED, USAGE_LIMIT_REACHED, CAPACITY_REACHED, …). */
+    refusedTotal: MetricsErrorCounts;
+  };
+  ws: {
+    connections: number;
+    /** Upgrades refused, by reason. */
+    rejectedTotal: { origin: number; perIp: number; unauthenticated: number; draining: number };
+  };
+  /** Over the last PIPELINE_SAMPLE_WINDOW translation.final messages of all sessions. Null without samples. */
+  pipelineMs: { p50: number | null; p95: number | null; samples: number; window: number };
+  stt: { reconnectsTotal: number; downTotal: number };
+  translation: { doneTotal: number; failedTotal: number };
+  notes: { callsTotal: { live: number; final: number; translation: number }; failedTotal: number };
+  /** Error codes sent to clients (WS `error`, translation.failed, notes failures). */
+  errorsTotal: MetricsErrorCounts;
+  http: { requestsTotal: number; byStatusClass: { '2xx': number; '3xx': number; '4xx': number; '5xx': number } };
+  cost: {
+    /** Current UTC day, YYYY-MM-DD. */
+    day: string;
+    estimateUsd: number;
+    /** DAILY_COST_LIMIT_USD; null = guard off. */
+    limitUsd: number | null;
+    limitReached: boolean;
+    sttMinutesToday: number;
+  };
+  process: { rssBytes: number; heapUsedBytes: number; eventLoopDelayP95Ms: number | null };
+}
+
 /** GET /api/config — everything the UI needs to render the setup screen. */
 export interface ConfigResponse {
   /** Newest version the server speaks (a v3 server reports LATEST_PROTOCOL_VERSION). */
@@ -1138,6 +1207,24 @@ export interface AccountExportFile {
   account: { id: string; name: string; email: string; createdAt: IsoDateString };
   /** Owned meetings, oldest first. */
   sessions: AccountExportSession[];
+  /** Issue #11 (ARCHITECTURE §21.7): usage records of the account (numbers only), oldest first. Absent before #11. */
+  usage?: AccountUsageRecord[];
+}
+
+/** One per-meeting usage record as exported to its owner (ARCHITECTURE §21.7). No content, numbers only. */
+export interface AccountUsageRecord {
+  sessionId: SessionId;
+  /** UTC day (YYYY-MM-DD) the meeting started. */
+  day: string;
+  startedAt: IsoDateString;
+  /** Audio streamed to speech recognition (ms). */
+  sttAudioMs: number;
+  translationInputTokens: number;
+  translationOutputTokens: number;
+  notesInputTokens: number;
+  notesOutputTokens: number;
+  /** Server-side cost estimate in USD (list prices at the time of use). */
+  estimatedCostUsd: number;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1260,6 +1347,11 @@ export interface TranslateOptions {
   signal?: AbortSignal;
   /** Called with the full text so far while streaming (optional optimisation). */
   onPartial?: (textSoFar: string) => void;
+  /**
+   * Issue #11 (ARCHITECTURE §21.7): called once per successful API response with token usage (numbers only).
+   * Optional for implementations; when it is never called the backend estimates the tokens.
+   */
+  onUsage?: (usage: NotesUsage) => void;
 }
 
 /**
