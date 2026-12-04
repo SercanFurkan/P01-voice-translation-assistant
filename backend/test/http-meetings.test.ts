@@ -26,7 +26,7 @@ const T0 = Date.UTC(2026, 2, 1);
 async function boot(env: Record<string, string> = {}, repo: FakeMeetingRepository | null = new FakeMeetingRepository()) {
   const full = { MOCK_MODE: 'true', ...env };
   const app = await startApp({
-    env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), ...full },
+    env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), STORAGE_BACKEND: 'files', ...full },
     services: createSpeechServices(full),
     logger: silentLogger,
     ...(repo ? { meetingRepository: repo } : {}),
@@ -349,3 +349,104 @@ describe('DELETE /api/sessions/:id', () => {
   });
 });
 
+
+describe('with the database backend (real repository)', () => {
+  async function bootDb(env: Record<string, string> = {}) {
+    const full = { MOCK_MODE: 'true', ...env };
+    const app = await startApp({
+      env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), ...full },
+      services: createSpeechServices(full),
+      logger: silentLogger,
+    });
+    apps.push(app);
+    return app;
+  }
+
+  async function runMeeting(app: RunningApp, cookie?: string) {
+    const c = await TestClient.connect(app.url, cookie ? { headers: { Cookie: cookie } } : {});
+    clients.push(c);
+    c.send(startMessage());
+    const { sessionId } = await c.waitFor('session.started');
+    c.sendAudioMs(6000);
+    await c.waitFor('translation.final', (m) => m.segmentId === 'seg-000002');
+    return { c, id: sessionId };
+  }
+
+  it('list, search, rename and delete a real meeting; nothing is written to the sessions folder', async () => {
+    const app = await bootDb();
+    expect(app.context.meetings).not.toBeNull();
+    const { c, id: sid } = await runMeeting(app);
+
+    // live: listed with the in-memory state
+    let list = (await (await api(app, '/api/sessions')).json()) as SessionListResponse;
+    expect(list.items).toHaveLength(1);
+    expect(list.items[0]).toMatchObject({ sessionId: sid, state: 'active', title: null, customTitle: false, segmentCount: 2 });
+    expect((await api(app, `/api/sessions/${sid}`).then((r) => r.json())) as SessionInfoResponse).toMatchObject({ title: null });
+    // a running meeting cannot be deleted
+    expect((await api(app, `/api/sessions/${sid}`, { method: 'DELETE' })).status).toBe(409);
+
+    c.send({ type: 'session.end' });
+    await c.waitFor('session.ended');
+    list = (await (await api(app, '/api/sessions')).json()) as SessionListResponse;
+    expect(list.items[0]!.state).toBe('ended');
+
+    // search finds a word of the transcript regardless of case
+    const view = await app.context.store.load(sid);
+    const word = view!.segments[0]!.text.split(/[^\p{L}\p{N}]+/u).find((w) => [...w].length >= 3)!;
+    const found = (await (await api(app, `/api/sessions/search?q=${encodeURIComponent(word.toUpperCase())}`)).json()) as SearchResponse;
+    expect(found.items.length).toBeGreaterThan(0);
+    // order inside a meeting: notes items first, then transcript order
+    const seg = found.items.find((h) => h.kind === 'segment');
+    expect(seg).toMatchObject({ sessionId: sid, segmentId: 'seg-000001' });
+    expect(seg!.highlights.length).toBeGreaterThan(0);
+
+    // rename: title appears in list, info and search
+    const renamed = await patch(app, sid, { title: 'İstanbul planlama' });
+    expect(await renamed.json()).toEqual({ sessionId: sid, title: 'İstanbul planlama', customTitle: true });
+    list = (await (await api(app, '/api/sessions')).json()) as SessionListResponse;
+    expect(list.items[0]).toMatchObject({ title: 'İstanbul planlama', customTitle: true });
+    expect(((await (await api(app, `/api/sessions/${sid}`)).json()) as SessionInfoResponse).title).toBe('İstanbul planlama');
+    const byTitle = (await (await api(app, '/api/sessions/search?q=ISTANBUL')).json()) as SearchResponse;
+    expect(byTitle.items[0]).toMatchObject({ kind: 'title', sessionTitle: 'İstanbul planlama', segmentId: null });
+    expect(byTitle.items[0]!.highlights).toEqual([[0, 8]]);
+
+    expect(existsSync(join(app.config.dataDir, 'sessions', sid))).toBe(false); // db mode writes no folder
+
+    const del = await api(app, `/api/sessions/${sid}`, { method: 'DELETE' });
+    expect(del.status).toBe(204);
+    expect((await api(app, `/api/sessions/${sid}`)).status).toBe(404);
+    expect(((await (await api(app, '/api/sessions')).json()) as SessionListResponse).items).toEqual([]);
+    expect(((await (await api(app, '/api/sessions/search?q=ISTANBUL')).json()) as SearchResponse).items).toEqual([]);
+    expect((await api(app, `/api/sessions/${sid}`, { method: 'DELETE' })).status).toBe(404);
+  });
+
+  it('is owner scoped end to end', async () => {
+    const app = await bootDb({ AUTH_REQUIRED: 'true' });
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const ben = await signup(app.url, 'Ben', 'ben@example.com');
+    const { id: sid, c } = await runMeeting(app, ana.cookie);
+    c.send({ type: 'session.end' });
+    await c.waitFor('session.ended');
+    const ids = async (acc: Account) => ((await (await api(app, '/api/sessions', {}, acc.cookie)).json()) as SessionListResponse).items.map((i) => i.sessionId);
+    expect(await ids(ana)).toEqual([sid]);
+    expect(await ids(ben)).toEqual([]);
+    expect((await patch(app, sid, { title: 'x1' }, ben.cookie)).status).toBe(404);
+    expect((await api(app, `/api/sessions/${sid}`, { method: 'DELETE' }, ben.cookie)).status).toBe(404);
+    expect((await api(app, `/api/sessions/${sid}`, { method: 'DELETE' }, ana.cookie)).status).toBe(204);
+  });
+
+  it('account delete and export work on the real repository', async () => {
+    const app = await bootDb({ AUTH_REQUIRED: 'true' });
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const { id: sid, c } = await runMeeting(app, ana.cookie);
+    c.send({ type: 'session.end' });
+    await c.waitFor('session.ended');
+    const file = (await (await api(app, '/api/account/export', {}, ana.cookie)).json()) as { sessions: Array<{ sessionId: string; segments: unknown[] }> };
+    expect(file.sessions.map((s) => s.sessionId)).toEqual([sid]);
+    expect(file.sessions[0]!.segments).toHaveLength(2);
+    const res = await api(app, '/api/account', { method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: 'password-123' }) }, ana.cookie);
+    expect(res.status).toBe(204);
+    expect(app.context.meetings!.sessionIdsOwnedBy(ana.user.id)).toEqual([]);
+    expect(await app.context.store.load(sid)).toBeNull();
+  });
+});

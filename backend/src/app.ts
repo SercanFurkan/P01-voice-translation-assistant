@@ -24,7 +24,7 @@ import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
 import type { MeetingRepository } from './meetings/repository';
 import { SessionManager } from './session/session-manager';
-import { FileSessionStore } from './storage/session-store';
+import { createSessionStorage } from './storage/factory';
 import { loadSpeechServices } from './services';
 import { WsGateway } from './ws/gateway';
 import type { HeartbeatOptions } from './ws/heartbeat';
@@ -87,9 +87,13 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const services = options.services ?? (loadSpeechServices(options.env));
 
   const db = openDatabase(config.databasePath);
-  const store = new FileSessionStore(config.dataDir, log, {
-    onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure(),
+  const storage = createSessionStorage({
+    config,
+    db,
+    log: log.child({ component: 'storage' }),
+    hooks: { onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure() },
   });
+  const store = storage.store;
   const sessions: SessionManager = new SessionManager({ config, services, log, store, onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
@@ -132,7 +136,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     sleep: options.integrationsSleep ?? ((ms) => new Promise<void>((resolve) => setTimeout(resolve, ms))),
     ...(options.egress ? { egress: options.egress } : {}),
   });
-  const meetings: MeetingRepository | null = options.meetingRepository ?? null;
+  const meetings: MeetingRepository | null = options.meetingRepository ?? storage.repository;
   const meetingDeletion = new MeetingDeletion({
     dataDir: config.dataDir,
     sessions,
@@ -188,6 +192,8 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   integrations.jobs.peers.push(integrations.deliveryJobs);
 
   try {
+    // Folders of earlier versions are imported before the first request (ARCHITECTURE §20.9); a bad folder never throws.
+    await storage.importLegacy();
     await new Promise<void>((resolve, reject) => {
       server.once('error', reject);
       server.listen(config.port, config.host, () => {
@@ -211,6 +217,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     notes: `${services.modes.notes.model}(${services.modes.notes.mode})`,
     liveNotes: services.modes.liveNotes.enabled ? `${services.modes.liveNotes.model}(${services.modes.liveNotes.mode})` : 'off',
     authRequired: config.authRequired,
+    storage: config.storageBackend,
   });
 
   let closing: Promise<void> | null = null;

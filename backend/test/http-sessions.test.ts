@@ -119,7 +119,7 @@ describe('GET /api/sessions/:id/transcript', () => {
 describe('persistence', () => {
   it('appends segments and translations to segments.jsonl as they happen', async () => {
     const dataDir = makeTmpDir('p01-data-');
-    const app = await boot({ DATA_DIR: dataDir });
+    const app = await boot({ DATA_DIR: dataDir, STORAGE_BACKEND: 'files' }); // reads segments.jsonl
     const { id } = await runMeeting(app);
     await app.context.store.flush(id);
     const dir = join(dataDir, 'sessions', id);

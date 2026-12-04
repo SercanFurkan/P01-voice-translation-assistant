@@ -97,8 +97,9 @@ describe('two users (AUTH_REQUIRED=true)', () => {
   });
 
   it('writes ownerId to session.json and keeps the owner after a restart from disk', async () => {
+    // Folder storage: this test reads session.json itself (the db backend has no folders).
     const dataDir = makeTmpDir('p01-own-');
-    const app = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    const app = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     const ana = await signup(app.url, 'Ana', 'ana@example.com');
     const { c, id } = await meeting(app, ana);
     c.send({ type: 'session.end' });
@@ -106,6 +107,42 @@ describe('two users (AUTH_REQUIRED=true)', () => {
     await app.context.store.flush(id);
     const record = JSON.parse(readFileSync(join(dataDir, 'sessions', id, 'session.json'), 'utf8'));
     expect(record.ownerId).toBe(ana.user.id);
+    await app.close();
+    apps.splice(apps.indexOf(app), 1);
+
+    const again = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
+    const login = await fetch(`${again.url}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'ana@example.com', password: 'password-123' }),
+    });
+    const cookie = (login.headers.get('set-cookie') ?? '').split(';')[0]!;
+    expect((await fetch(`${again.url}/api/sessions/${id}`, { headers: { cookie } })).status).toBe(200);
+    const ben = await signup(again.url, 'Ben', 'ben@example.com');
+    expect((await get(again, `/api/sessions/${id}`, ben)).status).toBe(404);
+  });
+
+  it('rejects anonymous REST with 401 UNAUTHENTICATED and anonymous browser WS upgrades with 401', async () => {
+    const app = await boot({ AUTH_REQUIRED: 'true' });
+    const res = await get(app, '/api/sessions/00000000-0000-4000-8000-000000000000');
+    expect(res.status).toBe(401);
+    expect(((await res.json()) as ApiErrorResponse).error.code).toBe('UNAUTHENTICATED');
+    expect(await TestClient.rejectedStatus(app.url, { headers: { origin: 'http://localhost:5173' } })).toBe(401);
+
+    // A non-browser client without any credential may connect but cannot start.
+    const c = await connect(app);
+    c.send(startMessage());
+    expect((await fatalError(c)).error.code).toBe('UNAUTHENTICATED');
+  });
+
+  it('keeps the owner after a restart (db backend)', async () => {
+    const dataDir = makeTmpDir('p01-own-');
+    const app = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    const { c, id } = await meeting(app, ana);
+    c.send({ type: 'session.end' });
+    await c.waitFor('session.ended');
+    await app.context.store.flush(id);
     await app.close();
     apps.splice(apps.indexOf(app), 1);
 
@@ -135,8 +172,9 @@ describe('two users (AUTH_REQUIRED=true)', () => {
   });
 
   it('hides legacy sessions without an owner until they are claimed', async () => {
+    // Folder storage: sessions:claim rewrites session.json (the db backend claims rows, see storage-claim.test.ts).
     const dataDir = makeTmpDir('p01-legacy-');
-    const anon = await boot({ DATA_DIR: dataDir });
+    const anon = await boot({ DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     const { c, id } = await meeting(anon);
     c.send({ type: 'session.end' });
     await c.waitFor('session.ended');
@@ -144,7 +182,7 @@ describe('two users (AUTH_REQUIRED=true)', () => {
     await anon.close();
     apps.splice(apps.indexOf(anon), 1);
 
-    const app = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir });
+    const app = await boot({ AUTH_REQUIRED: 'true', DATA_DIR: dataDir, STORAGE_BACKEND: 'files' });
     const ana = await signup(app.url, 'Ana', 'ana@example.com');
     expect((await get(app, `/api/sessions/${id}`, ana)).status).toBe(404);
 

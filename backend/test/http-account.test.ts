@@ -30,7 +30,7 @@ async function boot(env: Record<string, string> = {}, repo: FakeMeetingRepositor
   const providers = await startFakeProviders();
   fakes.push(providers);
   const app = await startApp({
-    env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), ...full },
+    env: { PORT: '0', HOST: '127.0.0.1', DATA_DIR: makeTmpDir('p01-data-'), STORAGE_BACKEND: 'files', ...full },
     services: createSpeechServices(full),
     logger: logLines ? createLogger({ level: 'debug', sink: (l) => logLines.push(l) }) : silentLogger,
     integrationEndpoints: providers.endpoints,
