@@ -85,7 +85,9 @@ export class AuthService {
   private readonly log: Logger;
   private readonly now: () => number;
   private readonly hasher: NonNullable<AuthServiceDeps['hasher']>;
+  /** Login/signup/password re-check per email, and per client IP: separate maps (see FixedWindowLimiter). */
   private readonly limiter: FixedWindowLimiter;
+  private readonly ipLimiter: FixedWindowLimiter;
   private readonly pairingLimiter: FixedWindowLimiter;
   private lastPairingCapacityWarnAt = -Infinity;
   private lastPairingLimitWarnAt = -Infinity;
@@ -99,6 +101,7 @@ export class AuthService {
     this.now = deps.now ?? Date.now;
     this.hasher = deps.hasher ?? { hash: hashPassword, verify: verifyPassword };
     this.limiter = new FixedWindowLimiter(deps.settings.rateLimitWindowMs, this.now);
+    this.ipLimiter = new FixedWindowLimiter(deps.settings.rateLimitWindowMs, this.now);
     this.pairingLimiter = new FixedWindowLimiter(PAIRING_RATE_LIMIT_WINDOW_MS, this.now);
   }
 
@@ -304,7 +307,7 @@ export class AuthService {
 
   private checkRateLimit(email: string, ip: string): void {
     const byEmail = this.limiter.hit(`email:${email}`, this.settings.rateLimitMax);
-    const byIp = this.limiter.hit(`ip:${ipLimitKey(ip)}`, this.settings.rateLimitIpMax);
+    const byIp = this.ipLimiter.hit(ipLimitKey(ip), this.settings.rateLimitIpMax);
     const wait = Math.max(byEmail, byIp);
     if (wait > 0) {
       this.log.warn('auth rate limited', { scope: byEmail > 0 ? 'email' : 'ip' });

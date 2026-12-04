@@ -398,31 +398,68 @@ describe('login/signup IP limit buckets', () => {
 });
 
 describe('FixedWindowLimiter bounds', () => {
-  it('never tracks more than maxKeys and evicts the oldest window first', () => {
+  const sizeOf = (l: FixedWindowLimiter) => (l as unknown as { windows: Map<string, unknown> }).windows.size;
+
+  it('never tracks more than maxKeys; keys seen once are forgotten first', () => {
     let t = 0;
     const l = new FixedWindowLimiter(60_000, () => t, 3);
-    for (const k of ['a', 'b', 'c', 'd']) {
-      l.hit(k, 1);
-      t += 10;
+    for (const k of ['a', 'b', 'c', 'd', 'e']) {
+      expect(l.hit(k, 5)).toBe(0);
+      t += 1100;
     }
-    expect((l as unknown as { windows: Map<string, unknown> }).windows.size).toBe(3);
-    // 'a' was evicted: its counter starts fresh, 'd' keeps its count.
-    expect(l.hit('a', 1)).toBe(0);
-    expect(l.hit('d', 1)).toBeGreaterThan(0);
+    expect(sizeOf(l)).toBe(3);
   });
 
-  it('prunes expired windows at most once per second', () => {
+  it('an over-limit key stays limited after a flood of new keys (evict scenario: at most 10 accepted)', () => {
     let t = 0;
-    const l = new FixedWindowLimiter(1000, () => t, 10);
-    const size = () => (l as unknown as { windows: Map<string, unknown> }).windows.size;
-    for (let i = 0; i < 6; i++) l.hit(`k${i}`, 1);
-    t = 2000; // all expired; this hit triggers the prune (size 6 > 5)
-    l.hit('fresh', 1);
-    expect(size()).toBe(1);
-    for (let i = 0; i < 6; i++) l.hit(`m${i}`, 1);
-    t = 4000;
-    l.hit('x', 1);
-    expect(size()).toBeLessThanOrEqual(2);
+    const l = new FixedWindowLimiter(15 * 60_000, () => t, 100);
+    let accepted = 0;
+    for (let round = 0; round < 3; round++) {
+      for (let i = 0; i < 10; i++) if (l.hit('email:victim', 10) === 0) accepted++;
+      for (let i = 0; i < 300; i++) {
+        l.hit(`email:random-${round}-${i}`, 10);
+        t += 10; // a flood over a few seconds, within one window
+      }
+    }
+    expect(accepted).toBeLessThanOrEqual(10);
+    expect(l.hit('email:victim', 10)).toBeGreaterThan(0);
+  });
+
+  it('fails closed when every tracked window has been used repeatedly', () => {
+    let t = 0;
+    const l = new FixedWindowLimiter(60_000, () => t, 2);
+    for (const k of ['a', 'b']) {
+      l.hit(k, 1);
+      l.hit(k, 1);
+    }
+    t += 2000;
+    expect(l.hit('new-key', 5)).toBeGreaterThan(0);
+    expect(sizeOf(l)).toBe(2);
+    t += 60_000; // windows expire: room again
+    expect(l.hit('new-key', 5)).toBe(0);
+  });
+
+  it('login email and IP keys live in separate maps', async () => {
+    const { auth } = setup({ rateLimitMax: 100, rateLimitIpMax: 2 });
+    // An IP key that looks like an email key must not collide with it.
+    await auth.signup({ ...ANA, email: 'x@example.com' }, '1.1.1.1');
+    await auth.signup({ ...ANA, email: 'y@example.com' }, '1.1.1.1');
+    await expectAuthError(auth.signup({ ...ANA, email: 'z@example.com' }, '1.1.1.1'), 429, 'RATE_LIMITED');
+  });
+
+  it('drops expired windows when full, scanning at most once per second', () => {
+    let t = 0;
+    const l = new FixedWindowLimiter(1000, () => t, 4);
+    for (let i = 0; i < 4; i++) {
+      l.hit(`k${i}`, 5);
+      l.hit(`k${i}`, 5); // used twice: not evictable while live
+    }
+    t = 500;
+    expect(l.hit('early', 5)).toBeGreaterThan(0); // full of live, repeatedly used windows: fail closed
+    expect(l.hit('early2', 5)).toBeGreaterThan(0); // within one second of the last scan: no new scan
+    t = 2000; // everything expired
+    expect(l.hit('fresh', 5)).toBe(0);
+    expect(sizeOf(l)).toBe(1);
   });
 
   it('warns about the pairing limit at most once per minute', async () => {
