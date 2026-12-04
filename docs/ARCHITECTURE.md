@@ -2601,7 +2601,7 @@ CREATE TABLE search_docs (
   session_id  TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
   kind        TEXT NOT NULL CHECK (kind IN ('title','notes','segment','translation')),
   ref         TEXT NOT NULL,           -- 'title' | segment id | 'notes:<position>:<field>[:<n>]'
-  ord         INTEGER NOT NULL,        -- order inside the session: title -2, notes -1, segment 2*idx, translation 2*idx+1
+  ord         INTEGER NOT NULL,        -- order inside the session: title -1000000, notes -200000 + position*10000 + fieldOrder*1000 + min(index,999), segment 2*idx, translation 2*idx+1
   segment_id  TEXT,
   start_ms    INTEGER,
   language    TEXT,
@@ -2632,6 +2632,10 @@ END;
   `task · owner · due` (null parts left out); `segment_id`/`start_ms` = the item's first `sourceSegmentIds` entry and
   that segment's `startMs` (null when none or unknown). `title`: the user title only (the notes title is already a
   notes doc). Empty or whitespace-only texts get no doc.
+- **Ordering and identity.** Order is still title, notes, transcript. The notes `ord` is stable per notes variant, field
+  and item index, so it does not move when other notes change. Docs are **upserted in place** on `(session_id, kind,
+  ref)` and only leftover docs are deleted, so doc ids, and therefore search cursors, survive notes and segment
+  rewrites. A segment written again with `translation: null` removes its translation row and its search doc.
 - **Bookmarks (#10) and export jobs (#8).** `export_jobs` already exists (migration 002, no FK to `sessions`); §20.11
   deletes its rows explicitly. Bookmarks are **not** created here: issue #10 adds its own migration. Rule for every
   future per-session table: `session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE`, and it is added to
@@ -2668,6 +2672,12 @@ None left → 400 "q must contain a word of at least 2 letters or digits". FTS e
 quoted prefix term, space-separated (= AND): `"istanbul"* "toplanti"*`. Tokens contain only letters and digits, so the
 expression can't be injected into; it is still passed as a bound parameter. Prefix matching is on purpose: Turkish
 suffixes (`İstanbul'da`, `toplantıda`) must match the stem.
+- `foldWithOffsets` (same module, used by snippets) attaches code points that fold to nothing (combining marks,
+  tatweel) to the previous unit's range, so every folded unit maps back to a non-empty original range.
+- The repository validates its tokens again (`/^[\p{L}\p{N}]{2,}$/u`, max 8) and throws `InvalidSearchTokensError`
+  for anything else (defence in depth; the route already guarantees it).
+- **Known limit:** a query with a suffix after an apostrophe (`istanbul'da`) is split into `istanbul` + `da`, and all
+  tokens must match, so it does not find a document that contains only "İstanbul". Searching the stem works.
 
 ### 20.5 SessionStore: interface and the DB implementation
 `backend/src/storage/session-store.ts` keeps the name **`SessionStore`, now an interface** (type-only imports in
@@ -2710,6 +2720,12 @@ data is committed before the call returns, which is what the "write race fix" (�
 - **Writes after deletion are no-ops.** Every write except `init` is guarded by `EXISTS (SELECT 1 FROM sessions WHERE id
   = ?)`; a missing row resolves `true` with a `debug` log. A late write of a disposed session can therefore never
   resurrect a deleted meeting (§20.11).
+- **Failed `init`.** If `init` fails (e.g. an FK error on a missing owner, `SQLITE_BUSY`, disk full), the store
+  remembers the id together with its view. `writeRecord` and `rewriteSegments` then recreate the row and the consent
+  from that view (the normal dirty → repair path). Other writes for such an id return `false`, mark the session dirty
+  and call `onWriteError`. This differs from the deleted-row case above: a row that existed and was deleted stays a
+  silent no-op.
+- Transaction and search-doc helpers live in `backend/src/db/tx.ts` and `backend/src/db/search-docs.ts`.
 - **load(id)** reads the session row, segments by `idx` (+ translations), notes, speakers, consent, and builds exactly what
   `FileSessionStore.load` builds. The normalisation both stores apply moves into one pure module
   `backend/src/storage/restore.ts` (owner db): interrupted state (`active|detached|ending` → `failed`), pending/streaming
@@ -2799,6 +2815,9 @@ export interface SessionMeta {
   customTitle: boolean;
 }
 
+/** Position in the retention order: COALESCE(ended_at_ms, started_at_ms) and the session id. */
+export interface ExpiredCursor { endedOrStartedMs: number; sessionId: SessionId }
+
 export interface MeetingRepository {
   listSessions(query: SessionListQuery): SessionListPage;
   search(query: SearchQuery): SearchPage;
@@ -2810,8 +2829,10 @@ export interface MeetingRepository {
   deleteSession(sessionId: SessionId): boolean;
   /** Every session owned by the account, any state, oldest first. */
   sessionIdsOwnedBy(userId: string): SessionId[];
-  /** Up to `limit` sessions with COALESCE(ended_at_ms, started_at_ms) < cutoffMs, oldest first, any owner and state. */
-  expiredSessionIds(cutoffMs: number, limit: number): SessionId[];
+  /** Up to `limit` sessions with COALESCE(ended_at_ms, started_at_ms) < cutoffMs, oldest first (then id), any owner and
+   *  state. With `after`, only sessions strictly after that (COALESCE(ended_at_ms, started_at_ms), id) position, so a
+   *  caller can page past meetings it cannot delete. */
+  expiredSessionIds(cutoffMs: number, limit: number, after?: ExpiredCursor | null): SessionId[];
 }
 ```
 `SqliteMeetingRepository implements MeetingRepository` (`backend/src/meetings/sqlite-repository.ts`, db). Rules it
@@ -2895,8 +2916,8 @@ All routes live in `backend/src/http/routes/meetings.ts` (api), registered in `r
 | Param | Rule (else 400) |
 |---|---|
 | `limit` | Integer 1–`SESSION_LIST_MAX_LIMIT` (100); default 20 |
-| `from` | `YYYY-MM-DD` (00:00 UTC) or an ISO-8601 date-time with `Z` or offset; inclusive (`started_at_ms >= from`) |
-| `to` | Same syntax; exclusive. A date-only `to` means the end of that day (`to + 1 day`, UTC). `from >= to` → 400 |
+| `from` | `YYYY-MM-DD` (00:00 UTC) or an ISO-8601 date-time with `Z` or offset; inclusive (`started_at_ms >= from`). Years below 1000 → 400 |
+| `to` | Same syntax; exclusive. A date-only `to` means the end of that day (`to + 1 day`, UTC). Years below 1000 → 400. `from >= to` → 400 |
 | `language` | One of `LANGUAGE_CODES`; matches the source or the target language |
 | `cursor` | A `nextCursor` from a previous call with the same filters (below) |
 
@@ -2925,8 +2946,9 @@ caller, never from the cursor, so a cursor from another user reveals nothing.
 **`PATCH /api/sessions/:id`** body `SessionTitleRequest` → 200 `SessionTitleResponse`. Access via `accessibleSession`
 (401/404 rules of §17.5). Mutating-route rules of §17.5: `Content-Type: application/json` (415), body ≤ 4 KB (413),
 allowed `Origin` (403). Body: an object with exactly the key `title` (else 400). `title`: `null` (clear) or a string;
-NFC; whitespace runs collapse to one space; trimmed; control characters (`\p{Cc}`, incl. line breaks after the collapse
-check) and bidi controls (U+202A–U+202E, U+2066–U+2069) → 400; length 1–`MAX_SESSION_TITLE_LENGTH` (120) code points
+NFC; every `\p{Cc}` control character (incl. line breaks) is rejected **before** whitespace collapse → 400; every
+`\p{Cf}` format character is rejected → 400 except U+200C (ZWNJ) and U+200D (ZWJ), which Persian and Indic scripts need
+(this covers the bidi controls U+202A–U+202E and U+2066–U+2069); whitespace runs collapse to one space; trimmed; length 1–`MAX_SESSION_TITLE_LENGTH` (120) code points
 (`backend/src/meetings/title.ts`, api, pure). Allowed in any session state, live included. Same value again → 200
 without a write.
 
@@ -2938,22 +2960,26 @@ another user's id); `requireAllowedOrigin` (403). Works in both storage modes. S
 `MeetingDeletion.deleteSession(id)` (`backend/src/meetings/deletion.ts`, api), in this order:
 1. **Live check:** `sessions.forget(id)` (new `SessionManager` method). If the in-memory session is `active`,
    `detached` or `ending` → returns `'live'` → **409 `INVALID_STATE`** "End the meeting before deleting it." Otherwise
-   it disposes the in-memory session (aborts running notes calls, clears the eviction timer), removes it from the map,
-   and remembers the id so a restore already in flight (`getOrRestore`) drops its result instead of re-adding it.
-2. **Files:** `rm -r --force <DATA_DIR>/sessions/<id>` (id validated by `isValidSessionId` first): transcripts, notes,
-   `segments.jsonl`, `speakers.json`, `summary.*`, any future `meeting-events.jsonl`. Done before the rows, so a failure
-   (→ 500 `INTERNAL_ERROR`, retryable, `{sessionId, errName}` logged) leaves the meeting intact and the call can be
-   repeated. Imported folders are removed too: deletion is the user's request, the importer's "never modify" rule is
-   about importing.
-3. **Rows:** `repository.deleteSession(id)` (db mode; one transaction; the `legacy_imports` row stays, so nothing is
-   re-imported).
-4. **Related rows outside the meeting tables:** `ExportJobStore.deleteForSession(id)` (`export_jobs`),
-   `EmailLog.deleteForSession(id)` (`email_sends`), share deliveries (`share_deliveries` rows of the session, in
-   `ShareService`). A job still running for the session ends `failed` (its session lookup returns null; its later
-   status update hits no row, which the runner must tolerate: test). Pages already created in Notion/Google Docs and
-   emails already sent are outside our system and stay.
+   it disposes the in-memory session (aborts running notes calls, clears the eviction timer), awaits
+   `store.flush(id)` (in files mode a queued write could otherwise recreate the folder), removes it from the map, and
+   remembers the id so a restore already in flight (`getOrRestore`) drops its result instead of re-adding it. A session
+   whose restore completes during `forget` is disposed too. `unforget` releases the guard after deletion.
+2. **Export jobs:** `ExportJobStore.deleteForSession(id)` (`export_jobs`).
+3. **Email:** `EmailLog.deleteForSession(id)` (`email_sends`).
+4. **Share deliveries:** `share_deliveries` rows of the session, in `ShareService`. A job still running for the session
+   ends `failed` (its session lookup returns null; its later status update hits no row, which the runner must tolerate:
+   test). Pages already created in Notion/Google Docs and emails already sent are outside our system and stay.
 5. **Caches:** `ExportCache.evictSession(id)` (§13.7). The PDF in-flight map holds only a promise and needs nothing.
-6. Log `info` `meeting deleted {sessionId, reason: "user" | "account" | "retention"}`.
+6. **Files:** `rm -r --force <DATA_DIR>/sessions/<id>` (id validated by `isValidSessionId` first): transcripts, notes,
+   `segments.jsonl`, `speakers.json`, `summary.*`, any future `meeting-events.jsonl`. Imported folders are removed too:
+   deletion is the user's request, the importer's "never modify" rule is about importing.
+7. **Rows:** `repository.deleteSession(id)` (db mode; one transaction; the `legacy_imports` row stays, so nothing is
+   re-imported). Last, so the meeting stays reachable until everything before it succeeded.
+
+Each failing step is logged as `meeting deletion step failed {sessionId, step, errName}` and rethrown (→ 500
+`INTERNAL_ERROR`, retryable). The meeting stays reachable and a repeated DELETE finishes the job.
+
+Log `info` `meeting deleted {sessionId, reason: "user" | "account" | "retention"}`.
 
 Afterwards `GET /api/sessions/:id*` → 404, list and search no longer return it, the folder is gone. Repeating the
 DELETE → 404 (same as unknown).
@@ -2966,16 +2992,20 @@ DELETE → 404 (same as unknown).
 - Password re-check: `AuthService.verifyPassword(userId, password)` (scrypt, constant time) under the same rate limiter
   as login (key `email:<email>`) → 429 `RATE_LIMITED` with `Retry-After`. Wrong password → **403
   `INVALID_CREDENTIALS`** "Password is incorrect." (403, not 401: the web app treats any 401 as "logged out", §14.8).
-- `STORAGE_BACKEND=files` → 503 (above). Any owned session live in memory → 409 `INVALID_STATE` "End your running
-  meeting first." (checked before anything is deleted).
-- Steps: (1) close the user's WebSocket connections (`WsGateway.closeUser(userId)`, close code 1008 "account deleted",
-  injected into the service as a callback); (2) best-effort revoke of every connected integration at the provider
-  (`IntegrationService.disconnect`, in parallel, 5 s each, failures ignored and logged as provider + outcome);
-  (3) `MeetingDeletion` for every id of `repository.sessionIdsOwnedBy(userId)` (reason `account`); (4)
-  `UserStore.deleteUser(userId)`, whose `ON DELETE CASCADE` removes login sessions, extension tokens, integrations,
-  export jobs, share destinations (and their deliveries) and email sends; (5) 204 with the cleared cookie. Any failure →
-  500; repeating the request (the cookie is still valid until step 4) continues where it stopped.
-- Ownerless sessions are not touched (they belong to nobody). Log `info` `account deleted {userId, sessions}`.
+- `STORAGE_BACKEND=files` → 503 (above).
+- Order: (1) password check (429/403, above); (2) `SessionManager.blockUser(userId)`; (3) live check over the
+  in-memory sessions by `ownerId` **and** over the DB ids of the user. Any live session → unblock, **409
+  `INVALID_STATE`** "End your running meeting first.", nothing changed, sockets stay open; (4) close the user's
+  WebSocket connections (`WsGateway.closeUser(userId)`, close code 1008 "account deleted", injected into the service as
+  a callback); (5) best-effort revoke of every connected integration at the provider (`IntegrationService.disconnect`,
+  in parallel, 5 s each, failures ignored and logged as provider + outcome); (6) `MeetingDeletion` for every id of
+  `repository.sessionIdsOwnedBy(userId)` (reason `account`); (7) re-check live sessions and close the sockets again;
+  (8) `UserStore.deleteUser(userId)`, whose `ON DELETE CASCADE` removes login sessions, extension tokens, integrations,
+  export jobs, share destinations (and their deliveries) and email sends; (9) 204 with the cleared cookie.
+- **Blocking.** While the user is blocked, `session.start` and `session.resume` are refused with a fatal
+  `INVALID_STATE` WebSocket error, message "This account is being deleted.". On any failure the user is unblocked in
+  `finally`, so a repeated request can continue. On success the user stays blocked (the account is gone).
+- Ownerless sessions are not touched (they belong to nobody). Log `info` `account deleted {userId, sessions}` once.
 
 **`GET /api/account/export`** → 200 `application/json; charset=utf-8`, `Content-Disposition: attachment;
 filename="minuvo-export-<yyyy-mm-dd>.json"` (UTC date of the export), `Cache-Control: no-store`. Body
@@ -2987,12 +3017,14 @@ one session. Cookie user required (401); db mode only (503); one export at a tim
 Log `info` `account exported {userId, sessions, bytes, durationMs}`.
 
 ### 20.13 Retention
-`SESSION_RETENTION_DAYS`: empty or `0` = off (default); otherwise an integer 1–3650. `backend/src/meetings/retention.ts`
+`SESSION_RETENTION_DAYS`: empty or `0` = off (default); otherwise an integer 1–3650 (only `^\d+$` is accepted). `backend/src/meetings/retention.ts`
 (api): `RetentionJob` with an injected clock `{now(): number; setTimeout; clearTimeout}` (test hook
 `CreateAppOptions.meetingsClock`, never from env).
-- `runOnce()`: `cutoff = now − days × 86 400 000`; repeatedly take `expiredSessionIds(cutoff, 100)`, delete each with
-  `MeetingDeletion` (reason `retention`), skipping ids that are live in memory (they are deleted on a later run); stop
-  when a batch yields nothing new. Single-flight (an overlapping call returns the running one).
+- `runOnce()`: `cutoff = now − days × 86 400 000`; pages through `expiredSessionIds(cutoff, 100, after)` with the
+  `ExpiredCursor` keyset (`COALESCE(ended_at, started_at)`, id) and deletes each with `MeetingDeletion` (reason
+  `retention`). Meetings it cannot delete (live in memory, or a failing deletion) are skipped within the run and retried
+  on the next run, so undeletable meetings cannot starve newer expired ones. Single-flight (an overlapping call returns
+  the running one).
 - Age = `COALESCE(ended_at, started_at)`, so a meeting is kept N days after it ended. Applies to every owner and to
   ownerless sessions.
 - Schedule: first run 60 s after startup, then every 24 h (`unref`'d timers); `close()` stops it and waits for a
@@ -3016,6 +3048,18 @@ search queries, tokens and snippets are **never** logged at `info` or above, als
 `name`/`code` only for SQLite errors on meeting data). SQL always uses bound parameters. `log.ts` additionally redacts the
 keys `q`, `query`, `snippet` and `title`. A log-capture test runs import → list → search ("İstanbul") → rename → delete →
 account export → account delete and asserts that none of the meeting texts, the query or the title appear.
+
+- **Repository errors** in list, search, PATCH, `GET /api/sessions/:id` and the account export are caught by
+  `guardRepository`, logged with `errName`/`errCode` only, and answered with the generic 500. An export aborted by the
+  client logs at `debug`.
+
+**Operational notes and known limits (issue #6):**
+- `node:sqlite` is synchronous and `busy_timeout = 5000`. While `npm run data:import -w backend` holds the write lock,
+  the server's writes, and its event loop, can block for up to 5 s. Run the CLI with the server stopped, or accept the
+  pause.
+- Search matches FTS across all users first and applies the owner scope after the join, so very short prefixes cost
+  O(all matches). This is acceptable for local and small deployments. Revisit (an owner column in FTS, or a
+  per-session prefilter) with issue #11.
 
 ### 20.15 Roles, seam and tasks
 Two backend developers work in parallel with **disjoint files**: **db** (schema, stores, repository, importer, factory)

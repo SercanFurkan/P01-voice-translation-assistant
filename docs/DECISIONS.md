@@ -500,6 +500,8 @@ the only cache and is evicted on deletion.
   deleted meeting is never re-imported.
 - Account deletion needs the password again; a wrong password answers **403** `INVALID_CREDENTIALS` (not 401, which
   the web app treats as "logged out"). Integrations are revoked best effort, then the user row cascades.
+- Account deletion blocks the user first (`SessionManager.blockUser`): `session.start`/`session.resume` are refused
+  with `INVALID_STATE` while it runs, so no new meeting can start during deletion. A failure unblocks in `finally`.
 - `SESSION_RETENTION_DAYS` is **off by default** (deleting data must be the operator's explicit choice). When set, a
   job runs 60 s after start and then every 24 h, measures age from the meeting's end, applies to all meetings
   (ownerless too), skips live ones and is tested on a fake clock.
