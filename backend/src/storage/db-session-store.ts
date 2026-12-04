@@ -15,7 +15,7 @@ import { buildRestoredView, normalizeNotes, normalizeSegments } from './restore'
 import { isValidSessionId, type SessionStore, type StoreHooks } from './session-store';
 
 // ---------------------------------------------------------------------------------------------------------------
-// Shared helpers (also used by sqlite-repository.ts and the importer)
+// Types and error helpers (errInfo is also used by sqlite-repository.ts and the importer)
 // ---------------------------------------------------------------------------------------------------------------
 
 type Row = Record<string, string | number | bigint | Uint8Array | null>;
@@ -32,12 +32,15 @@ export interface ImportOptions {
 /**
  * SQLite implementation of {@link SessionStore} (ARCHITECTURE 20.5). `node:sqlite` is synchronous, so every write
  * is applied and committed inside the call; the returned promise is already settled. Writes for a session that
- * has no row (deleted) are no-ops, only `init` creates the row.
+ * has no row (deleted) are no-ops. The row is created by `init`, or recreated from the remembered `init` view when
+ * that call failed (any later write retries it); {@link forget} drops that memory.
  */
 export class DbSessionStore implements SessionStore {
   private readonly dirty = new Set<SessionId>();
-  /** Sessions whose `init` failed (view kept): later writes must not pretend success; writeRecord/rewriteSegments recreate the row. */
+  /** Sessions whose `init` failed (view kept): every later write first tries to create the row from this view. */
   private readonly initFailed = new Map<SessionId, SessionView>();
+  /** Sessions with a failure already reported (error log + hook); further failures are logged at debug until a write succeeds. */
+  private readonly failureReported = new Set<SessionId>();
 
   constructor(
     private readonly db: Database,
@@ -50,6 +53,12 @@ export class DbSessionStore implements SessionStore {
   }
 
   clearDirty(id: SessionId): void {
+    this.dirty.delete(id);
+  }
+
+  forget(id: SessionId): void {
+    this.initFailed.delete(id);
+    this.failureReported.delete(id);
     this.dirty.delete(id);
   }
 
@@ -189,7 +198,7 @@ export class DbSessionStore implements SessionStore {
             this.dirty.delete(id);
             return;
           }
-          if (mode === 'write') throw new SessionRowMissingError();
+          // Every write (not only writeRecord/rewriteSegments) retries the row from the init view first.
           const base = view ?? pending;
           this.upsertSession(base, null);
           this.putConsent(id, base.consent ?? null);
@@ -198,10 +207,17 @@ export class DbSessionStore implements SessionStore {
         op();
       });
       if (mode === 'init' || recovered) this.initFailed.delete(id);
+      this.failureReported.delete(id);
       return Promise.resolve(true);
     } catch (err) {
       this.dirty.add(id);
       if (mode === 'init' && view) this.initFailed.set(id, view);
+      if (this.failureReported.has(id)) {
+        // Not a flood: the first failure of an outage was reported (log + client warning), the rest is debug.
+        this.log.debug('storage write failed again', { sessionId: id, ...errInfo(err) });
+        return Promise.resolve(false);
+      }
+      this.failureReported.add(id);
       this.log.error('storage write failed', { sessionId: id, ...errInfo(err) });
       try {
         this.hooks.onWriteError?.(id, err);
@@ -427,14 +443,6 @@ export class DbSessionStore implements SessionStore {
 }
 
 /** Error name and code only: SQLite messages can quote meeting data. */
-/** A write reached a session whose `init` never succeeded. */
-export class SessionRowMissingError extends Error {
-  constructor() {
-    super('session row was never created');
-    this.name = 'SessionRowMissingError';
-  }
-}
-
 export function errInfo(err: unknown): { errName: string; errCode?: string } {
   const e = err as { name?: unknown; code?: unknown } | null;
   return {

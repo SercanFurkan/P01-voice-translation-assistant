@@ -86,6 +86,8 @@ export interface SessionStore {
   flush(id: SessionId): Promise<void>;
   isDirty(id: SessionId): boolean;
   clearDirty(id: SessionId): void;
+  /** The meeting was deleted or left memory: drop everything remembered about it (dirty flag, failed-init view). */
+  forget(id: SessionId): void;
 }
 
 /**
@@ -111,6 +113,10 @@ export class FileSessionStore implements SessionStore {
   }
 
   /** True if an earlier write for this session failed (call {@link rewriteSegments} to repair). */
+  forget(id: SessionId): void {
+    this.dirty.delete(id);
+  }
+
   isDirty(id: SessionId): boolean {
     return this.dirty.has(id);
   }

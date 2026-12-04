@@ -32,6 +32,12 @@ describe('normalizeTitle', () => {
     expect(normalizeTitle('👩\u200d💻 sprint')).toEqual({ ok: true, title: '👩\u200d💻 sprint' });
   });
 
+  it('keeps the emoji tag characters of subdivision flags (England)', () => {
+    const england = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}';
+    expect(normalizeTitle(`${england} final`)).toEqual({ ok: true, title: `${england} final` });
+    expect(normalizeTitle('ab\u{E0001}cd')).toMatchObject({ ok: false }); // LANGUAGE TAG is below the allowed range
+  });
+
   it('rejects empty and whitespace-only', () => {
     expect(normalizeTitle('')).toMatchObject({ ok: false });
     expect(normalizeTitle('    ')).toMatchObject({ ok: false });

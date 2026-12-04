@@ -173,6 +173,28 @@ describe('DELETE /api/account', () => {
     expect(app.context.sessions.runningCount()).toBe(0);
   });
 
+  it('two concurrent deletions: the second answers 409 and does not unblock the first', async () => {
+    const { app, repo, providers } = await boot();
+    const ana = await signup(app.url, 'Ana', 'ana@example.com');
+    await meeting(app, repo!, ana, T0);
+    await connect(app.url, 'notion', ana.cookie);
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    providers.notion.on('POST', '/v1/oauth/revoke', async () => {
+      await gate;
+      return { json: {} };
+    });
+    const first = del(app, ana.cookie);
+    for (let i = 0; i < 100 && providers.notion.count('POST', '/v1/oauth/revoke') === 0; i++) await new Promise((r) => setTimeout(r, 10));
+    const second = await del(app, ana.cookie);
+    expect(second.status).toBe(409);
+    expect(await errorOf(second)).toMatchObject({ code: 'INVALID_STATE', message: 'Account deletion already in progress.' });
+    // the first deletion is still blocking new sessions
+    await expect(app.context.sessions.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, new CapturingSink(), ana.user.id)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    release();
+    expect((await first).status).toBe(204);
+  });
+
   it('503 in files mode', async () => {
     const { app } = await boot({ STORAGE_BACKEND: 'files' }, null);
     const ana = await signup(app.url, 'Ana', 'ana@example.com');

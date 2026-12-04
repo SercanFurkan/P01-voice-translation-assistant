@@ -7,7 +7,7 @@ import type { MeetingRepository } from './repository';
 /** Limit of one provider revoke during account deletion. */
 export const REVOKE_TIMEOUT_MS = 5000;
 
-export type DeleteAccountResult = { ok: true; sessions: number } | { ok: false; reason: 'wrong_password' | 'live_meeting' };
+export type DeleteAccountResult = { ok: true; sessions: number } | { ok: false; reason: 'wrong_password' | 'live_meeting' | 'in_progress' };
 
 export class ExportBusyError extends Error {
   constructor() {
@@ -48,6 +48,8 @@ export interface AccountServiceDeps {
 /** Account deletion and data export (ARCHITECTURE §20.12). Never logs titles or meeting text. */
 export class AccountService {
   private readonly exporting = new Set<string>();
+  /** Users whose deletion is running: a second concurrent request must not touch the block of the first. */
+  private readonly deleting = new Set<string>();
   private readonly now: () => number;
 
   constructor(private readonly deps: AccountServiceDeps) {
@@ -62,10 +64,22 @@ export class AccountService {
   /**
    * Checks the password (AuthError 429 when rate limited), then blocks new and resumed sessions of the user, refuses
    * while an owned meeting is live (nothing has been changed by then), and deletes sockets' connections,
-   * integrations, meetings and the user row in that order. A failure unblocks the user; repeating the request
+   * integrations, meetings and the user row in that order. Single-flight per user: a concurrent second call answers
+   * `in_progress` without touching anything. A failure unblocks the user; repeating the request
    * continues where it stopped (what is already gone is simply not there).
    */
   async deleteAccount(userId: string, password: string): Promise<DeleteAccountResult> {
+    const d = this.deps;
+    if (this.deleting.has(userId)) return { ok: false, reason: 'in_progress' };
+    this.deleting.add(userId); // single-flight per user, taken before the first await
+    try {
+      return await this.runDeletion(userId, password);
+    } finally {
+      this.deleting.delete(userId);
+    }
+  }
+
+  private async runDeletion(userId: string, password: string): Promise<DeleteAccountResult> {
     const d = this.deps;
     if (!(await d.auth.verifyPassword(userId, password))) return { ok: false, reason: 'wrong_password' };
     // Block first: revoking providers can take seconds, and the cookie or bearer token still work meanwhile.

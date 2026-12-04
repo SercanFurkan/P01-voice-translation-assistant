@@ -76,6 +76,7 @@ export class SessionManager {
     await Promise.all([...doomed].map((s) => s.dispose()));
     // Writes still queued in the store must land BEFORE the caller removes the folder, or they would recreate it.
     await this.deps.store.flush(id);
+    this.deps.store.forget(id); // failed-init view and dirty flag must not outlive the meeting (no resurrection)
     return 'ok';
   }
 
@@ -114,10 +115,11 @@ export class SessionManager {
   resume(sessionId: SessionId, resumeToken: string, sink: ClientSink, canAccess: (ownerId: string | null) => boolean = () => true): Session {
     this.requireRunning();
     const found = this.sessions.get(sessionId);
-    if (found?.ownerId && this.blockedUsers.has(found.ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     // Another user's session is reported exactly like an unknown one (§14.4).
     const session = found && canAccess(found.ownerId) ? found : undefined;
     if (!session) throw new AppError('SESSION_NOT_FOUND', 'Session not found. It may have been lost when the server restarted.');
+    // After the ownership check, so another user's id still answers SESSION_NOT_FOUND.
+    if (session.ownerId && this.blockedUsers.has(session.ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
     const a = Buffer.from(resumeToken);
     const b = Buffer.from(session.resumeToken);
     if (a.length !== b.length || !timingSafeEqual(a, b)) throw new AppError('RESUME_REJECTED', 'Resume token rejected.');
@@ -199,6 +201,7 @@ export class SessionManager {
       }
       session.dispose();
       this.sessions.delete(session.id);
+      this.deps.store.forget(session.id);
     }, this.deps.retentionMs ?? ENDED_SESSION_RETENTION_MS);
     timer.unref();
     this.evictionTimers.set(session.id, timer);

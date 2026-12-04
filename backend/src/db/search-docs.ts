@@ -89,7 +89,6 @@ export function notesDocs(
   return docs;
 }
 
-
 /**
  * Make `docs` the complete set of `kind` documents of the session. Existing docs are updated in place (ids survive,
  * so paging cursors stay valid), only leftovers are deleted.

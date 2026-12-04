@@ -224,7 +224,7 @@ describe('DbSessionStore: init failure', () => {
     expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(false);
     expect(await store.appendTranslation(SAMPLE_ID, 'seg-000001', { status: 'done', language: 'en', text: 'x' })).toBe(false);
     expect(await store.writeNotes(SAMPLE_ID, { live: null, final: [] })).toBe(false);
-    expect(onWriteError).toHaveBeenCalledTimes(4);
+    expect(onWriteError).toHaveBeenCalledTimes(1); // one report per outage, not one per write
     expect(count(db, 'sessions')).toBe(0);
 
     seedUser(db, 'late'); // the cause went away
@@ -250,6 +250,41 @@ describe('DbSessionStore: init failure', () => {
     expect(await store.writeRecord(sampleView({ ownerId: 'late' }))).toBe(true);
     expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(true);
     expect(count(db, 'segments')).toBe(1);
+  });
+
+  it('a write after a failed init first retries the row; a persisting failure logs once (later at debug)', async () => {
+    const lines: string[] = [];
+    const onWriteError = vi.fn();
+    const db = openDatabase(':memory:');
+    const store = new DbSessionStore(db, createLogger({ level: 'debug', sink: (l) => lines.push(l) }), { onWriteError });
+    expect(await store.init(sampleView({ ownerId: 'late' }))).toBe(false);
+    for (const seg of SAMPLE_SEGMENTS.slice(0, 3)) expect(await store.appendSegment(SAMPLE_ID, seg)).toBe(false);
+    const entries = lines.map((l) => JSON.parse(l) as { level: string; msg: string });
+    expect(entries.filter((e) => e.level === 'error')).toHaveLength(1);
+    expect(entries.filter((e) => e.msg === 'storage write failed again' && e.level === 'debug')).toHaveLength(3);
+    expect(onWriteError).toHaveBeenCalledTimes(1);
+
+    seedUser(db, 'late'); // the cause went away: the very next segment write recovers the row, no writeRecord needed
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(true);
+    expect(count(db, 'sessions')).toBe(1);
+    expect(count(db, 'segments')).toBe(1);
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[1]!)).toBe(true);
+  });
+
+  it('forget drops the failed-init view: later writes cannot recreate a deleted meeting', async () => {
+    const db = openDatabase(':memory:');
+    const store = new DbSessionStore(db, silentLogger);
+    expect(await store.init(sampleView({ ownerId: 'late' }))).toBe(false);
+    expect(store.isDirty(SAMPLE_ID)).toBe(true);
+    store.forget(SAMPLE_ID); // the meeting was deleted (or evicted)
+    expect(store.isDirty(SAMPLE_ID)).toBe(false);
+    seedUser(db, 'late'); // even with the cause gone
+    expect(await store.writeRecord(sampleView({ ownerId: 'late' }))).toBe(true); // no-op
+    expect(await store.rewriteSegments(SAMPLE_ID, SAMPLE_SEGMENTS)).toBe(true); // no-op
+    expect(await store.appendSegment(SAMPLE_ID, SAMPLE_SEGMENTS[0]!)).toBe(true); // no-op
+    expect(count(db, 'sessions')).toBe(0);
+    expect(count(db, 'segments')).toBe(0);
+    expect(store.isDirty(SAMPLE_ID)).toBe(false);
   });
 
   it('a deleted meeting stays a no-op (true, not dirty) and is not resurrected', async () => {

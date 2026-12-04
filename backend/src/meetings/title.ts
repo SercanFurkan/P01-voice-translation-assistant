@@ -5,9 +5,9 @@ export type TitleResult = { ok: true; title: string | null } | { ok: false; mess
 /** Bidi controls: LRE RLE PDF LRO RLO and LRI RLI FSI PDI. */
 const BIDI_RE = /[‪-‮⁦-⁩]/;
 const CONTROL_RE = /\p{Cc}/u;
-/** Invisible format characters (zero-width space, BOM, soft hyphen, word joiner, ...) except ZWNJ and ZWJ, which
- *  Persian and emoji sequences need. Bidi controls are the \p{Cf} subset rejected above with their own message. */
-const FORMAT_RE = /(?![\u200C\u200D])\p{Cf}/u;
+/** Invisible format characters (zero-width space, BOM, soft hyphen, word joiner, ...) except ZWNJ and ZWJ (Persian, emoji
+ *  sequences) and the emoji tag characters U+E0020..U+E007F (subdivision flags such as England). Bidi controls are the \p{Cf} subset rejected above with their own message. */
+const FORMAT_RE = /(?![\u200C\u200D\u{E0020}-\u{E007F}])\p{Cf}/u;
 
 /**
  * Validate and normalise a user-set meeting title (ARCHITECTURE §20.10).

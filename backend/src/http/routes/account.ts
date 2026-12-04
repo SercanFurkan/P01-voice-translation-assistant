@@ -48,6 +48,7 @@ export function registerAccountRoutes(router: Router): void {
     }
     if (!result.ok) {
       if (result.reason === 'wrong_password') return void sendApiError(ctx.res, 403, 'INVALID_CREDENTIALS', 'Password is incorrect.');
+      if (result.reason === 'in_progress') return void sendApiError(ctx.res, 409, 'INVALID_STATE', 'Account deletion already in progress.');
       return void sendApiError(ctx.res, 409, 'INVALID_STATE', 'End your running meeting first.');
     }
     ctx.res.writeHead(204, { 'Set-Cookie': clearSessionCookie(SESSION_COOKIE_NAME, cookieSecure(ctx)), 'Cache-Control': 'no-store' });

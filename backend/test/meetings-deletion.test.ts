@@ -143,6 +143,25 @@ describe('MeetingDeletion.deleteSession (ARCHITECTURE §20.11)', () => {
   });
 });
 
+describe('writes that land while the folder is being removed', () => {
+  it('a cache entry and rows written during the folder step are cleaned in a second pass', async () => {
+    const s = setup({
+      removeDir: async () => {
+        // an export render / share job that was already running finishes while rm is in flight
+        s.cache.set(`late-${A}`, { sessionId: A, format: 'pdf', lang: 'tr', include: ['notes'], preset: null, notesVersion: 'v', speakersVersion: 0 }, Buffer.alloc(4));
+        s.db.prepare("INSERT INTO export_jobs (id, user_id, session_id, destination, status, created_at, updated_at) VALUES ('late-job', 'u1', ?, 'notion', 'done', 1, 1)").run(A);
+        s.db.prepare("INSERT INTO email_sends (id, user_id, session_id, recipient_hashes, recipient_count, status, created_at, updated_at) VALUES ('late-mail', 'u1', ?, '[]', 1, 'sent', 1, 1)").run(A);
+        s.db.prepare("INSERT INTO share_deliveries (id, destination_id, session_id, notes_generated_at, trigger, status, attempts, created_at, updated_at) VALUES ('late-del', 'd1', ?, 'g2', 'manual', 'done', 1, 1, 1)").run(A);
+      },
+    });
+    expect(await s.del.deleteSession(A, 'user')).toBe('deleted');
+    expect(s.cache.get(`late-${A}`)).toBeNull();
+    for (const t of ['export_jobs', 'email_sends', 'share_deliveries']) expect(s.count(t, A)).toBe(0);
+    expect(s.count('export_jobs', B)).toBe(1);
+    expect(s.repository.has(A)).toBe(false);
+  });
+});
+
 describe('a failing step never orphans rows (ARCHITECTURE §20.11)', () => {
   it.each([
     ['export_jobs', (s: ReturnType<typeof setup>) => (s.deps.jobStore.deleteForSession = () => { throw Object.assign(new Error('boom: Gizli metin'), { name: 'SqliteError' }); })],

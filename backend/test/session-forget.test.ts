@@ -59,7 +59,7 @@ describe('SessionManager.forget / loadedIds', () => {
   it('a restore in flight does not re-add a forgotten meeting; unforget ends the protection', async () => {
     const gate = deferred<ReturnType<typeof sampleView> | null>();
     let calls = 0;
-    const store = { load: () => (++calls === 1 ? gate.promise : Promise.resolve(sampleView())), flush: async () => {} } as unknown as SessionStore;
+    const store = { load: () => (++calls === 1 ? gate.promise : Promise.resolve(sampleView())), flush: async () => {}, forget: () => {} } as unknown as SessionStore;
     const manager = new SessionManager({
       config: parseConfig({ DATA_DIR: '/nonexistent' }),
       services: createSpeechServices({ MOCK_MODE: 'true' }),
@@ -84,7 +84,7 @@ describe('SessionManager.forget / loadedIds', () => {
     new SessionManager({ config: parseConfig({ DATA_DIR: '/nonexistent' }), services: createSpeechServices({ MOCK_MODE: 'true' }), log: silentLogger, store });
 
   it('disposes the in-memory (restored) session, clears its timer and removes it', async () => {
-    const m = manager({ load: async () => sampleView(), flush: async () => {} } as unknown as SessionStore);
+    const m = manager({ load: async () => sampleView(), flush: async () => {}, forget: () => {} } as unknown as SessionStore);
     await m.regenerateNotes(SAMPLE_ID); // restores the session into memory
     const restored = m.get(SAMPLE_ID)!;
     expect(restored).toBeDefined();
@@ -98,7 +98,7 @@ describe('SessionManager.forget / loadedIds', () => {
   it('waits for the store to flush queued writes before it answers (so a folder rm cannot be undone by a late write)', async () => {
     const gate = deferred<void>();
     const flushed: string[] = [];
-    const m = manager({ load: async () => null, flush: async (id: string) => { flushed.push(id); await gate.promise; } } as unknown as SessionStore);
+    const m = manager({ load: async () => null, forget: () => {}, flush: async (id: string) => { flushed.push(id); await gate.promise; } } as unknown as SessionStore);
     let done = false;
     const forgetting = m.forget(SAMPLE_ID).then((r) => ((done = true), r));
     await new Promise((r) => setTimeout(r, 10));
@@ -106,6 +106,37 @@ describe('SessionManager.forget / loadedIds', () => {
     expect(done).toBe(false);
     gate.resolve();
     expect(await forgetting).toBe('ok');
+  });
+
+  it('forget tells the store to drop what it remembers (failed-init view, dirty flag), also when a meeting is evicted', async () => {
+    const forgotten: string[] = [];
+    const m = new SessionManager({
+      config: parseConfig({ DATA_DIR: '/nonexistent' }),
+      services: createSpeechServices({ MOCK_MODE: 'true' }),
+      log: silentLogger,
+      retentionMs: 5,
+      store: { load: async () => sampleView(), flush: async () => {}, forget: (id: string) => void forgotten.push(id) } as unknown as SessionStore,
+    });
+    expect(await m.forget(SAMPLE_ID)).toBe('ok');
+    expect(forgotten).toEqual([SAMPLE_ID]);
+    m.unforget(SAMPLE_ID);
+    await m.regenerateNotes(SAMPLE_ID); // restores into memory; ended sessions are evicted after retentionMs
+    for (let i = 0; i < 50 && m.get(SAMPLE_ID); i++) await new Promise((r) => setTimeout(r, 20));
+    expect(m.get(SAMPLE_ID)).toBeUndefined();
+    expect(forgotten).toEqual([SAMPLE_ID, SAMPLE_ID]);
+    await m.shutdown();
+  });
+
+  it('resume answers SESSION_NOT_FOUND for another user\'s session even when its owner is blocked', async () => {
+    const app = await boot();
+    const sessions = app.context.sessions;
+    const sink = new (await import('./helpers/fakes')).CapturingSink();
+    const mine = await sessions.start({ sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'] }, sink, 'owner-1');
+    sessions.blockUser('owner-1');
+    expect(() => sessions.resume(mine.id, mine.resumeToken, sink, (o) => o === 'someone-else')).toThrowError(expect.objectContaining({ code: 'SESSION_NOT_FOUND' }));
+    expect(() => sessions.resume(mine.id, mine.resumeToken, sink, (o) => o === 'owner-1')).toThrowError(expect.objectContaining({ code: 'INVALID_STATE' }));
+    sessions.unblockUser('owner-1');
+    await mine.end('user');
   });
 
   it('blockUser refuses session.start and resume of that user only, until unblockUser', async () => {

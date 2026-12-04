@@ -49,15 +49,22 @@ export class MeetingDeletion {
         throw err;
       }
     };
-    try {
+    /** Rows and cache entries outside the meeting tables. Idempotent: it runs before the folder and again after the rows. */
+    const related = async (): Promise<void> => {
       await step('export_jobs', () => d.jobStore.deleteForSession(id));
       await step('email_sends', () => d.emailLog?.deleteForSession(id));
       await step('share_deliveries', () => d.share.deleteDeliveriesForSession(id));
       await step('export_cache', () => d.exportCache.evictSession(id));
+    };
+    try {
+      await related();
       // Folder, then rows: each of them is what makes the meeting reachable (files / db mode), so it goes last-ish and
       // any failure leaves a meeting that a repeated DELETE can still find and finish.
       await step('folder', () => (d.removeDir ?? ((p) => rm(p, { recursive: true, force: true })))(join(d.dataDir, 'sessions', id)));
       await step('rows', () => d.repository?.deleteSession(id));
+      // The folder step is asynchronous: an export render or a share/export job that was already running may have
+      // refilled the cache or written rows meanwhile. Clean once more; the meeting is gone, so a failure here is only logged.
+      await related().catch(() => undefined);
     } finally {
       d.sessions.unforget(id);
     }

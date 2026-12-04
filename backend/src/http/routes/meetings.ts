@@ -150,7 +150,7 @@ export function registerMeetingRoutes(router: Router): void {
     try {
       outcome = await ctx.app.meetingDeletion.deleteSession(view.sessionId, 'user');
     } catch {
-      // The deletion logged the cause (error name only). Nothing was removed from the rows, so a retry is safe.
+      // The deletion logged the failing step (error name only). The meeting is still reachable, so a retry is safe.
       return void sendApiError(ctx.res, 500, 'INTERNAL_ERROR', 'The meeting could not be deleted. Try again.', true);
     }
     if (outcome === 'live') return void sendApiError(ctx.res, 409, 'INVALID_STATE', 'End the meeting before deleting it.');
