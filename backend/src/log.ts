@@ -10,6 +10,9 @@ const SECRET_KEY_RE = /(api[_-]?key|secret|token|authorization|password|passwd|b
 /** Sharing data (ARCHITECTURE §19.7): recipients, destination URLs and signatures are never logged. `to` only as an exact key. */
 const SHARE_KEY_RE = /^(recipients?|e-?mails?|to|webhook_?url|destination_?url|signatures?)$/i;
 
+/** Client addresses are personal data (ARCHITECTURE §21.4): never logged, exact keys only. */
+const IP_KEY_RE = /^(ips?|client_?ip|remote_?address|x-?forwarded-?for|xForwardedFor)$/i;
+
 /** Meeting text (ARCHITECTURE §20.14): search queries, snippets and user titles are never logged. */
 const MEETING_TEXT_KEY_RE = /^(q|query|snippet|title)$/i;
 
@@ -100,7 +103,7 @@ export function redactValue(value: unknown, secrets: readonly string[], seen = n
   if (Array.isArray(value)) return value.map((v) => redactValue(v, secrets, seen, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-    out[k] = (SECRET_KEY_RE.test(k) || SHARE_KEY_RE.test(k) || MEETING_TEXT_KEY_RE.test(k)) && !(TOKEN_COUNT_KEY_RE.test(k) && typeof v === 'number') ? REDACTED : redactValue(v, secrets, seen, depth + 1);
+    out[k] = (SECRET_KEY_RE.test(k) || IP_KEY_RE.test(k) || SHARE_KEY_RE.test(k) || MEETING_TEXT_KEY_RE.test(k)) && !(TOKEN_COUNT_KEY_RE.test(k) && typeof v === 'number') ? REDACTED : redactValue(v, secrets, seen, depth + 1);
   }
   return out;
 }

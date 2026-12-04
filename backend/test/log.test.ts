@@ -130,3 +130,21 @@ describe('meeting text redaction (ARCHITECTURE §20.14)', () => {
     expect(out).toContain('abc');
   });
 });
+
+describe('client address redaction (ARCHITECTURE §21.4)', () => {
+  it.each(['ip', 'ips', 'clientIp', 'remoteAddress', 'xForwardedFor'])('redacts the key %s, also nested', (key) => {
+    const { lines, log } = capture();
+    log.warn('x', { [key]: '203.0.113.9', nested: { [key]: ['198.51.100.7'] }, scope: 'ip' });
+    const out = lines.join('\n');
+    expect(out).not.toContain('203.0.113.9');
+    expect(out).not.toContain('198.51.100.7');
+    expect(out).toContain(REDACTED);
+    expect(out).toContain('"scope":"ip"');
+  });
+
+  it('does not redact unrelated keys that merely contain "ip"', () => {
+    const { lines, log } = capture();
+    log.info('x', { tips: 3, ship: 'yes' });
+    expect(lines.join('\n')).toContain('"tips":3');
+  });
+});

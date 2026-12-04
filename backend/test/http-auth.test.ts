@@ -117,6 +117,33 @@ describe('POST /api/auth/login, GET /api/auth/me, POST /api/auth/logout', () => 
     expect(Number(res.headers.get('retry-after'))).toBeGreaterThan(0);
   });
 
+  describe('per-IP login limit behind a trusted proxy (§21.4)', () => {
+    const attempt = (url: string, n: number, xff: string) =>
+      post(`${url}/api/auth/login`, { email: `u${n}@example.com`, password: 'password-1' }, { 'X-Forwarded-For': xff });
+
+    it('keys the limit by the forwarded IP when the peer is trusted', async () => {
+      const app = await boot({ TRUST_PROXY: 'loopback', LOGIN_RATE_LIMIT_IP_MAX: '2' });
+      expect((await attempt(app.url, 1, '203.0.113.1')).status).toBe(401);
+      expect((await attempt(app.url, 2, '203.0.113.1')).status).toBe(401);
+      expect((await attempt(app.url, 3, '203.0.113.1')).status).toBe(429);
+      expect((await attempt(app.url, 4, '203.0.113.2')).status).toBe(401);
+    });
+
+    it('a spoofed left-most entry does not dodge the limit', async () => {
+      const app = await boot({ TRUST_PROXY: 'loopback', LOGIN_RATE_LIMIT_IP_MAX: '2' });
+      await attempt(app.url, 1, '9.9.9.1, 203.0.113.1');
+      await attempt(app.url, 2, '9.9.9.2, 203.0.113.1');
+      expect((await attempt(app.url, 3, '9.9.9.3, 203.0.113.1')).status).toBe(429);
+    });
+
+    it('ignores X-Forwarded-For when no proxy is trusted', async () => {
+      const app = await boot({ LOGIN_RATE_LIMIT_IP_MAX: '2' });
+      await attempt(app.url, 1, '203.0.113.1');
+      await attempt(app.url, 2, '203.0.113.2');
+      expect((await attempt(app.url, 3, '203.0.113.3')).status).toBe(429);
+    });
+  });
+
   it('me without a cookie is 401 UNAUTHENTICATED; logout without one is still 204', async () => {
     const app = await boot();
     const me = await fetch(`${app.url}/api/auth/me`);
