@@ -1,8 +1,7 @@
 import type { LanguageCode, NotesInfo, NotesStatus, SearchHitKind, SearchNotesField, SessionId, SessionListItem, SessionState } from '@p01/shared';
 import type { Database } from '../db/database';
-import { putTitleDoc } from '../db/search-docs';
+import { ftsSearchExpression, putTitleDoc } from '../db/search-docs';
 import { withTransaction } from '../db/tx';
-import { toFtsQuery } from './search-text';
 import type {
   ExpiredCursor,
   ListCursor,
@@ -92,8 +91,12 @@ export class SqliteMeetingRepository implements MeetingRepository {
     if (query.tokens.length === 0) return { rows: [], next: null };
     if (query.tokens.length > 8 || !query.tokens.every((t) => TOKEN_RE.test(t))) throw new InvalidSearchTokensError();
     const scope = scopeClause(query.scope, 's.owner_id');
+    // The FTS expression carries the owner scope token, so MATCH only walks the caller's documents (§21.13).
+    const fts = ftsSearchExpression(query.scope, query.tokens);
+    if (fts === null) return { rows: [], next: null };
+    // The SQL owner filter stays as defence in depth.
     const where: string[] = ['search_fts MATCH ?', scope.sql];
-    const params: Param[] = [toFtsQuery(query.tokens), ...scope.params];
+    const params: Param[] = [fts, ...scope.params];
     const c = query.after;
     if (c) {
       where.push(

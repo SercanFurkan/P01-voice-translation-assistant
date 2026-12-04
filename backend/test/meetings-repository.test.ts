@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionId } from '@p01/shared';
 import type { SearchQuery, SessionListQuery } from '../src/meetings/repository';
+import { ftsSearchExpression, scopeTokenOf } from '../src/db/search-docs';
 import { searchTokens } from '../src/meetings/search-text';
 import { InvalidSearchTokensError, SqliteMeetingRepository } from '../src/meetings/sqlite-repository';
 import { SpeakerRegistry } from '../src/speakers/registry';
@@ -463,5 +464,69 @@ describe('SqliteMeetingRepository: consistency with load', () => {
     for (const tokens of [['a'], ['"x"*'], ['ok', 'a b'], Array.from({ length: 9 }, (_, i) => `tok${i}`)]) {
       expect(() => c.repo.search({ scope, tokens, limit: 5, after: null })).toThrow(InvalidSearchTokensError);
     }
+  });
+});
+
+describe('search owner scope (ARCHITECTURE §21.13)', () => {
+  async function scoped() {
+    const c = setup();
+    const own = async (n: number, owner: string | null, text: string) => {
+      const id = await make(c, n, { segments: 0, ...(owner === null ? { owner: null } : { owner }) });
+      await c.store.appendSegment(id, { ...SAMPLE_SEGMENTS[0]!, id: `seg-${n}`, index: 0, text, language: 'tr', translation: null });
+      return id;
+    };
+    const a = await own(1, 'u1', 'Quarterly budget of one');
+    const b = await own(2, 'u2', 'Quarterly budget of two');
+    const n = await own(3, null, 'Quarterly budget of nobody');
+    return { c, a, b, n };
+  }
+  const sessionsOf = (c: Ctx, scope: SearchQuery['scope']) => c.repo.search({ scope, tokens: ['budget'], limit: 50, after: null }).rows.map((r) => r.sessionId);
+  const tokensOf = (c: Ctx) => c.db.prepare('SELECT session_id AS s, scope_token AS t FROM search_docs').all().map((r) => [String(r.s), String(r.t)]);
+
+  it('new docs carry the owner scope token (ownerless: anon)', async () => {
+    const { c, a, b, n } = await scoped();
+    const t = new Map(tokensOf(c).map(([s, tok]) => [s, tok] as const));
+    expect(t.get(a)).toBe(scopeTokenOf('u1'));
+    expect(t.get(b)).toBe(scopeTokenOf('u2'));
+    expect(t.get(n)).toBe('anon');
+  });
+
+  it('a user never matches another user\'s docs, and includeOwnerless matches anon docs', async () => {
+    const { c, a, b, n } = await scoped();
+    expect(sessionsOf(c, { userId: 'u1', includeOwnerless: false })).toEqual([a]);
+    expect(sessionsOf(c, { userId: 'u2', includeOwnerless: false })).toEqual([b]);
+    expect(sessionsOf(c, { userId: 'u1', includeOwnerless: true })).toEqual([n, a]);
+    expect(sessionsOf(c, { userId: null, includeOwnerless: true })).toEqual([n]);
+  });
+
+  it('the FTS expression alone (without the SQL owner filter) isolates the users', async () => {
+    const { c, a, b } = await scoped();
+    const ids = (userId: string) =>
+      c.db
+        .prepare('SELECT d.session_id AS s FROM search_fts JOIN search_docs d ON d.id = search_fts.rowid WHERE search_fts MATCH ?')
+        .all(ftsSearchExpression({ userId, includeOwnerless: false }, ['budget'])!)
+        .map((r) => String(r.s));
+    expect(ids('u1')).toEqual([a]);
+    expect(ids('u2')).toEqual([b]);
+  });
+
+  it('an empty scope returns no rows without running a query', async () => {
+    const { c } = await scoped();
+    const real = c.db.prepare.bind(c.db);
+    let prepared = 0;
+    (c.db as { prepare: unknown }).prepare = (sql: string) => {
+      prepared++;
+      return real(sql);
+    };
+    expect(sessionsOf(c, { userId: null, includeOwnerless: false })).toEqual([]);
+    expect(prepared).toBe(0);
+  });
+
+  it('title docs get the owner token and index integrity holds', async () => {
+    const { c, a } = await scoped();
+    c.repo.setTitle(a, 'Zebra roadmap');
+    const row = c.db.prepare("SELECT scope_token AS t FROM search_docs WHERE session_id = ? AND kind = 'title'").get(a);
+    expect(row?.t).toBe(scopeTokenOf('u1'));
+    c.db.exec("INSERT INTO search_fts(search_fts) VALUES('integrity-check')");
   });
 });
