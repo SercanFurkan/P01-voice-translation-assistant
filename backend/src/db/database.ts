@@ -60,6 +60,7 @@ export function openDatabase(path: string): Database {
   db.exec('PRAGMA foreign_keys = ON');
   if (path !== ':memory:') db.exec('PRAGMA journal_mode = WAL');
   db.exec('PRAGMA busy_timeout = 5000');
+  db.exec('PRAGMA synchronous = NORMAL');
   migrate(db);
   return db;
 }
