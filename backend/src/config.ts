@@ -168,6 +168,27 @@ function blank(v: string | undefined): v is undefined {
 /** Dev build of the Chrome extension (id pinned by the manifest key, extension/public/manifest.json). */
 export const DEV_EXTENSION_ORIGIN = 'chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj';
 
+/** Entries of ALLOWED_ORIGINS as written (trimmed, trailing slashes removed). */
+export function rawAllowedOrigins(env: Env): string[] {
+  return (env.ALLOWED_ORIGINS ?? '')
+    .split(',')
+    .map((o) => o.trim().replace(/\/+$/, ''))
+    .filter((o) => o !== '');
+}
+
+/**
+ * Canonical form of an http(s) origin as a browser sends it in the Origin header: lower-case host, default port
+ * dropped. Other entries (chrome-extension://...) and unparsable ones are kept as given.
+ */
+export function normalizeOrigin(origin: string): string {
+  if (!/^https?:\/\//i.test(origin)) return origin;
+  try {
+    return new URL(origin).origin;
+  } catch {
+    return origin;
+  }
+}
+
 export function defaultAllowedOrigins(port: number): string[] {
   const origins = [
     DEV_EXTENSION_ORIGIN,
@@ -302,10 +323,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
 
   const allowedOrigins = blank(env.ALLOWED_ORIGINS)
     ? defaultAllowedOrigins(port)
-    : env.ALLOWED_ORIGINS!
-        .split(',')
-        .map((o) => o.trim().replace(/\/+$/, ''))
-        .filter((o) => o !== '');
+    : [...new Set(rawAllowedOrigins(env).map(normalizeOrigin))];
 
   const rawLevel = blank(env.LOG_LEVEL) ? 'info' : env.LOG_LEVEL!.trim().toLowerCase();
   let logLevel: LogLevel = 'info';

@@ -1,4 +1,4 @@
-import { DEV_EXTENSION_ORIGIN, LOOPBACK_HOSTS, type AppConfig, type Env } from './config';
+import { DEV_EXTENSION_ORIGIN, LOOPBACK_HOSTS, rawAllowedOrigins, type AppConfig, type Env } from './config';
 
 export interface ProductionCheckResult {
   problems: string[];
@@ -62,13 +62,15 @@ export function checkProduction(env: Env, config: AppConfig): ProductionCheckRes
   if (blank(env.ALLOWED_ORIGINS)) {
     problems.push('ALLOWED_ORIGINS must be set explicitly in production');
   } else {
-    if (config.allowedOrigins.some((o) => httpsOriginOf(o) === null && !EXTENSION_ORIGIN_RE.test(o))) {
+    // Checked as written: config.allowedOrigins is already normalised (a path would be gone).
+    const entries = rawAllowedOrigins(env);
+    if (entries.some((o) => httpsOriginOf(o) === null && !EXTENSION_ORIGIN_RE.test(o))) {
       problems.push('ALLOWED_ORIGINS contains an entry that is not https://host[:port] or chrome-extension://<id>');
     }
-    if (publicOrigin !== null && !config.allowedOrigins.some((o) => httpsOriginOf(o) === publicOrigin)) {
+    if (publicOrigin !== null && !entries.some((o) => httpsOriginOf(o) === publicOrigin)) {
       problems.push('ALLOWED_ORIGINS must include the origin of PUBLIC_BASE_URL');
     }
-    if (config.allowedOrigins.includes(DEV_EXTENSION_ORIGIN)) warnings.push('ALLOWED_ORIGINS contains the development extension origin');
+    if (entries.includes(DEV_EXTENSION_ORIGIN)) warnings.push('ALLOWED_ORIGINS contains the development extension origin');
   }
 
   if (blank(env.TRUST_PROXY)) problems.push('TRUST_PROXY must be set in production (per-IP limits would see only the proxy)');
