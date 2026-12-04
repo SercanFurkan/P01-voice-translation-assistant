@@ -397,46 +397,57 @@ describe('login/signup IP limit buckets', () => {
   });
 });
 
-describe('FixedWindowLimiter bounds', () => {
-  const sizeOf = (l: FixedWindowLimiter) => (l as unknown as { windows: Map<string, unknown> }).windows.size;
+describe('login/signup limiter wiring (limiter itself: rate-limiter.test.ts)', () => {
+  type Limiters = { limiter: FixedWindowLimiter; ipLimiter: FixedWindowLimiter };
+  const limiters = (auth: AuthService) => auth as unknown as Limiters;
+  const tracked = (l: FixedWindowLimiter) => l.stats().fresh + l.stats().protected;
 
-  it('never tracks more than maxKeys; keys seen once are forgotten first', () => {
-    let t = 0;
-    const l = new FixedWindowLimiter(60_000, () => t, 3);
-    for (const k of ['a', 'b', 'c', 'd', 'e']) {
-      expect(l.hit(k, 5)).toBe(0);
-      t += 1100;
+  it('checks the IP first: an IP over its limit creates no email windows', async () => {
+    const { auth } = setup({ rateLimitMax: 100, rateLimitIpMax: 5 });
+    for (let i = 0; i < 5; i++) {
+      await expectAuthError(auth.login({ email: `u${i}@example.com`, password: 'whatever1' }, '198.51.100.7'), 401, 'INVALID_CREDENTIALS');
     }
-    expect(sizeOf(l)).toBe(3);
+    for (let i = 5; i < 200; i++) {
+      await expectAuthError(auth.login({ email: `u${i}@example.com`, password: 'whatever1' }, '198.51.100.7'), 429, 'RATE_LIMITED');
+    }
+    expect(tracked(limiters(auth).limiter)).toBe(5);
+    expect(tracked(limiters(auth).ipLimiter)).toBe(1);
   });
 
-  it('an over-limit key stays limited after a flood of new keys (evict scenario: at most 10 accepted)', () => {
-    let t = 0;
-    const l = new FixedWindowLimiter(15 * 60_000, () => t, 100);
-    let accepted = 0;
-    for (let round = 0; round < 3; round++) {
-      for (let i = 0; i < 10; i++) if (l.hit('email:victim', 10) === 0) accepted++;
-      for (let i = 0; i < 300; i++) {
-        l.hit(`email:random-${round}-${i}`, 10);
-        t += 10; // a flood over a few seconds, within one window
-      }
+  it('email-limited attempts still count against the IP', async () => {
+    const { auth } = setup({ rateLimitMax: 2, rateLimitIpMax: 4 });
+    for (let i = 0; i < 2; i++) {
+      await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, '198.51.100.8'), 401, 'INVALID_CREDENTIALS');
     }
-    expect(accepted).toBeLessThanOrEqual(10);
-    expect(l.hit('email:victim', 10)).toBeGreaterThan(0);
+    for (let i = 0; i < 2; i++) {
+      await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, '198.51.100.8'), 429, 'RATE_LIMITED');
+    }
+    // 4 hits on this IP: another email from it is now limited by the IP.
+    await expectAuthError(auth.login({ email: 'other@example.com', password: 'nope-nope' }, '198.51.100.8'), 429, 'RATE_LIMITED');
   });
 
-  it('fails closed when every tracked window has been used repeatedly', () => {
-    let t = 0;
-    const l = new FixedWindowLimiter(60_000, () => t, 2);
-    for (const k of ['a', 'b']) {
-      l.hit(k, 1);
-      l.hit(k, 1);
+  it('logs which limit was hit, without the email or the IP', async () => {
+    const lines: string[] = [];
+    const { auth } = setup({ rateLimitMax: 1, rateLimitIpMax: 100 }, lines);
+    await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, '198.51.100.9'), 401, 'INVALID_CREDENTIALS');
+    await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, '198.51.100.9'), 429, 'RATE_LIMITED');
+    const out = lines.join('\n');
+    expect(out).toContain('"scope":"email"');
+    expect(out).not.toContain(ANA.email);
+    expect(out).not.toContain('198.51.100.9');
+  });
+
+  it('a flood of single logins from many IPv6 /64s and emails neither locks out new users nor lifts a victim limit', async () => {
+    const { auth } = setup({ rateLimitMax: 3, rateLimitIpMax: 50 });
+    await auth.signup(ANA, '198.51.100.1'); // victim email: attempt 1
+    for (let i = 0; i < 2; i++) {
+      await expectAuthError(auth.login({ email: ANA.email, password: 'nope-nope' }, `198.51.100.${2 + i}`), 401, 'INVALID_CREDENTIALS');
     }
-    t += 2000;
-    expect(l.hit('new-key', 5)).toBeGreaterThan(0);
-    expect(sizeOf(l)).toBe(2);
-    t += 60_000; // windows expire: room again
-    expect(l.hit('new-key', 5)).toBe(0);
+    for (let i = 0; i < 3000; i++) {
+      await expectAuthError(auth.login({ email: `junk${i}@example.com`, password: 'whatever1' }, `2001:db8:${i.toString(16)}::1`), 401, 'INVALID_CREDENTIALS');
+    }
+    await expectAuthError(auth.login({ email: ANA.email, password: ANA.password }, '198.51.100.99'), 429, 'RATE_LIMITED');
+    for (let i = 0; i < 20; i++) await auth.signup({ ...ANA, email: `new${i}@example.com` }, `203.0.113.${i}`);
   });
 
   it('login email and IP keys live in separate maps', async () => {
@@ -447,19 +458,19 @@ describe('FixedWindowLimiter bounds', () => {
     await expectAuthError(auth.signup({ ...ANA, email: 'z@example.com' }, '1.1.1.1'), 429, 'RATE_LIMITED');
   });
 
-  it('drops expired windows when full, scanning at most once per second', () => {
-    let t = 0;
-    const l = new FixedWindowLimiter(1000, () => t, 4);
-    for (let i = 0; i < 4; i++) {
-      l.hit(`k${i}`, 5);
-      l.hit(`k${i}`, 5); // used twice: not evictable while live
+  it('pairing: an IP at its limit stays limited after starts from 3 000 other IPs', async () => {
+    const { auth } = setup({ pairingRateLimitIpMax: 2 });
+    auth.startPairing('203.0.113.50');
+    auth.startPairing('203.0.113.50');
+    for (let i = 0; i < 3000; i++) {
+      try {
+        auth.startPairing(`2001:db8:${i.toString(16)}::1`);
+      } catch (e) {
+        expect((e as AuthError).code).toBe('RATE_LIMITED'); // "busy" once MAX_PENDING_PAIRINGS is reached
+      }
     }
-    t = 500;
-    expect(l.hit('early', 5)).toBeGreaterThan(0); // full of live, repeatedly used windows: fail closed
-    expect(l.hit('early2', 5)).toBeGreaterThan(0); // within one second of the last scan: no new scan
-    t = 2000; // everything expired
-    expect(l.hit('fresh', 5)).toBe(0);
-    expect(sizeOf(l)).toBe(1);
+    const err = await expectAuthError(() => auth.startPairing('203.0.113.50'), 429, 'RATE_LIMITED');
+    expect(err.message).toContain('Too many pairing attempts');
   });
 
   it('warns about the pairing limit at most once per minute', async () => {

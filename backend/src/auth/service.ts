@@ -305,12 +305,15 @@ export class AuthService {
     return { user: publicUser(user), sessionToken, expiresAt };
   }
 
+  /**
+   * IP first: a request over its IP limit never reaches the email map, so one IP bucket can create at most
+   * rateLimitIpMax email windows per window. Email-limited requests still count against the IP.
+   */
   private checkRateLimit(email: string, ip: string): void {
-    const byEmail = this.limiter.hit(`email:${email}`, this.settings.rateLimitMax);
     const byIp = this.ipLimiter.hit(ipLimitKey(ip), this.settings.rateLimitIpMax);
-    const wait = Math.max(byEmail, byIp);
+    const wait = byIp > 0 ? byIp : this.limiter.hit(`email:${email}`, this.settings.rateLimitMax);
     if (wait > 0) {
-      this.log.warn('auth rate limited', { scope: byEmail > 0 ? 'email' : 'ip' });
+      this.log.warn('auth rate limited', { scope: byIp > 0 ? 'ip' : 'email' });
       throw new AuthError(429, 'RATE_LIMITED', 'Too many attempts. Try again later.', wait);
     }
   }
