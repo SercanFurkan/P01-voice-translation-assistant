@@ -102,7 +102,8 @@ it('a v2 connection never sees an extra translation, even when the config asks f
 
 it('a v2 connection that resumes a v3 session with extras sees only the primary stream', async () => {
   const { app } = await boot({ graceMs: 10_000 });
-  const { client, started } = await startMeeting(app, undefined, { protocolVersion: 3, config: { extraTargetLanguages: ['de'] } });
+  // notes are asked for in en and in de (an extra language): a v2 connection must not hear about the German notes either
+  const { client, started } = await startMeeting(app, undefined, { protocolVersion: 3, config: { extraTargetLanguages: ['de'], notesLanguages: ['en', 'de'] } });
   client.sendAudio(SENTENCE_FRAMES * 2);
   await client.waitFor('translation.final', (m) => m.segmentId === 'seg-000002' && m.language === 'de', undefined, 8000);
   await client.disconnect();
@@ -111,11 +112,17 @@ it('a v2 connection that resumes a v3 session with extras sees only the primary 
   resumed.resume(started, 2);
   const snapshot = await resumed.waitFor('session.snapshot');
   expect(JSON.stringify(snapshot)).not.toMatch(/extraTranslations|extraTargetLanguages/);
+  expect(snapshot.config.notesLanguages).toEqual(['en']);
+  expect(snapshot.notes.variants.map((v) => v.language)).toEqual(['en']);
   resumed.sendAudio(SENTENCE_FRAMES);
   await resumed.waitFor('translation.final', (m) => m.segmentId === 'seg-000003', undefined, 8000);
   resumed.send({ type: 'session.end' });
   await resumed.waitFor('session.ended');
-  expect(resumed.rawFrames.join('\n')).not.toMatch(/"language":"de"|extraTranslations/);
+  expect(resumed.rawFrames.join('\n')).not.toMatch(/"language":"de"|extraTranslations|"de"/);
+  // the final notes of the primary language reached the v2 connection, the German ones did not
+  const ready = await resumed.waitFor('notes.ready', undefined, undefined, 8000);
+  expect(ready.notes.language).toBe('en');
+  expect(resumed.ofType('notes.ready').every((m) => m.notes.language === 'en')).toBe(true);
 }, 20_000);
 
 it.each([

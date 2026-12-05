@@ -314,6 +314,51 @@ describe('protocol v2 sees exactly today\'s stream', () => {
   });
 });
 
+describe('a v2 connection resuming a v3 session sees notes in the primary languages only', () => {
+  async function endedWithGermanNotes() {
+    // The session asked for notes in en and in de; de is also an extra target language.
+    const h = await withExtras({ notesLanguages: ['en', 'de'], config: { extraTargetLanguages: ['de'] }, env: { TRANSLATION_CONCURRENCY: '16' } });
+    h.stt.current.final('Merhaba.', 'tr', 0, 1000);
+    await tick();
+    for (const call of h.translator.calls) call.succeed();
+    await tick();
+    await h.session.end('user');
+    await h.session.settled();
+    return h;
+  }
+  const v2Context = (h: Harness) => ({ extraLanguages: h.session.config.extraTargetLanguages ?? [], primaryNotesLanguage: h.session.config.notesLanguages[0] });
+
+  it('config, snapshot variants and final notes carry no extra-only language; notes.ready/notes.status of it are dropped', async () => {
+    const h = await endedWithGermanNotes();
+    const v3 = h.sink.messages;
+    expect(v3.some((m) => m.type === 'notes.ready' && m.notes.language === 'de')).toBe(true); // the v3 stream has it
+    const v2 = v3.map((m) => toV2(m, v2Context(h))).filter((m) => m !== null);
+    for (const m of v2) {
+      if (m.type === 'notes.ready') expect(m.notes.language).toBe('en');
+      if (m.type === 'notes.status' || m.type === 'session.ended') expect(m.notes.variants.map((v) => v.language)).toEqual(['en']);
+      if (m.type === 'session.started') expect(m.config.notesLanguages).toEqual(['en']);
+    }
+    const sink = new CapturingSink();
+    h.session.attach(sink);
+    const snapshot = toV2(sink.ofType('session.snapshot')[0]!, v2Context(h)) as Extract<ServerMessageV3, { type: 'session.snapshot' }>;
+    expect(snapshot.config.notesLanguages).toEqual(['en']);
+    expect(snapshot.notes.variants.map((v) => v.language)).toEqual(['en']);
+    expect(snapshot.finalNotes.map((n) => n.language)).toEqual(['en']);
+    expect(JSON.stringify(snapshot)).not.toMatch(/"de"/);
+    // the v3 snapshot still has both
+    expect((sink.ofType('session.snapshot')[0] as typeof snapshot).config.notesLanguages).toEqual(['en', 'de']);
+  });
+
+  it('the primary notes language stays even when it is also an extra language', async () => {
+    const h = await withExtras({ notesLanguages: ['de'], config: { extraTargetLanguages: ['de'] } });
+    const sink = new CapturingSink();
+    h.session.attach(sink);
+    const snapshot = toV2(sink.ofType('session.snapshot')[0]!, v2Context(h)) as Extract<ServerMessageV3, { type: 'session.snapshot' }>;
+    expect(snapshot.config.notesLanguages).toEqual(['de']);
+    expect(snapshot.notes.variants.map((v) => v.language)).toEqual(['de']);
+  });
+});
+
 describe('store round trip of extra translations', () => {
   it('appendExtraTranslation is persisted and reloaded in config order (files)', async () => {
     const h = await withExtras({ config: { extraTargetLanguages: ['de', 'fr'] } });
