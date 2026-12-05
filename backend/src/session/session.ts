@@ -5,6 +5,8 @@ import {
   type NotesUsage,
   type ConsentRecord,
   type ErrorInfo,
+  type Glossary,
+  type GlossaryHit,
   type LiveNotesHealth,
   type MeetingNotes,
   type NotesInfo,
@@ -38,6 +40,8 @@ import type { MetricsSink } from '../metrics/types';
 import { estimateTokens, estimateTranslationUsage } from '../usage/prices';
 import type { UsageLedger, UsageMeter } from '../usage/ledger';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
+import type { GlossaryRepository } from '../glossary/repository';
+import { GlossaryMatcher, matcherFor } from '../glossary/matcher';
 import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
 import { attributeSource } from '../speakers/source-attributor';
 import { channelFor, LocalUserTracker } from '../speakers/local-user';
@@ -64,6 +68,8 @@ export interface SessionDeps {
   usage?: UsageLedger;
   /** Counters (ARCHITECTURE §21.9). Absent in unit tests. */
   metrics?: MetricsSink;
+  /** Glossaries of the database (ARCHITECTURE §22.2): read after the meeting by the notes calls. Absent in unit tests. */
+  glossaries?: Pick<GlossaryRepository, 'get'>;
   /** Primary final notes ready: `view` builds the session view lazily. Errors are logged, never thrown into the session. */
   onPrimaryNotesReady?: (event: { sessionId: string; ownerId: string | null; notes: MeetingNotes; view: () => SessionView }) => void;
   /** Override the end-flow time limits (tests). */
@@ -125,6 +131,7 @@ export function resolveConfig(
     diarization: input.diarization ?? flags.diarization,
     // Present only when there are extras (§22.1), so configs of sessions without them stay as they were.
     ...(extra.languages.length > 0 ? { extraTargetLanguages: extra.languages } : {}),
+    ...(input.glossaryId !== undefined ? { glossaryId: input.glossaryId } : {}),
   };
 }
 
@@ -173,6 +180,10 @@ export class Session {
 
   /** Speakers of this session (labels bound per STT stream, names, merges). */
   readonly speakers: SpeakerRegistry;
+  /** Matcher of the glossary snapshot taken at start (§22.2); null without a glossary. */
+  private liveMatcher: GlossaryMatcher | null = null;
+  /** Stored glossary as read after the meeting, cached per `updatedAt`. */
+  private storedMatcher: { updatedAt: string; matcher: GlossaryMatcher | null } | null = null;
   /** audio.levels hint (§17.7): memory only, never stored or logged. */
   private readonly levels = new LevelTimeline();
   private readonly localUser = new LocalUserTracker();
@@ -242,6 +253,7 @@ export class Session {
         send: (m) => this.send(m),
         persist: () => this.persistNotes(),
         persistLive: () => this.persistLiveNotes(),
+        glossaryHits: (texts, language) => this.glossaryHits(texts, language),
       },
       services: deps.services,
       appConfig: deps.config,
@@ -268,6 +280,7 @@ export class Session {
               previous: () => this.notes.liveNotes(),
               accept: (n) => this.notes.acceptLive(n),
               persist: () => this.notes.persistLive(),
+              glossaryHits: (texts, language) => this.glossaryHits(texts, language),
               onHealth: (h) => {
                 this.liveNotesHealth = h;
                 if (this.announced) this.sendStatus();
@@ -609,6 +622,7 @@ export class Session {
           sourceLanguage: plan.sourceLanguage,
           targetLanguage: plan.targetLanguage,
           context,
+          ...this.glossaryFields(partial.text, context, plan.targetLanguage),
         },
         { signal, onUsage: (u) => void (reported = u) },
       );
@@ -746,6 +760,7 @@ export class Session {
           sourceLanguage: plan.sourceLanguage,
           targetLanguage: plan.targetLanguage,
           context,
+          ...this.glossaryFields(segment.text, context, plan.targetLanguage),
         },
         {
           signal,
@@ -802,6 +817,36 @@ export class Session {
     this.send({ type: 'translation.failed', segmentId: segment.id, error });
   }
 
+  /* ---- glossary (ARCHITECTURE §22.2) ---- */
+
+  /** Called once by the manager after it validated `config.glossaryId`: the glossary as it is when the meeting starts. */
+  setGlossary(glossary: Glossary | null): void {
+    this.liveMatcher = matcherFor(glossary);
+  }
+
+  /** The matcher to use now: the start snapshot while the meeting runs, the stored version for notes after it. */
+  private currentMatcher(): GlossaryMatcher | null {
+    const id = this.config.glossaryId;
+    if (id === undefined) return null;
+    if (this.state === 'active' || this.state === 'detached') return this.liveMatcher;
+    const stored = this.deps.glossaries?.get(id) ?? null;
+    if (stored && stored.ownerId !== null && stored.ownerId !== this.ownerId) return null; // never use someone else's
+    if (!stored) return this.state === 'ending' ? this.liveMatcher : null;
+    if (this.storedMatcher?.updatedAt !== stored.updatedAt) this.storedMatcher = { updatedAt: stored.updatedAt, matcher: matcherFor(stored) };
+    return this.storedMatcher.matcher;
+  }
+
+  /** Glossary entries found in `texts`, limited to `language`. Empty without a glossary or a match. */
+  private glossaryHits(texts: readonly string[], language: LanguageCode): GlossaryHit[] {
+    return this.currentMatcher()?.match(texts, language) ?? [];
+  }
+
+  /** Request fields of the translator for the sentence and its context: `{glossary}` only when something matched. */
+  private glossaryFields(text: string, context: ReadonlyArray<{ text: string }>, target: LanguageCode): { glossary?: GlossaryHit[] } {
+    const hits = this.glossaryHits([text, ...context.map((c) => c.text)], target);
+    return hits.length > 0 ? { glossary: hits } : {};
+  }
+
   /* ---- extra target languages (ARCHITECTURE §22.1): same segment, one job per language, always behind the primary ---- */
 
   private extraEntry(segment: TranscriptSegment, language: LanguageCode): SegmentTranslation | undefined {
@@ -832,7 +877,7 @@ export class Session {
     const model = this.deps.services.translator.model;
     try {
       const result = await this.deps.services.translator.translate(
-        { segmentId: segment.id, text: segment.text, sourceLanguage: segment.language, targetLanguage: language, context },
+        { segmentId: segment.id, text: segment.text, sourceLanguage: segment.language, targetLanguage: language, context, ...this.glossaryFields(segment.text, context, language) },
         {
           signal,
           onUsage: (u) => void (reported = u),

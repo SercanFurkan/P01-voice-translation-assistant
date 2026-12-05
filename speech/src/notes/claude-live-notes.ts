@@ -113,7 +113,7 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
         effort: 'medium',
         format: { type: 'json_schema', schema: notesSchemaFor(attribution !== null) },
       },
-      system: buildLiveSystemPrompt(request.language, attribution !== null),
+      system: buildLiveSystemPrompt(request.language, attribution !== null, (request.glossary?.length ?? 0) > 0),
       messages: [{ role: 'user', content: buildLiveUserMessage(request, selection, attribution) }],
     };
 

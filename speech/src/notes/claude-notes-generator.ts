@@ -7,6 +7,7 @@ import { abortedError, mapAnthropicError } from '../llm-errors';
 import { messageText, reportUsage, runTimedAttempt, withRetry } from './call';
 import type { UsageLike } from './call';
 import { buildCompactTranscript, isUsableSegment } from './compact';
+import { glossaryBlockLines } from './glossary';
 import { parseJsonLoose } from './json';
 import { buildFinalSystemPrompt } from './prompt-final';
 import { notesSchemaFor } from './schema';
@@ -130,11 +131,11 @@ export class ClaudeNotesGenerator implements NotesGenerator {
         effort: this.effort,
         format: { type: 'json_schema', schema: notesSchemaFor(attribution !== null) },
       },
-      system: buildFinalSystemPrompt(request.language, attribution !== null),
+      system: buildFinalSystemPrompt(request.language, attribution !== null, (request.glossary?.length ?? 0) > 0),
       messages: [
         {
           role: 'user',
-          content: buildCompactTranscript(request.config, request.startedAt, request.language, request.segments, attribution),
+          content: buildCompactTranscript(request.config, request.startedAt, request.language, request.segments, attribution, glossaryBlockLines(request.glossary)),
         },
       ],
     };

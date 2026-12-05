@@ -1,4 +1,5 @@
 import type { AccountExportFile, AccountExportSession, AccountUsageRecord, IntegrationProvider } from '@p01/shared';
+import type { GlossaryRepository } from '../glossary/repository';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
 import type { MeetingDeletion } from './deletion';
@@ -40,6 +41,8 @@ export interface AccountServiceDeps {
   };
   /** Usage records of the account for the export (ARCHITECTURE §21.7). Absent: the export has no `usage` key. */
   usage?: { recordsOf(userId: string): AccountUsageRecord[]; forgetUser(userId: string): void };
+  /** Glossaries of the account (ARCHITECTURE §22.2): exported, and deleted with the account. */
+  glossaries?: Pick<GlossaryRepository, 'listOwnedBy' | 'deleteOwnedBy'>;
   /** Closes the user's WebSocket connections (code 1008). */
   closeUserSockets: (userId: string) => void;
   log: Logger;
@@ -97,6 +100,7 @@ export class AccountService {
       // Re-check right before the row goes: sockets that connected during the revocations are closed again.
       if (this.hasLiveMeeting(userId)) return { ok: false, reason: 'live_meeting' };
       d.closeUserSockets(userId);
+      d.glossaries?.deleteOwnedBy(userId);
       d.usage?.forgetUser(userId); // flush and anonymize the meters before the user row (and its foreign keys) go
       d.auth.deleteUser(userId);
       done = true;
@@ -171,7 +175,10 @@ export class AccountService {
         await out((count > 0 ? ',' : '') + JSON.stringify(toExportSession(view, meta?.title ?? null, meta?.customTitle ?? false)));
         count++;
       }
-      await out(d.usage ? `],"usage":${JSON.stringify(d.usage.recordsOf(userId))}}` : ']}');
+      // Glossaries are listed only when the account has some, so the file of an account without them is unchanged.
+      const glossaries = d.glossaries?.listOwnedBy(userId) ?? [];
+      const tail = [d.usage ? `"usage":${JSON.stringify(d.usage.recordsOf(userId))}` : null, glossaries.length > 0 ? `"glossaries":${JSON.stringify(glossaries)}` : null];
+      await out(`]${tail.filter((t) => t !== null).map((t) => `,${t}`).join('')}}`);
       d.log.info('account exported', { userId, sessions: count, bytes, durationMs: this.now() - started });
       return { sessions: count, bytes };
     } finally {

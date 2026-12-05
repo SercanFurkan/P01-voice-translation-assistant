@@ -13,8 +13,8 @@ const SHARE_KEY_RE = /^(recipients?|e-?mails?|to|webhook_?url|destination_?url|s
 /** Client addresses are personal data (ARCHITECTURE §21.4): never logged, exact keys only. */
 const IP_KEY_RE = /^(ips?|peer|client_?ip|remote_?ip|remote_?address|x-?forwarded-?for|x-?real-?ip|forwarded)$/i;
 
-/** Meeting text (ARCHITECTURE §20.14): search queries, snippets and user titles are never logged. */
-const MEETING_TEXT_KEY_RE = /^(q|query|snippet|title)$/i;
+/** Meeting text (ARCHITECTURE §20.14, §22): search queries, snippets, user titles, glossary content and bookmark notes are never logged. */
+const MEETING_TEXT_KEY_RE = /^(q|query|snippet|title|glossary|entries|terms?|csv|note|bookmarkNote)$/i;
 
 /** Plain usage counters (numbers only) that merely contain the word "token". */
 const TOKEN_COUNT_KEY_RE = /^((input|output)Tokens|translationTokens)$/;

@@ -83,10 +83,13 @@ export function buildCompactTranscript(
   notesLanguage: LanguageCode,
   segments: readonly TranscriptSegment[],
   attribution?: Attribution | null,
+  /** Lines of the glossary block (glossaryBlockLines); none = the message is as it was. */
+  glossary: readonly string[] = [],
 ): string {
   return [
     ...buildCompactHeader(config, startedAt, notesLanguage),
     ...speakersBlockLines(attribution),
+    ...glossary,
     '<transcript>',
     ...compactLines(segments, attribution),
     '</transcript>',

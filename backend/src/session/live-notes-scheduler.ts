@@ -1,4 +1,6 @@
 import type {
+  GlossaryHit,
+  LanguageCode,
   LiveNotesHealth,
   LiveNotesRequest,
   LiveNotesUpdater,
@@ -35,6 +37,8 @@ export const systemClock: Clock = {
 export const LIVE_NOTES_TICK_MS = 5000;
 /** The first update is allowed this long after the start (or the whole interval if that is shorter). */
 export const LIVE_NOTES_FIRST_RUN_MS = 60_000;
+/** Covered lines before the new ones that the live prompt shows (speech/notes/prompt-live LIVE_CONTEXT_LINES). */
+const LIVE_GLOSSARY_CONTEXT_LINES = 3;
 export const LIVE_DEGRADED_AFTER_FAILURES = 3;
 export const LIVE_DOWN_AFTER_FAILURES = 6;
 
@@ -51,6 +55,8 @@ export interface LiveNotesHost {
   /** Hand over a fresh draft; false if it was rejected (final notes already ready). The scheduler then calls `persist()`; the host announces the draft after the write. */
   accept(notes: MeetingNotes): boolean;
   persist(): Promise<void>;
+  /** Glossary entries found in `texts`, limited to `language` (ARCHITECTURE §22.2). Absent = no glossary support. */
+  glossaryHits?(texts: readonly string[], language: LanguageCode): GlossaryHit[];
   onHealth(health: LiveNotesHealth): void;
 }
 
@@ -151,14 +157,19 @@ export class LiveNotesScheduler {
       const all = host.speakers();
       const { segments, speakers } = attributeSegments(all, structuredClone(host.segments()));
       const previous = host.previous();
+      const language = host.config.notesLanguages[0]!;
+      // The model only sees the uncovered tail (+ a little context): match against what it will read.
+      const tail = segments.filter((s) => s.index >= Math.max(0, (previous?.coveredSegmentCount ?? 0) - LIVE_GLOSSARY_CONTEXT_LINES));
+      const glossary = host.glossaryHits?.(tail.map((s) => s.text), language) ?? [];
       return {
         sessionId: host.id,
-        language: host.config.notesLanguages[0]!,
+        language,
         config: structuredClone(host.config),
         segments,
         previous: previous ? resolveNotesSpeakers(structuredClone(previous), all) : null,
         startedAt: host.startedAt.toISOString(),
         ...(speakers.length > 0 ? { speakers } : {}),
+        ...(glossary.length > 0 ? { glossary } : {}),
       };
     };
     try {

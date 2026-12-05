@@ -3,6 +3,7 @@ import type { AuthService } from './auth/service';
 import type { AppConfig } from './config';
 import type { IntegrationService } from './integrations/service';
 import type { ExportService } from './export/service';
+import type { GlossaryRepository } from './glossary/repository';
 import type { Logger } from './log';
 import type { HealthProbe, MetricsSink, MetricsSource } from './metrics/types';
 import type { ShareService } from './share/service';
@@ -27,6 +28,8 @@ export interface AppContext {
   meetingDeletion: MeetingDeletion;
   /** Account deletion and export; null with STORAGE_BACKEND=files (§20.12). */
   accounts: AccountService | null;
+  /** Owner-scoped glossaries (§22.2). Always backed by the SQLite file, in both storage backends. */
+  glossaries: GlossaryRepository;
   /** Accounts, login sessions and extension credentials (§14). */
   auth: AuthService;
   /** OAuth integrations and export jobs (§18). */

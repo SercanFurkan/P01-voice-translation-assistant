@@ -8,6 +8,9 @@ export const MAX_JSON_BODY_BYTES = 16 * 1024;
 /** Largest JSON body of the speaker routes (ARCHITECTURE §17.5). */
 export const MAX_SPEAKER_BODY_BYTES = 4096;
 
+/** Largest JSON body of the glossary routes: 500 entries with long notes and translations (ARCHITECTURE §22.2). */
+export const MAX_GLOSSARY_BODY_BYTES = 256 * 1024;
+
 export type JsonBodyResult = { ok: true; value: unknown } | { ok: false; status: 400 | 413 | 415; message: string };
 /** Alias kept for the auth / extension routes. */
 export type BodyResult = JsonBodyResult;

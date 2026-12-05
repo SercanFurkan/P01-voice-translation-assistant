@@ -57,6 +57,8 @@ function isShortString(v: unknown): v is string {
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
  *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
  *  - audio.levels on a v2 connection or with a bad shape -> non-fatal INVALID_MESSAGE (§17.7)
+ *  - session.start config.glossaryId that is not a non-empty string (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE
+ *    (an unknown or foreign id is checked by the session manager: fatal NOT_FOUND, §22.2)
  *  - session.start config.extraTargetLanguages not an array of strings (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE;
  *    a duplicate, more than MAX_TARGET_LANGUAGES - 1, an unknown code or the source/target language -> fatal
  *    UNSUPPORTED_LANGUAGE (§22.1)
@@ -176,6 +178,11 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   if (extraRaw !== undefined && (!Array.isArray(extraRaw) || !extraRaw.every((l) => typeof l === 'string'))) {
     return fail('INVALID_MESSAGE', 'config.extraTargetLanguages must be an array of language codes.');
   }
+  // v3 only, like diarization: ignored on a v2 start.
+  const glossaryId = version === 3 ? config.glossaryId : undefined;
+  if (glossaryId !== undefined && !isShortString(glossaryId)) {
+    return fail('INVALID_MESSAGE', 'config.glossaryId must be a non-empty string.');
+  }
   if (!Array.isArray(audioSources) || audioSources.length > 2 || !audioSources.every((s) => s === 'mic' || s === 'tab')) {
     return fail('INVALID_MESSAGE', 'config.audioSources must be an array of "mic" | "tab".');
   }
@@ -212,6 +219,7 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
         ...(isValidConsent(consent) ? { consent: { noticeVersion: consent.noticeVersion, method: consent.method, confirmedAt: consent.confirmedAt } } : {}),
         ...(diarization !== undefined ? { diarization } : {}),
         ...(extra.languages.length > 0 ? { extraTargetLanguages: extra.languages } : {}),
+        ...(glossaryId !== undefined ? { glossaryId } : {}),
       },
       audio: { ...AUDIO_FORMAT },
     },

@@ -25,6 +25,7 @@ import { openDatabase } from './db/database';
 import { RetentionJob, type RetentionClock } from './meetings/retention';
 import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
+import { SqliteGlossaryRepository } from './glossary/repository';
 import type { MeetingRepository } from './meetings/repository';
 import { MetricsRegistry } from './metrics/registry';
 import type { HealthProbe } from './metrics/types';
@@ -121,6 +122,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     hooks: { onWriteError: (sessionId) => sessions.get(sessionId)?.notifyStorageFailure() },
   });
   const store = storage.store;
+  const glossaries = new SqliteGlossaryRepository(db);
   const usage = new UsageLedger({
     db,
     log: log.child({ component: 'usage' }),
@@ -136,7 +138,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.usagePrices ? { prices: options.usagePrices } : {}),
   });
   metrics.bind({ cost: () => usage.costSnapshot() });
-  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, isDraining: () => health.draining, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, glossaries, isDraining: () => health.draining, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -198,6 +200,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         auth,
         integrations,
         usage,
+        glossaries,
         closeUserSockets: (userId) => void gateway.closeUser(userId, 'account deleted'),
         log: log.child({ component: 'account' }),
       })
@@ -217,7 +220,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     }
   }
-  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, glossaries, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   const securityHeaders = buildSecurityHeaders(config);

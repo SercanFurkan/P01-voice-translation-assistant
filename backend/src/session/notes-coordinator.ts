@@ -1,5 +1,6 @@
 import type {
   ErrorInfo,
+  GlossaryHit,
   LanguageCode,
   MeetingNotes,
   NotesInfo,
@@ -36,6 +37,8 @@ export interface NotesHost {
   persist(): Promise<void>;
   /** Persist only notes.json (live draft updates). */
   persistLive(): Promise<void>;
+  /** Glossary entries found in `texts`, limited to `language` (ARCHITECTURE §22.2). Absent = no glossary support. */
+  glossaryHits?(texts: readonly string[], language: LanguageCode): GlossaryHit[];
 }
 
 export interface NotesCoordinatorDeps {
@@ -264,6 +267,7 @@ export class NotesCoordinator {
     }
     // Segments carry root speaker ids; without any known speaker the request is the same as for a session without them.
     const { segments, speakers } = attributeSegments(host.speakers(), stored);
+    const glossary = host.glossaryHits?.(segments.map((s) => s.text), language) ?? [];
     const outcome = await runNotesCall(
       (options) =>
         services.notes.generate(
@@ -275,6 +279,7 @@ export class NotesCoordinator {
             startedAt: host.startedAt.toISOString(),
             endedAt: (host.endedAt() ?? new Date()).toISOString(),
             ...(speakers.length > 0 ? { speakers } : {}),
+            ...(glossary.length > 0 ? { glossary } : {}),
           },
           options,
         ),
@@ -332,8 +337,13 @@ export class NotesCoordinator {
       if (this.primary.status !== 'ready' || !source) return;
       const next = this.variants.slice(1).find((v) => v.status === 'pending');
       if (!next) return;
+      const glossary = this.deps.host.glossaryHits?.(notesTexts(source), next.language) ?? [];
       const outcome = await runNotesCall(
-        (options) => services.notesTranslator.translateNotes({ notes: structuredClone(source), targetLanguage: next.language }, options),
+        (options) =>
+          services.notesTranslator.translateNotes(
+            { notes: structuredClone(source), targetLanguage: next.language, ...(glossary.length > 0 ? { glossary } : {}) },
+            options,
+          ),
         {
           kind: 'translation',
           model: services.notesTranslator.model,
@@ -413,4 +423,17 @@ export class NotesCoordinator {
     this.epoch++;
     this.abort.abort();
   }
+}
+
+/** Every text of the notes the translator will see (for glossary matching). */
+export function notesTexts(notes: MeetingNotes): string[] {
+  return [
+    notes.title,
+    notes.overview,
+    ...(notes.keywords ?? []),
+    ...notes.keyPoints.map((i) => i.text),
+    ...notes.decisions.map((i) => i.text),
+    ...notes.actionItems.map((a) => a.task),
+    ...notes.openQuestions.map((i) => i.text),
+  ];
 }
