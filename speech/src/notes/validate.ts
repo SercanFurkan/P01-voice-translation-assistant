@@ -1,5 +1,6 @@
 import { MAX_MOMENTS, MOMENT_MERGE_WINDOW_MS } from '@p01/shared';
-import type { ActionItem, LanguageCode, MomentKind, NoteItem, NoteMoment, NotesKind, TranscriptSegment } from '@p01/shared';
+import type { ActionItem, Bookmark, LanguageCode, MomentKind, NoteItem, NoteMoment, NotesKind, TranscriptSegment } from '@p01/shared';
+import { matchBookmarkMoments, sortMoments } from './bookmarks';
 import { idsOfRefs } from './speakers';
 import type { Attribution } from './speakers';
 
@@ -75,31 +76,56 @@ export function cleanKeywords(value: unknown): string[] | undefined {
 const MODEL_MOMENT_KINDS: ReadonlySet<string> = new Set<MomentKind>(['decision', 'action', 'question', 'key']);
 
 /**
- * Moments (ARCHITECTURE §22.3): an item needs a text and at least one known source line, because the time comes from
- * the first source segment (`startMs`), never from the model. Unknown kinds become `key` (the model may not write
- * `bookmark`). The cap keeps the first items in model order (most important first); then the list is sorted by time
- * (stable) and two moments of the same kind within MOMENT_MERGE_WINDOW_MS become one: the earlier text and time are
- * kept, the sources are united.
+ * Moments (ARCHITECTURE §22.3, §22.4): an item needs a text and at least one known source line, because the time comes
+ * from the first source segment (`startMs`), never from the model. Unknown kinds become `key`. The kind `bookmark` is
+ * only taken from the model when the request had bookmarks (final notes); those moments are matched to the user's
+ * bookmarks (see matchBookmarkMoments) and every bookmark ends up with exactly one moment, never capped or merged.
+ * The other moments are capped to the first `cap` in model order (most important first), sorted by time (stable), and
+ * two of the same kind within MOMENT_MERGE_WINDOW_MS become one: the earlier text and time are kept, the sources united.
  */
-export function cleanMoments(value: unknown, segmentByIndex: ReadonlyMap<number, TranscriptSegment>, cap: number): NoteMoment[] {
-  if (!Array.isArray(value)) return [];
+export function cleanMoments(
+  value: unknown,
+  segmentByIndex: ReadonlyMap<number, TranscriptSegment>,
+  cap: number,
+  bookmarks: readonly Bookmark[] = [],
+  modelMayBookmark = false,
+): NoteMoment[] {
+  const parsed: NoteMoment[] = [];
+  if (Array.isArray(value)) {
+    for (const raw of value) {
+      if (!isRecord(raw)) continue;
+      const text = nonEmpty(raw.text);
+      if (text === null || !Array.isArray(raw.src)) continue;
+      const indices = [...new Set(raw.src.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && segmentByIndex.has(x)))].sort((a, b) => a - b);
+      const first = indices[0] === undefined ? undefined : segmentByIndex.get(indices[0]);
+      if (first === undefined) continue;
+      const kind: MomentKind =
+        raw.kind === 'bookmark' && modelMayBookmark
+          ? 'bookmark'
+          : typeof raw.kind === 'string' && MODEL_MOMENT_KINDS.has(raw.kind)
+            ? (raw.kind as MomentKind)
+            : 'key';
+      parsed.push({ text, kind, atMs: first.startMs, sourceSegmentIds: indices.map((i) => (segmentByIndex.get(i) as TranscriptSegment).id) });
+    }
+  }
+  const match = matchBookmarkMoments(
+    parsed.filter((m) => m.kind === 'bookmark'),
+    bookmarks,
+    [...segmentByIndex.values()],
+  );
   const valid: NoteMoment[] = [];
-  for (const raw of value) {
-    if (!isRecord(raw)) continue;
-    const text = nonEmpty(raw.text);
-    if (text === null || !Array.isArray(raw.src)) continue;
-    const indices = [...new Set(raw.src.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && segmentByIndex.has(x)))].sort((a, b) => a - b);
-    const first = indices[0] === undefined ? undefined : segmentByIndex.get(indices[0]);
-    if (first === undefined) continue;
-    const kind = typeof raw.kind === 'string' && MODEL_MOMENT_KINDS.has(raw.kind) ? (raw.kind as MomentKind) : 'key';
-    valid.push({ text, kind, atMs: first.startMs, sourceSegmentIds: indices.map((i) => (segmentByIndex.get(i) as TranscriptSegment).id) });
+  for (const m of parsed) {
+    if (m.kind === 'bookmark') {
+      const demoted = match.demoted.get(m);
+      if (demoted) valid.push(demoted);
+    } else valid.push(m);
     if (valid.length >= cap) break;
   }
   const sorted = valid
     .map((m, i) => ({ m, i }))
     .sort((a, b) => a.m.atMs - b.m.atMs || a.i - b.i)
     .map((x) => x.m);
-  const out: NoteMoment[] = [];
+  const merged: NoteMoment[] = [];
   const lastOfKind = new Map<MomentKind, NoteMoment>();
   for (const m of sorted) {
     const prev = lastOfKind.get(m.kind);
@@ -107,10 +133,10 @@ export function cleanMoments(value: unknown, segmentByIndex: ReadonlyMap<number,
       prev.sourceSegmentIds = [...new Set([...prev.sourceSegmentIds, ...m.sourceSegmentIds])];
       continue;
     }
-    out.push(m);
+    merged.push(m);
     lastOfKind.set(m.kind, m);
   }
-  return out;
+  return sortMoments(merged, match.bookmarkMoments);
 }
 
 function noteItems(
@@ -178,6 +204,8 @@ export function validateNotesBody(
   kind: NotesKind,
   language: LanguageCode,
   attribution: Attribution | null = null,
+  /** The user's bookmarks (§22.4): every one gets exactly one moment of kind "bookmark". */
+  bookmarks: readonly Bookmark[] = [],
 ): NotesBody | null {
   if (!isRecord(value)) return null;
   const title = nonEmpty(value.title);
@@ -191,7 +219,7 @@ export function validateNotesBody(
   const keywords = cleanKeywords(value.keywords);
   const segmentByIndex = new Map<number, TranscriptSegment>();
   for (const s of segments) segmentByIndex.set(s.index, s);
-  const moments = cleanMoments(value.moments, segmentByIndex, MAX_MOMENTS[kind]);
+  const moments = cleanMoments(value.moments, segmentByIndex, MAX_MOMENTS[kind], bookmarks, kind === 'final' && bookmarks.length > 0);
 
   return {
     title: title ?? fallbackTitle(language),

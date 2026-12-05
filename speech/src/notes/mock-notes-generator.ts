@@ -1,6 +1,7 @@
 import type { MeetingNotes, MockFaults, NoteItem, NotesCallOptions, NotesGenerator, NotesRequest } from '@p01/shared';
 import { SpeechError } from '../errors';
 import { notesAbortedError, sleepAbortable } from './abortable';
+import { withBookmarkMoments } from './bookmarks';
 import { buildAttribution, speakerNameOf } from './speakers';
 
 export const MOCK_NOTES_MODEL = 'mock';
@@ -45,6 +46,16 @@ export class MockNotesGenerator implements NotesGenerator {
     const attribution = buildAttribution(request.speakers, segments);
     const firstName = attribution ? speakerNameOf(attribution, first.speakerId) : undefined;
     const lastName = attribution ? speakerNameOf(attribution, last.speakerId) : undefined;
+    // Always at least one moment: the decision at the first segment, and the follow-up at the last one when it is a different line.
+    // The user's bookmarks (§22.4) get one moment each, like the real generator.
+    const moments = withBookmarkMoments(
+      [
+        { text: `Mock decision based on: ${first.text}`, kind: 'decision', atMs: first.startMs, sourceSegmentIds: [first.id] },
+        ...(last.id !== first.id ? [{ text: `Mock follow-up: ${last.text}`, kind: 'action' as const, atMs: last.startMs, sourceSegmentIds: [last.id] }] : []),
+      ],
+      request.bookmarks,
+      segments,
+    );
     return {
       sessionId: request.sessionId,
       kind: 'final',
@@ -72,11 +83,7 @@ export class MockNotesGenerator implements NotesGenerator {
         },
       ],
       openQuestions: [{ text: `Mock open question about: ${last.text}`, sourceSegmentIds: [last.id] }],
-      // Always at least one moment: the decision at the first segment, and the follow-up at the last one when it is a different line.
-      moments: [
-        { text: `Mock decision based on: ${first.text}`, kind: 'decision', atMs: first.startMs, sourceSegmentIds: [first.id] },
-        ...(last.id !== first.id ? [{ text: `Mock follow-up: ${last.text}`, kind: 'action' as const, atMs: last.startMs, sourceSegmentIds: [last.id] }] : []),
-      ],
+      ...(moments ? { moments } : {}),
       coveredSegmentCount: segments.length,
       generatedAt: request.endedAt,
       model: this.model,

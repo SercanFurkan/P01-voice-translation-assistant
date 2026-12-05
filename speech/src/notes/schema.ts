@@ -12,13 +12,15 @@ const NOTE_ITEM = {
   properties: { text: { type: 'string' }, src: SRC },
 } as const;
 
+const MOMENT_KIND_ENUM = ['decision', 'action', 'question', 'key'];
+
 const MOMENT = {
   type: 'object',
   additionalProperties: false,
   required: ['text', 'kind', 'src'],
   properties: {
     text: { type: 'string', description: 'One short sentence saying what happened at this moment.' },
-    kind: { type: 'string', enum: ['decision', 'action', 'question', 'key'] },
+    kind: { type: 'string', enum: MOMENT_KIND_ENUM },
     src: SRC,
   },
 } as const;
@@ -105,7 +107,14 @@ export const NOTES_JSON_SCHEMA_WITH_SPEAKERS = {
   },
 } as const;
 
-/** The schema for a request: with speaker fields in attribution mode, the unchanged one otherwise. */
-export function notesSchemaFor(attribution: boolean): Record<string, unknown> {
-  return (attribution ? NOTES_JSON_SCHEMA_WITH_SPEAKERS : NOTES_JSON_SCHEMA) as unknown as Record<string, unknown>;
+/**
+ * The schema for a request: with speaker fields in attribution mode, the unchanged one otherwise. With `bookmarks`
+ * (final notes of a meeting with user bookmarks, ARCHITECTURE §22.4) the moment kind may also be "bookmark".
+ */
+export function notesSchemaFor(attribution: boolean, bookmarks = false): Record<string, unknown> {
+  const base = (attribution ? NOTES_JSON_SCHEMA_WITH_SPEAKERS : NOTES_JSON_SCHEMA) as unknown as Record<string, unknown>;
+  if (!bookmarks) return base;
+  const schema = structuredClone(base) as { properties: { moments: { items: { properties: { kind: { enum: string[] } } } } } };
+  schema.properties.moments.items.properties.kind.enum = [...MOMENT_KIND_ENUM, 'bookmark'];
+  return schema as unknown as Record<string, unknown>;
 }

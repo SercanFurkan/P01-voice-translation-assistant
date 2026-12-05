@@ -85,11 +85,14 @@ export function buildCompactTranscript(
   attribution?: Attribution | null,
   /** Lines of the glossary block (glossaryBlockLines); none = the message is as it was. */
   glossary: readonly string[] = [],
+  /** Lines of the user_bookmarks block (bookmarkBlockLines); none = the message is as it was. */
+  bookmarks: readonly string[] = [],
 ): string {
   return [
     ...buildCompactHeader(config, startedAt, notesLanguage),
     ...speakersBlockLines(attribution),
     ...glossary,
+    ...bookmarks,
     '<transcript>',
     ...compactLines(segments, attribution),
     '</transcript>',

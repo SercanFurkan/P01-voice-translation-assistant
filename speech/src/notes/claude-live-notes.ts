@@ -7,6 +7,7 @@ import { messageText, reportUsage, runTimedAttempt } from './call';
 import type { UsageLike } from './call';
 import { parseJsonLoose } from './json';
 import { buildLiveSystemPrompt, buildLiveUserMessage, selectLiveSegments } from './prompt-live';
+import { withBookmarkMoments } from './bookmarks';
 import { notesSchemaFor } from './schema';
 import { buildAttribution } from './speakers';
 import type { Attribution } from './speakers';
@@ -89,7 +90,9 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
     if (selection.fresh.length === 0) {
       // Nothing new: no API call (cost guard).
       const prev = request.previous;
-      return prev
+      // The user's bookmarks are added in code, so a new bookmark shows up even when there is nothing new to read.
+      const moments = withBookmarkMoments(prev?.moments, request.bookmarks, request.segments);
+      const { moments: _previousMoments, ...rest } = prev
         ? { ...prev, ...base }
         : {
             ...base,
@@ -102,6 +105,7 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
             generatedAt: new Date().toISOString(),
             model: this.model,
           };
+      return { ...rest, ...(moments ? { moments } : {}) } as MeetingNotes;
     }
 
     const attribution = buildAttribution(request.speakers, request.segments);
@@ -154,7 +158,7 @@ export class ClaudeLiveNotesUpdater implements LiveNotesUpdater {
       });
     }
     const parsed = parseJsonLoose(messageText(message.content));
-    const body = validateNotesBody(parsed, request.segments, 'live', request.language, attribution);
+    const body = validateNotesBody(parsed, request.segments, 'live', request.language, attribution, request.bookmarks ?? []);
     if (body === null) {
       throw new SpeechError('NOTES_FAILED', 'The notes model returned an unusable result', { retryable: true });
     }
