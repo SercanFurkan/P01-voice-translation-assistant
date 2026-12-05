@@ -24,7 +24,7 @@ describe('router skeleton', () => {
     expect(screen.getByRole('heading', { level: 1 })).toBeTruthy();
   });
 
-  it.each(['/app', '/app/new', '/app/meeting/abc'])('renders %s for a logged-in user', async (path) => {
+  it.each(['/app', '/app/new', '/app/meeting/abc', '/app/meetings', '/app/account'])('renders %s for a logged-in user', async (path) => {
     await renderAt(path);
     expect(await screen.findByRole('heading', { level: 1 })).toBeTruthy();
   });

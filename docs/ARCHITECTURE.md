@@ -3082,6 +3082,22 @@ and **api** (config, routes, deletion, account, retention, wiring in `app.ts`). 
 
 ---
 
+### 20.16 Web UI for past meetings (issue #15)
+Frontend only; no backend change. Code in `frontend/src/meetings/`, API client `HttpMeetingsApi` over §20.10–§20.12.
+- **Routes:** `/app/meetings` (list, filters and search; state in the URL: `?q=&from=&to=&language=`) and `/app/account`
+  (export all data, delete account with password re-check and explicit confirmation, then logged out and sent to `/`).
+  Both are linked from the user menu. A 503 (files mode) shows a calm "not available here" state, any 401 logs out (§14.8).
+- **Open at segment:** a search hit links to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and hits
+  without a segment link to the plain meeting URL). `EndedView` opens the transcript, scrolls to the row and marks it
+  when that segment is among the loaded rows; otherwise it shows a short note with the `t` position (`mm:ss`, the same format as the live transcript).
+- **Follow-up API gap:** there is no JSON route for the segments of a past meeting, so a reopened meeting has no
+  transcript rows and only the note is shown. When `GET /api/sessions/:id/segments` exists, loading its rows into the
+  meeting state in `loadEnded` is all the scroll needs.
+- **Snippets** are plain text; the client wraps `<mark>` from the server's UTF-16 ranges and never lower-cases or
+  normalises the text. Queries, snippets and passwords are never logged.
+- **Demo mode** (`vite build --mode demo`, no backend): an in-memory API; `?demo-meetings=empty|error|unavailable|many`
+  at load time picks the state it serves. Screenshots: `docs/screenshots/15/`, made by `frontend/scripts/shoot-meetings.mjs`.
+
 ## 21. Going online: HTTPS, limits, usage and cost, metrics, backups (issue #11)
 
 Status: **designed 2026-12-04 (architect), branch `feat/11-launch-readiness`.** Decisions: `DECISIONS.md` §9.

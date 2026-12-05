@@ -69,8 +69,11 @@ export default function AppHomePage() {
             <Icon name="clock" size={22} />
           </span>
           <p className="home__empty-title">Your past meetings will show up here</p>
-          <p className="home__empty-hint">For now, download the transcript and notes when a meeting ends.</p>
+          <p className="home__empty-hint">When a meeting ends, it is saved here with its transcript and notes.</p>
         </div>
+        <ButtonLink to="/app/meetings" variant="secondary" className="home__past-link">
+          Open past meetings
+        </ButtonLink>
       </GlassPanel>
     </div>
   );

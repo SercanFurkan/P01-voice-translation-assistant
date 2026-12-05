@@ -64,6 +64,14 @@ function UserMenu({ name, email, canPair, onLogout }: { name: string; email: str
           }}
         >
           <p className="app-menu__email">{email}</p>
+          <Link to="/app/meetings" role="menuitem" className="app-menu__item" onClick={() => setOpen(false)}>
+            <Icon name="clock" size={18} />
+            {copy.meetings.menuItem}
+          </Link>
+          <Link to="/app/account" role="menuitem" className="app-menu__item" onClick={() => setOpen(false)}>
+            <Icon name="user" size={18} />
+            {copy.account.menuItem}
+          </Link>
           {canPair ? (
             <Link to="/app/pair" role="menuitem" className="app-menu__item" onClick={() => setOpen(false)}>
               <Icon name="panel-right" size={18} />

@@ -182,6 +182,7 @@ Install weight for #11: Chromium or the headless shell takes ~100–300 MB on di
 install Chromium and its system libs (e.g. `npx playwright install --with-deps chromium-headless-shell`, or the distro
 package with `PDF_CHROMIUM_PATH`). Without Chromium, PDF answers 503 and DOCX/ZIP still work. Render queue concurrency 2
 plus a waiting list of 8 (further requests get a retryable 503 at once) bounds memory. The sandbox stays on (`PDF_CHROMIUM_SANDBOX=true`); root-in-container setups may need `false`.
+- `frontend/scripts/shoot-meetings.mjs` (issue #15, dev-only screenshot script): no new dependency. It uses `playwright` from the `tests` workspace, hoisted to the root `node_modules`; it is not part of the app bundle.
 
 ---
 

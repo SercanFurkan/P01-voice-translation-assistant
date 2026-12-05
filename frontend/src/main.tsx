@@ -7,6 +7,7 @@ import './styles/tokens.css';
 import './styles/base.css';
 import { ApiAuthService } from './auth/api-auth';
 import { MockAuthService } from './auth/mock-auth';
+import { demoMeetingsApi } from './meetings/mock-meetings';
 import { createAppRouter } from './router';
 import { createDefaultServices } from './state/services';
 
@@ -15,8 +16,11 @@ if (!container) throw new Error('Missing #root element');
 
 // __AUTH_MODE__ is fixed at build time by vite.config.ts (resolveAuthMode).
 const authMode = __AUTH_MODE__;
+const services = createDefaultServices();
+// Demo mode has no backend: past meetings come from a small in-memory set.
+if (authMode === 'mock') services.meetings = demoMeetingsApi(window.location.search);
 const router = createAppRouter({
-  services: createDefaultServices(),
+  services,
   auth: authMode === 'mock' ? new MockAuthService() : new ApiAuthService(),
   authMode,
 });

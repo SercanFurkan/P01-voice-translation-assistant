@@ -2,6 +2,7 @@ import { vi } from 'vitest';
 import type { BrowserSupport } from '../src/audio/browser';
 import { SessionClient } from '../src/net/ws-client';
 import type { AudioCaptureLike, CaptureHandlers, MeetingServices } from '../src/state/services';
+import { MockMeetingsApi } from '../src/meetings/mock-meetings';
 import { FakeWebSocket } from './fake-websocket';
 import { bothInfo, configResponse, pendingInfo } from './fixtures';
 
@@ -58,6 +59,7 @@ export function harness(over: { browser?: BrowserSupport; captureStart?: () => P
   const services: MeetingServices = {
     api: api as unknown as MeetingServices['api'],
     speakers: speakersApi as unknown as MeetingServices['speakers'],
+    meetings: new MockMeetingsApi({ meetings: [] }),
     browser: over.browser ?? chromium,
     createClient: ({ resumeGraceMs, protocolVersion }) =>
       new SessionClient({
