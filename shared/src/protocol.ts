@@ -447,6 +447,56 @@ export interface NoteMoment {
   sourceSegmentIds: SegmentId[];
 }
 
+/* ---- Bookmarks (ARCHITECTURE §22.4, issue #10) ---- */
+
+export const MAX_BOOKMARKS_PER_SESSION = 100;
+/** At most one NEW bookmark per session in this interval (a repeated clientId is not new). */
+export const BOOKMARK_MIN_INTERVAL_MS = 1000;
+export const MAX_BOOKMARK_NOTE_LENGTH = 200;
+/** A bookmark links to the final segments overlapping [atMs - window, atMs + window]. */
+export const BOOKMARK_LINK_WINDOW_MS = 10_000;
+/** Default `atMs` of a bookmark made during the meeting: this long before the audio received so far. */
+export const BOOKMARK_DEFAULT_LEAD_MS = 5_000;
+/** `clientId` of a bookmark: 1 to 64 characters of [A-Za-z0-9_-]. */
+export const BOOKMARK_CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A point of the meeting the user marked. Not part of the v2 protocol. */
+export interface Bookmark {
+  id: string;
+  sessionId: SessionId;
+  /** Chosen by the client; makes a repeated request idempotent. */
+  clientId: string;
+  /** Milliseconds from the meeting start. */
+  atMs: number;
+  note: string | null;
+  /** Final segments overlapping the window around `atMs`, transcript order (may grow when later segments arrive). */
+  segmentIds: SegmentId[];
+  createdAt: IsoDateString;
+}
+
+/** GET /api/sessions/:id/bookmarks */
+export interface BookmarksResponse {
+  bookmarks: Bookmark[];
+}
+
+/** POST /api/sessions/:id/bookmarks (201, or 200 when the clientId existed) and PATCH (200). */
+export interface BookmarkResponse {
+  bookmark: Bookmark;
+}
+
+/** Body of POST /api/sessions/:id/bookmarks. `atMs` is required once the meeting is over. */
+export interface BookmarkCreateRequest {
+  clientId?: string;
+  atMs?: number;
+  note?: string | null;
+}
+
+/** Body of PATCH /api/sessions/:id/bookmarks/:bid (at least one field). `note: null` clears the note. */
+export interface BookmarkPatchRequest {
+  note?: string | null;
+  atMs?: number;
+}
+
 /** Smart meeting notes in ONE language. */
 export interface MeetingNotes {
   sessionId: SessionId;
@@ -596,8 +646,19 @@ export interface AudioLevelsMessage {
   tab: number[];
 }
 
+/**
+ * v3 only (ARCHITECTURE §22.4): mark the current point of the meeting. Idempotent by `clientId`.
+ * Defaults: `atMs` = audio received so far - BOOKMARK_DEFAULT_LEAD_MS (min 0); no note.
+ */
+export interface MomentMarkMessage {
+  type: 'moment.mark';
+  clientId: string;
+  atMs?: number;
+  note?: string;
+}
+
 /** Every client message a v3 connection may send. ClientMessage stays the v2 set. */
-export type ClientMessageV3 = ClientMessage | AudioLevelsMessage;
+export type ClientMessageV3 = ClientMessage | AudioLevelsMessage | MomentMarkMessage;
 export type ClientMessageV3Type = ClientMessageV3['type'];
 
 /* ------------------------------------------------------------------ */
@@ -632,6 +693,8 @@ export interface SessionSnapshotMessage {
   downloads: TranscriptDownloads;
   /** v3: every speaker of the session (incl. merged ones), ordinal order. */
   speakers?: Speaker[];
+  /** v3: the bookmarks of the session, by `atMs`; only present when there are some (§22.4). */
+  bookmarks?: Bookmark[];
 }
 
 /** Live update of the open segment. Replaces the previous partial with the same segmentId. */
@@ -750,6 +813,15 @@ export interface PongMessage {
   serverTime: number;
 }
 
+/**
+ * v3 only (ARCHITECTURE §22.4): a bookmark was created or changed (also when a later final segment got linked,
+ * and as the answer to a repeated `clientId`). Always the full bookmark; the same id replaces the earlier one.
+ */
+export interface MomentAddedMessage {
+  type: 'moment.added';
+  moment: Bookmark;
+}
+
 export type ServerMessage =
   | SessionStartedMessage
   | SessionSnapshotMessage
@@ -786,7 +858,7 @@ export interface ExportJobUpdateMessage {
 }
 
 /** Every server message a v3 connection may receive. ServerMessage stays the v2 set. */
-export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage | ExportJobUpdateMessage;
+export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage | ExportJobUpdateMessage | MomentAddedMessage;
 export type ServerMessageV3Type = ServerMessageV3['type'];
 
 /** The message types a v2 connection may receive (all others are dropped by the server). */
@@ -1313,6 +1385,8 @@ export interface AccountExportSession {
   notes: NotesInfo;
   finalNotes: MeetingNotes[];
   liveNotes: MeetingNotes | null;
+  /** Issue #10 (ARCHITECTURE §22.4): the meeting's bookmarks, by time; only present when there are some. */
+  bookmarks?: Bookmark[];
 }
 
 /** Body of GET /api/account/export (application/json attachment). Everything stored about the account's meetings. */
@@ -1504,6 +1578,8 @@ export interface NotesRequest {
   speakers?: Speaker[];
   /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the transcript, for `language`. Absent/empty = none. */
   glossary?: GlossaryHit[];
+  /** Issue #10 (ARCHITECTURE §22.4): the user's bookmarks, by `atMs`. Absent/empty = request unchanged. */
+  bookmarks?: Bookmark[];
 }
 
 export interface LiveNotesRequest {
@@ -1519,6 +1595,8 @@ export interface LiveNotesRequest {
   speakers?: Speaker[];
   /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the sent lines, for `language`. Absent/empty = none. */
   glossary?: GlossaryHit[];
+  /** Issue #10 (ARCHITECTURE §22.4): the user's bookmarks, by `atMs`; added to the draft in code (the model does not see them). */
+  bookmarks?: Bookmark[];
 }
 
 export interface NotesTranslationRequest {
