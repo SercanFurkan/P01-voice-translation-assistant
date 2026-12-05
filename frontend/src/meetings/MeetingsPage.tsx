@@ -159,9 +159,6 @@ export default function MeetingsPage() {
       return filtered ? (
         <StateBlock icon="clock" title={copy.meetings.emptyFilteredTitle} role="status">
           <p className="meetings-state__body">{copy.meetings.emptyFilteredBody}</p>
-          <Button variant="secondary" onClick={() => setParams({}, { replace: true })}>
-            {copy.meetings.clearFilters}
-          </Button>
         </StateBlock>
       ) : (
         <StateBlock icon="clock" title={copy.meetings.emptyTitle} role="status">

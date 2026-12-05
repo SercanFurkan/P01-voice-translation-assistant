@@ -5,10 +5,12 @@ import { meetingPath } from '../meeting/use-session-route';
 import { formatOffset, formatStarted } from './format';
 import { splitSnippet } from './highlight';
 
-/** `?segment=` is read by the ended meeting view to scroll to that sentence. */
+/** `?segment=` (and `t=` ms) are read by the ended meeting view to scroll to that sentence. */
 export function hitPath(hit: SearchHit): string {
   const base = meetingPath(hit.sessionId);
-  return hit.segmentId ? `${base}?segment=${encodeURIComponent(hit.segmentId)}` : base;
+  if (!hit.segmentId) return base;
+  const at = hit.startMs !== null ? `&t=${Math.max(0, Math.floor(hit.startMs))}` : '';
+  return `${base}?segment=${encodeURIComponent(hit.segmentId)}${at}`;
 }
 
 export function SearchHitItem({ hit }: { hit: SearchHit }) {

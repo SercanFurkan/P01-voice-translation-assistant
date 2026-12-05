@@ -34,6 +34,7 @@ export function EndedView() {
   const [searchParams] = useSearchParams();
   const targetSegment = searchParams.get('segment');
   const transcript = useRef<HTMLDetailsElement>(null);
+  const targetMs = Number(searchParams.get('t'));
   const hasTarget = targetSegment !== null && state.segments.some((segment) => segment.id === targetSegment);
   useEffect(() => {
     const details = transcript.current;
@@ -127,6 +128,12 @@ export function EndedView() {
           startedAt={state.startedAt}
           durationMs={state.ended?.durationMs ?? null}
         />
+      ) : null}
+      {targetSegment !== null && !hasTarget && Number.isFinite(targetMs) && searchParams.has('t') ? (
+        <p className="ended__moment" role="status">
+          <Icon name="clock" size={18} />
+          {copy.end.momentNotShown(formatClock(targetMs))}
+        </p>
       ) : null}
       <header className="ended__header">
         <div>
