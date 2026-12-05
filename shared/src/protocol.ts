@@ -426,6 +426,27 @@ export interface ActionItem {
   ownerSpeakerId?: SpeakerId;
 }
 
+/* ---- Key moments (ARCHITECTURE §22.3, issue #10) ---- */
+
+/** What kind of turning point a moment is. `bookmark` moments come from the user's bookmarks (§22.4), never from the model alone. */
+export type MomentKind = 'decision' | 'action' | 'question' | 'key' | 'bookmark';
+
+/** Largest number of model-written (non-bookmark) moments per notes kind. */
+export const MAX_MOMENTS = { final: 15, live: 8 } as const;
+
+/** Two non-bookmark moments of the same kind closer than this are one moment. */
+export const MOMENT_MERGE_WINDOW_MS = 10_000;
+
+/** A turning point of the meeting with its place on the timeline. */
+export interface NoteMoment {
+  text: string;
+  kind: MomentKind;
+  /** Milliseconds from the meeting start: the start of the first source segment (the model never gives times). */
+  atMs: number;
+  /** Supporting segments in transcript order (never empty for model-written moments). */
+  sourceSegmentIds: SegmentId[];
+}
+
 /** Smart meeting notes in ONE language. */
 export interface MeetingNotes {
   sessionId: SessionId;
@@ -447,6 +468,8 @@ export interface MeetingNotes {
    * each at most 4 words. Optional: absent in legacy/stored notes and when the model gave none.
    */
   keywords?: string[];
+  /** v3: turning points in chronological order (§22.3). Absent in legacy notes and when there are none. */
+  moments?: NoteMoment[];
   /** The notes cover final segments with index < coveredSegmentCount. */
   coveredSegmentCount: number;
   generatedAt: IsoDateString;
