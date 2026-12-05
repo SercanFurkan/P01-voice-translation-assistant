@@ -657,6 +657,10 @@ Sources: [context](https://docs.soniox.com/stt/concepts/context) and
   at most 500 terms and 8,000 serialized characters, `buildStartMessage` in `speech/src/stt/soniox/messages.ts`). Without a
   glossary the key is absent and the message is byte-identical to before (tests). It was a small additive change, so it is
   in this issue.
+- **Data flow (privacy):** the glossary terms (the term texts only, no translations or notes) now also go to Soniox, in the start
+  message of every meeting that has a glossary, besides the audio. Anthropic receives only the glossary entries that match
+  the sentence (term, translation, note) and the bookmark notes of a notes request. Recorded in `docs/PRIVACY-DRAFT.md`
+  (processor tables). A user who puts personal data into terms sends it to these processors.
 - **Unverified:** the raw WebSocket key path in the API reference (not read) and the effect on recognition quality and price
   (not mentioned in the docs). Nothing was sent to the real service; no network in tests. A real-service eval (Turkish
   names and product terms with and without terms) needs the user's approval before the effect is claimed.
