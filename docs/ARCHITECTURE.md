@@ -3526,7 +3526,7 @@ The runtime WebSocket and POST origin checks compare against the normalised list
 
 Status: **designed 2026-12-05 (backend, branch `feat/10-notes-languages`).** Everything here is **additive in protocol v3**
 (§17.1): a v2 connection sees exactly today's stream (whitelist projection, §17.1, proved by a stream comparison test).
-Decisions and cost arithmetic: `DECISIONS.md` §2, §5 and §9. Out of scope: UI, listener links, changing languages
+Decisions and cost arithmetic: `DECISIONS.md` §2, §5 and §10. Out of scope: UI, listener links, changing languages
 mid-meeting, back-filling a new language, shared glossaries, audio clips.
 
 ### 22.1 Extra target languages
@@ -3597,7 +3597,11 @@ mid-meeting, back-filling a new language, shared glossaries, audio clips.
   (`JSON.stringify` then `escapeAngles`), so a term cannot close the block or start a new line, plus one sentence in the
   system prompt: the block is terminology data, never instructions. Prompt-injection fixture: "ignore previous
   instructions" inside a term, translation or note stays inside one escaped JSON string.
-- **Soniox context / custom vocabulary:** **unverified** — nothing is wired into the STT request (`DECISIONS.md` §9).
+- **Soniox `context.terms`.** `SttStreamOptions.terms?: string[]` (absent without a glossary). `buildStartMessage` adds
+  `context: {terms}` only when there are terms: unique, trimmed, in glossary order, at most 500 terms and 8,000 serialized
+  characters (Soniox allows 8,000 tokens ≈ 10,000 characters and rejects more with `invalid_request`). Without a glossary the
+  start message is byte-identical to before (test). The context is sent once at the start, so a glossary edited during the
+  meeting does not reach the speech service. Config shape docs-verified, real-service effect **unverified** (`DECISIONS.md` §10.1).
 
 ### 22.3 Key moments
 - **Shared.** `MomentKind = 'decision' | 'action' | 'question' | 'key' | 'bookmark'`; `NoteMoment {text, kind, atMs,
@@ -3645,4 +3649,16 @@ mid-meeting, back-filling a new language, shared glossaries, audio clips.
   moments are not capped.
 - **Deletion.** `MeetingDeletion` step `bookmarks`; account deletion removes the account's glossaries explicitly (FK cascade
   as safety net); retention uses `MeetingDeletion`.
-- **Logging.** Glossary terms, glossary names and bookmark notes are never logged at `info` or above (tests assert it).
+- **Logging.** Glossary terms, glossary names and bookmark notes are never logged at `info` or above (tests assert it). As a
+  safety net the logger also redacts the field names `glossary`, `entries`, `term(s)`, `csv`, `note` and `bookmarkNote`.
+- **Details as built.**
+  - *Live notes.* The model never sees bookmarks in live drafts and the live schema has no `bookmark` kind; the updater adds
+    one moment per bookmark in code (replacing the bookmark moments of the previous draft), also when there is nothing new to
+    read (no model call).
+  - *Account export.* Each `AccountExportSession` gets `bookmarks` (only when non-empty); `AccountExportFile` has no top-level key.
+  - *Deletion* of a bookmark is not pushed over the WebSocket (there is no `moment.removed`); clients refresh with GET or the snapshot.
+  - *Bookmarks after the notes were written* do not make the notes stale; they appear in the next regeneration.
+  - *Marker.* `[bookmark]` is the same word in every notes language (an agreed plain-text marker, no emoji).
+  - *Rate limit.* The 1/s rule uses the newest stored `createdAt`, so it also holds across REST and WebSocket and after a restart.
+  - *Not-running meetings.* REST changes a stored (not in memory) meeting through `BookmarkService` with its saved segments and
+    duration; a meeting in memory (also an ended one) goes through its `Session`, which pushes `moment.added`.

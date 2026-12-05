@@ -104,6 +104,15 @@ Do not use forced `tool_choice` (400) or the deprecated `output_format`.
 
 Estimated total running cost: **≈ $0.35 per meeting hour** (STT $0.12 + translation $0.03 + summary $0.20).
 
+**Extra target languages (issue #10, protocol v3).** Every extra language is one more Haiku call per final segment, with the
+same prompt and context as the primary translation. Arithmetic with the §5.1 assumptions and the estimator of
+ARCHITECTURE 21.7 (150 tokens fixed + the sentence + 3 context lines; the translation is the output): a 10-word segment is
+≈ 21 tokens, three context lines ≈ 63, so ≈ 234 input and ≈ 21 output tokens per call = 234 × $0.10/MTok + 21 × $0.50/MTok
+= $0.0000339; × 900 segments per hour (15 per minute) = **$0.0305 ≈ $0.03 per extra language per meeting hour**
+(the same as the primary line above, as expected). Two extras: ≈ +$0.06, meeting total ≈ $0.45 instead of $0.39 (§9.4).
+Extras are skipped for sentences already in that language, so this is an upper bound. They are counted in the usage ledger
+and the cost limit (§9) like the primary.
+
 > **Update 2026-11-23 (approved, §5):** the end-of-meeting summary becomes *Smart meeting notes*. Re-estimated with the
 > current tokenizer, today's summary costs ≈ $0.33 per meeting hour, not $0.20 (the input repeats every sentence twice,
 > as the original and the translation). §5 makes the notes input compact, adds cheap live notes on Haiku 5.5, and brings
@@ -223,6 +232,8 @@ Thinking tokens are billed as output. All three models support `output_config.fo
   §7.4. Measured by speech on the fixture (task KS3): chars/min Δ ≈ +78 (+783 chars over the 10 min fixture, +13.3% of 5,885), tokens/min Δ ≈ +20–22 at 3.5–4 chars/token (≈ +2 tokens per line; ≈ +30 at the 15 segments/min assumed above, the fixture has 10), fixed per call ≈ +150 tokens system prompt and ≈ +170 schema (+589 / +669 chars), fixture `speech/scripts/notes-eval-fixture.ts` (100 segments, 3 speakers), offline character measurement, 2026-12-02
   (speech fills this line; with approval the real input-token delta from `notes-eval.ts --speakers` is added here).
 
+- **Moments, glossary and bookmarks token impact (issue #10, §5.7):** see §5.7 below.
+
 ### 5.2 Options compared (60-min meeting; cost = notes only)
 
 | # | Method | Cost 60 min | Wait after "Stop" | Quality | Complexity | Verdict |
@@ -312,6 +323,28 @@ Whole meeting, 60 min: STT $0.12 + translation ≈ $0.03 + notes $0.22 ≈ **$0.
 | More calls send transcript text to Anthropic during the meeting | Same data and provider as per-sentence translation already uses; no new data category; nothing new in logs |
 
 ---
+
+### 5.7 Token impact of key moments, glossary and bookmarks (issue #10; measured offline 2026-12-05)
+Method: the prompts, schema and blocks as built, measured in characters on `speech/scripts/notes-eval-fixture.ts` (100
+segments, compact transcript 5,885 chars) and converted at 3.5 chars/token (the §5.1 range is 3.5–4, so this is the upper
+side). Prices: Opus 5.5 $4 / $20 per MTok, Haiku 5.5 $0.10 / $0.50 (§2). No real API call.
+
+| Item | Measured | Tokens | Cost per meeting hour |
+|---|---|---|---|
+| Moments rule in the final system prompt | 314 chars | ≈ +90 in | |
+| `moments` in the notes schema | 557 chars | ≈ +160 in | |
+| Final output: ≤ 15 moments × ≈ 79 chars (one JSON entry) | ≈ 1,185 chars | ≈ +340 out (typical 8–10 moments ≈ +230) | final call: 250 × $4 + 340 × $20 per MTok ≈ **+$0.008** |
+| Live calls (20 per hour): rule + schema ≈ 225 in, previous draft ≤ 8 moments ≈ 180 in, new output ≈ 180 | | ≈ +405 in, +180 out per call | 20 × (405 × $0.10 + 180 × $0.50) per MTok ≈ **+$0.003** |
+| **Moments total** | | | **≈ +$0.011** (notes ≈ $0.22 → ≈ $0.23 per hour) |
+| Glossary block, 5 hits / 20 hits (the cap) in a notes call | 192 / 832 chars | ≈ +55 / +240 in | final: 20 hits + the 228-char sentence ≈ +300 in ≈ $0.0012; live 20 × 300 × $0.10/MTok ≈ $0.0006 |
+| Glossary in a translator call, 3 hits | +354 chars | ≈ +100 in | $0.00001 per call per language; worst case (every segment matches) 900 × = **$0.009 per hour per language**, typically a quarter of that. No match = no change at all (byte-identical) |
+| **Glossary total (worst case, one language)** | | | **≈ +$0.011** |
+| Bookmarks: 473-char sentence + 5 bookmarks (352 chars) in the final call; the `bookmark` enum value adds ≈ 12 chars | ≈ 840 chars | ≈ +240 in, ≈ +30 out per bookmark moment | ≈ **+$0.002** with 5 bookmarks |
+
+With no glossary hit and no bookmark the requests carry no extra block
+(the translator and live-notes requests are byte-identical; the notes requests changed once, by the `moments` field and rule,
+and their golden files were re-recorded for that). The numbers are character counts, not API usage: a real-service eval
+is still pending the user's approval.
 
 ## 6. Live meeting integration — status: **proposed 2026-12-02 (issue #1), needs architect + lead review**
 
@@ -607,3 +640,29 @@ domain. SPF, DKIM and DMARC records: DEPLOY.md §9.
 `GET /api/metrics` returns the shared `MetricsResponse` (no dependency, easy to test). A Prometheus text format can be
 added later as a second representation. Access: Bearer `METRICS_TOKEN` or direct loopback only; the proxy refuses the
 path anyway.
+
+## 10. Notes and languages (issue #10) — status: **implemented 2026-12-05, real-service eval pending**
+Contract: `ARCHITECTURE.md` §22. Cost: §2 (extra languages) and §5.7 (moments, glossary, bookmarks).
+
+### 10.1 Soniox context / custom vocabulary (checked 2026-12-05, lead research)
+Sources: [context](https://docs.soniox.com/stt/concepts/context) and
+[real-time transcription](https://docs.soniox.com/stt/rt/real-time-transcription).
+- **Docs-verified:** the session config accepts a top-level `context` object next to `language_hints` with the optional
+  sections `general` (key/value pairs), `text`, `terms` (string array, for transcription) and `translation_terms` (only for
+  Soniox's own translation, not used). Maximum 8,000 tokens (≈ 10,000 characters), more returns `invalid_request`. The context
+  is sent once at the start and used for the whole session (no update during it).
+- **Wired:** when a session has a glossary, the start message gets `context: {terms: [...]}` with the glossary terms (unique,
+  at most 500 terms and 8,000 serialized characters, `buildStartMessage` in `speech/src/stt/soniox/messages.ts`). Without a
+  glossary the key is absent and the message is byte-identical to before (tests). It was a small additive change, so it is
+  in this issue.
+- **Unverified:** the raw WebSocket key path in the API reference (not read) and the effect on recognition quality and price
+  (not mentioned in the docs). Nothing was sent to the real service; no network in tests. A real-service eval (Turkish
+  names and product terms with and without terms) needs the user's approval before the effect is claimed.
+
+### 10.2 Decisions
+- **No new dependencies** for issue #10 (CSV, the glossary matcher, the migration and the REST routes are plain code).
+- Glossary matching reuses the Turkish-aware fold of the meeting search (§8.2) so "İstanbul", "ISTANBUL" and "istanbul" are one term.
+- Bookmarks have no foreign key to `sessions` (the files backend has no such row); `MeetingDeletion` removes them explicitly (§8.6).
+- Glossaries have a foreign key to `users` with `ON DELETE CASCADE` and are also deleted explicitly with the account.
+- Key moments take their time from the first source segment, never from the model, and the model may not write the kind
+  `bookmark` unless the request had bookmarks; the notes golden request files were re-recorded once for the `moments` field.
