@@ -1,5 +1,8 @@
 # QA report: past meetings & account (#15)
 
+Round 2 (after 6d46e16) is at the end; Round 1 (fcb262d, 525ddf7) follows as originally written. The PNGs in this folder are the Round 2 versions.
+
+
 Headless Chromium (Playwright), demo build, branch `feat/15-past-meetings` @ 525ddf7. Screenshots in this folder: `<screen>-<390|1440>-light.png`.
 The `prefers-color-scheme: dark` shots were byte-identical to the light ones (32/32 cmp), so only light files are kept. App stays light-only as decided.
 `ref-app-home-*` and `ref-setup-*` are reference shots of existing screens (in demo mode /app/new shows "Could not reach the server" because there is no backend; this is a demo artefact, not an #15 bug).
@@ -37,7 +40,7 @@ The `prefers-color-scheme: dark` shots were byte-identical to the light ones (32
 - Date inputs render the browser locale `mm/dd/yyyy`; fine for the en UI.
 - Intro copy says "reopen" but rows show no obvious open affordance beyond the title text; check the title looks like a link (low).
 
-## Scores (10-point rubric: hierarchy, spacing, type, colour/contrast, consistency, state clarity, 390px, a11y, copy, no "AI look")
+## Round 1 scores (10-point rubric: hierarchy, spacing, type, colour/contrast, consistency, state clarity, 390px, a11y, copy, no "AI look")
 | Screen | Score | Why |
 |---|---|---|
 | Meetings list 1440 | 9.0 | Clear hierarchy, quiet row actions, consistent Ember palette/type with /app/new; "Notes in progress" chip stands out slightly |
@@ -57,3 +60,41 @@ The `prefers-color-scheme: dark` shots were byte-identical to the light ones (32
 | Account delete confirmation | 8.0 | Password + checkbox, clear copy; same focus-return bug (1) |
 
 Only the 390 list (7.5) and the short-query hint (7.5) are below 8: fixes are bugs 3 and 2 above. Bug 1 is the one I would fix before merge.
+
+
+---
+# Round 2 (after 6d46e16)
+
+## Re-verification
+| Check | Result |
+|---|---|
+| Bug 1 focus return: delete dialog Escape, "Keep it" (keyboard and click), account delete dialog Escape | FIXED: focus is back on the opener ("Delete <meeting>" / "Delete account") |
+| Bug 2 stale results under the short-query hint | FIXED: hint only, no old results (search-hint-*) |
+| Bug 3 list 390 first viewport | FIXED: first meeting row top 445px, bottom 678px of 844px; search is an inline icon button (visually hidden "Search" label kept); date/language under a "Filters" disclosure, opened automatically with "N active" when a filter is set |
+| Disclosure keyboard | PASS: `<details>/<summary>` (native, no explicit aria-expanded attribute; expanded state is exposed natively). Tab reaches it, Enter opens, Space closes, Enter opens; focus ring visible (teal outline) |
+| Row open cue | PASS: small arrow after the title |
+| Overflow 390/1440 on all screens | PASS |
+| Touch targets < 44px at 390 (main controls incl. summary, icon search, rename/delete, titles) | none |
+| Console in the clean interaction run (keyboard + searches) | no errors, no output, query text never logged |
+| Console in the screenshot run | only `502 Bad Gateway` resource errors from the reference /app/new page (no backend in demo/preview); none on the meetings/account screens |
+| Dark-preference shots | identical to light for 29/32; the 3 that differ (load-more-1440, rename-1440, rename-error-390) are focus/caret timing differences, not theme |
+
+## Round 2 scores (only changed screens re-scored; others unchanged from Round 1)
+| Screen | R1 | R2 | Why |
+|---|---|---|---|
+| Meetings list 1440 | 9.0 | 9.0 | Same layout; the row arrow cue makes "open" discoverable |
+| Meetings list 390 | 7.5 | 9.0 | First meeting visible without scrolling, compact search, clear "Filters" row |
+| Load more 1440/390 | 8.5 | 8.5 | Unchanged (still no loaded/total count) |
+| Search results with highlights 390 | 9.0 | 9.0 | Compact search row; highlight still correct |
+| Search no-hit 390 | 8.5 | 8.5 | Unchanged content, cleaner header |
+| Short-query hint | 7.5 | 8.0 | Stale results gone; at 390 the input shrinks a lot beside "Clear search" and the card keeps empty space below the hint |
+| Filtered empty 390 | 8.5 | 9.0 | Filters auto-open with "1 active" chip and Clear filters; message clear |
+| Empty state 390 | 8.5 | 8.5 | Collapsed Filters over an empty list is a bit pointless but harmless |
+| Error / Unavailable 390 | 8.5 | 8.5 | Unchanged apart from collapsed filters |
+| Rename / rename error 390 | 8.5 | 8.5 | Unchanged; slightly large gap between the Filters row and the rename form |
+| Delete confirmation | 8.0 | 9.0 | Focus return fixed |
+| Account delete confirmation | 8.0 | 9.0 | Focus return fixed |
+| Account section, 1440 search/hint/list screens | 9.0 | 9.0 | Unchanged |
+
+Nothing is below 8 now. Lowest: short-query hint at 8.0.
+Optional polish (not blocking): at 390 keep "Clear search" from squeezing the input in the hint state (put it under the field or make it an icon/shorter), and hide the Filters row when the list is empty and no filter is active.
