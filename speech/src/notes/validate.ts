@@ -1,4 +1,5 @@
-import type { ActionItem, LanguageCode, NoteItem, NotesKind, TranscriptSegment } from '@p01/shared';
+import { MAX_MOMENTS, MOMENT_MERGE_WINDOW_MS } from '@p01/shared';
+import type { ActionItem, LanguageCode, MomentKind, NoteItem, NoteMoment, NotesKind, TranscriptSegment } from '@p01/shared';
 import { idsOfRefs } from './speakers';
 import type { Attribution } from './speakers';
 
@@ -11,6 +12,8 @@ export interface NotesBody {
   openQuestions: NoteItem[];
   /** Present only when the model gave at least one usable keyword. */
   keywords?: string[];
+  /** Present only when at least one valid moment is left (§22.3). */
+  moments?: NoteMoment[];
 }
 
 export const MAX_KEYWORDS = 8;
@@ -67,6 +70,47 @@ export function cleanKeywords(value: unknown): string[] | undefined {
     if (out.length >= MAX_KEYWORDS) break;
   }
   return out.length > 0 ? out : undefined;
+}
+
+const MODEL_MOMENT_KINDS: ReadonlySet<string> = new Set<MomentKind>(['decision', 'action', 'question', 'key']);
+
+/**
+ * Moments (ARCHITECTURE §22.3): an item needs a text and at least one known source line, because the time comes from
+ * the first source segment (`startMs`), never from the model. Unknown kinds become `key` (the model may not write
+ * `bookmark`). The cap keeps the first items in model order (most important first); then the list is sorted by time
+ * (stable) and two moments of the same kind within MOMENT_MERGE_WINDOW_MS become one: the earlier text and time are
+ * kept, the sources are united.
+ */
+export function cleanMoments(value: unknown, segmentByIndex: ReadonlyMap<number, TranscriptSegment>, cap: number): NoteMoment[] {
+  if (!Array.isArray(value)) return [];
+  const valid: NoteMoment[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const text = nonEmpty(raw.text);
+    if (text === null || !Array.isArray(raw.src)) continue;
+    const indices = [...new Set(raw.src.filter((x): x is number => typeof x === 'number' && Number.isInteger(x) && segmentByIndex.has(x)))].sort((a, b) => a - b);
+    const first = indices[0] === undefined ? undefined : segmentByIndex.get(indices[0]);
+    if (first === undefined) continue;
+    const kind = typeof raw.kind === 'string' && MODEL_MOMENT_KINDS.has(raw.kind) ? (raw.kind as MomentKind) : 'key';
+    valid.push({ text, kind, atMs: first.startMs, sourceSegmentIds: indices.map((i) => (segmentByIndex.get(i) as TranscriptSegment).id) });
+    if (valid.length >= cap) break;
+  }
+  const sorted = valid
+    .map((m, i) => ({ m, i }))
+    .sort((a, b) => a.m.atMs - b.m.atMs || a.i - b.i)
+    .map((x) => x.m);
+  const out: NoteMoment[] = [];
+  const lastOfKind = new Map<MomentKind, NoteMoment>();
+  for (const m of sorted) {
+    const prev = lastOfKind.get(m.kind);
+    if (prev && m.atMs - prev.atMs <= MOMENT_MERGE_WINDOW_MS) {
+      prev.sourceSegmentIds = [...new Set([...prev.sourceSegmentIds, ...m.sourceSegmentIds])];
+      continue;
+    }
+    out.push(m);
+    lastOfKind.set(m.kind, m);
+  }
+  return out;
 }
 
 function noteItems(
@@ -145,6 +189,9 @@ export function validateNotesBody(
   const caps = NOTES_CAPS[kind];
 
   const keywords = cleanKeywords(value.keywords);
+  const segmentByIndex = new Map<number, TranscriptSegment>();
+  for (const s of segments) segmentByIndex.set(s.index, s);
+  const moments = cleanMoments(value.moments, segmentByIndex, MAX_MOMENTS[kind]);
 
   return {
     title: title ?? fallbackTitle(language),
@@ -154,5 +201,6 @@ export function validateNotesBody(
     actionItems: actionItems(value.actionItems, idByIndex, caps.actionItems, attribution),
     openQuestions: noteItems(value.openQuestions, idByIndex, caps.openQuestions, attribution),
     ...(keywords ? { keywords } : {}),
+    ...(moments.length > 0 ? { moments } : {}),
   };
 }

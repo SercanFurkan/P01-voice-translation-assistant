@@ -12,10 +12,21 @@ const NOTE_ITEM = {
   properties: { text: { type: 'string' }, src: SRC },
 } as const;
 
+const MOMENT = {
+  type: 'object',
+  additionalProperties: false,
+  required: ['text', 'kind', 'src'],
+  properties: {
+    text: { type: 'string', description: 'One short sentence saying what happened at this moment.' },
+    kind: { type: 'string', enum: ['decision', 'action', 'question', 'key'] },
+    src: SRC,
+  },
+} as const;
+
 export const NOTES_JSON_SCHEMA = {
   type: 'object',
   additionalProperties: false,
-  required: ['title', 'overview', 'keywords', 'keyPoints', 'decisions', 'actionItems', 'openQuestions'],
+  required: ['title', 'overview', 'keywords', 'keyPoints', 'decisions', 'actionItems', 'openQuestions', 'moments'],
   properties: {
     title: { type: 'string', description: 'Short meeting title (at most 10 words).' },
     overview: { type: 'string', description: '2-4 sentences: purpose and outcome.' },
@@ -41,6 +52,11 @@ export const NOTES_JSON_SCHEMA = {
       },
     },
     openQuestions: { type: 'array', items: NOTE_ITEM },
+    moments: {
+      type: 'array',
+      items: MOMENT,
+      description: 'Turning points of the meeting only (a decision, a commitment, a question that changes direction, a number or date that matters); not a recap.',
+    },
   },
 } as const;
 

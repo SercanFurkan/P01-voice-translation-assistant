@@ -72,6 +72,11 @@ export class MockNotesGenerator implements NotesGenerator {
         },
       ],
       openQuestions: [{ text: `Mock open question about: ${last.text}`, sourceSegmentIds: [last.id] }],
+      // Always at least one moment: the decision at the first segment, and the follow-up at the last one when it is a different line.
+      moments: [
+        { text: `Mock decision based on: ${first.text}`, kind: 'decision', atMs: first.startMs, sourceSegmentIds: [first.id] },
+        ...(last.id !== first.id ? [{ text: `Mock follow-up: ${last.text}`, kind: 'action' as const, atMs: last.startMs, sourceSegmentIds: [last.id] }] : []),
+      ],
       coveredSegmentCount: segments.length,
       generatedAt: request.endedAt,
       model: this.model,

@@ -72,6 +72,7 @@ export class MockLiveNotesUpdater implements LiveNotesUpdater {
             ]
           : [],
       openQuestions: [],
+      ...(first ? { moments: [{ text: `[live] ${first.text}`, kind: 'key' as const, atMs: first.startMs, sourceSegmentIds: [first.id] }] } : {}),
       coveredSegmentCount: segments.length,
       generatedAt,
       model: this.model,

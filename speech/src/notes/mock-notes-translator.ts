@@ -66,6 +66,7 @@ export class MockNotesTranslator implements NotesTranslator {
       decisions: notes.decisions.map(item),
       actionItems: notes.actionItems.map(action),
       openQuestions: notes.openQuestions.map(item),
+      ...(notes.moments ? { moments: notes.moments.map((m) => ({ text: tag(m.text), kind: m.kind, atMs: m.atMs, sourceSegmentIds: [...m.sourceSegmentIds] })) } : {}),
       coveredSegmentCount: notes.coveredSegmentCount,
       generatedAt: notes.generatedAt,
       model: this.model,
