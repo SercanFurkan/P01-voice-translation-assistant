@@ -80,7 +80,7 @@ describe('a search hit opening a meeting at a segment', () => {
     const target = details.querySelector('[data-target="true"]');
     expect(target?.getAttribute('data-segment-id')).toBe('seg-000002');
     expect(target?.textContent).toContain('line 1');
-    expect(screen.queryByText(/The sentence you searched for/)).toBeNull();
+    expect(screen.queryByText(/Your search match is at/)).toBeNull();
   });
 
   it('explains where the sentence is when the meeting was reopened without its lines', async () => {
@@ -91,8 +91,8 @@ describe('a search hit opening a meeting at a segment', () => {
     });
     h.api.getNotes.mockResolvedValue({ notes: readyInfo, finalNotes: [notes], liveNotes: null });
     renderRoutes(h, '/app/meeting/s1?segment=seg-000004&t=95000');
-    const note = await screen.findByText(/The sentence you searched for/);
-    expect(note.textContent).toContain('at 01:35');
+    const note = await screen.findByText(/Your search match is at/);
+    expect(note.textContent).toContain('at 01:35 in the transcript');
     expect(note.textContent).toContain('download the transcript');
   });
 
@@ -105,6 +105,6 @@ describe('a search hit opening a meeting at a segment', () => {
     h.api.getNotes.mockResolvedValue({ notes: readyInfo, finalNotes: [notes], liveNotes: null });
     renderRoutes(h, '/app/meeting/s1');
     await screen.findByRole('heading', { level: 1 });
-    expect(screen.queryByText(/The sentence you searched for/)).toBeNull();
+    expect(screen.queryByText(/Your search match is at/)).toBeNull();
   });
 });
