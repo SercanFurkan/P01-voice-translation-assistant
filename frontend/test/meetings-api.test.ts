@@ -121,3 +121,14 @@ describe('splitSnippet', () => {
     expect(splitSnippet('', [])).toEqual([]);
   });
 });
+
+describe('demoMeetingsApi', () => {
+  it('serves the demo states from the query string', async () => {
+    const { demoMeetingsApi } = await import('../src/meetings/mock-meetings');
+    expect((await demoMeetingsApi('').list({})).items.length).toBeGreaterThan(3);
+    expect((await demoMeetingsApi('?demo-meetings=empty').list({})).items).toEqual([]);
+    await expect(demoMeetingsApi('?demo-meetings=error').list({})).rejects.toMatchObject({ status: 0 });
+    await expect(demoMeetingsApi('?demo-meetings=unavailable').search({ q: 'x' })).rejects.toMatchObject({ status: 503 });
+    expect((await demoMeetingsApi('?demo-meetings=many').list({ limit: 100 })).items).toHaveLength(45);
+  });
+});

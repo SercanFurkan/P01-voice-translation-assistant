@@ -29,6 +29,8 @@ export interface MockMeetingsOptions {
   meetings?: MockMeeting[];
   /** Fake latency in ms (demo mode shows the loading states). */
   delayMs?: number;
+  /** Makes every list/search call fail, to show the error states in demo mode. */
+  failWith?: 'network' | 'unavailable';
   /** The "current" password of the demo account. Any non-empty password works when unset. */
   password?: string;
 }
@@ -101,11 +103,13 @@ export class MockMeetingsApi implements MeetingsApi {
   private meetings: MockMeeting[];
   private readonly delayMs: number;
   private readonly password?: string;
+  private readonly failWith?: 'network' | 'unavailable';
 
   constructor(options: MockMeetingsOptions = {}) {
     this.meetings = (options.meetings ?? demoMeetings()).slice().sort((x, y) => y.startedAt.localeCompare(x.startedAt));
     this.delayMs = options.delayMs ?? 0;
     this.password = options.password;
+    this.failWith = options.failWith;
   }
 
   private async wait(signal?: AbortSignal): Promise<void> {
@@ -113,8 +117,16 @@ export class MockMeetingsApi implements MeetingsApi {
     if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
   }
 
+  private check(): void {
+    if (this.failWith === 'network') throw new MeetingsApiError({ code: 'CONNECTION_LOST', message: 'Cannot reach the server.', retryable: true }, 0);
+    if (this.failWith === 'unavailable') {
+      throw new MeetingsApiError({ code: 'INTERNAL_ERROR', message: 'Past meetings need STORAGE_BACKEND=db.', retryable: false }, 503);
+    }
+  }
+
   async list(params: ListParams, signal?: AbortSignal): Promise<SessionListResponse> {
     await this.wait(signal);
+    this.check();
     const from = params.from ? Date.parse(`${params.from}T00:00:00Z`) : -Infinity;
     const to = params.to ? Date.parse(`${params.to}T00:00:00Z`) + DAY : Infinity;
     const all = this.meetings.filter((m) => {
@@ -129,6 +141,7 @@ export class MockMeetingsApi implements MeetingsApi {
 
   async search(params: SearchParams, signal?: AbortSignal): Promise<SearchResponse> {
     await this.wait(signal);
+    this.check();
     const tokens = fold(params.q.trim()).split(/\s+/).filter(Boolean);
     const hits: SearchHit[] = [];
     for (const m of this.meetings) {
@@ -186,4 +199,22 @@ export class MockMeetingsApi implements MeetingsApi {
 
 function toListItem({ segments: _segments, ...item }: MockMeeting): SessionListItem {
   return { ...item };
+}
+
+/**
+ * Demo mode only: `?demo-meetings=empty|error|unavailable|many` picks what the fake API serves,
+ * so every state of the screens can be shown without a backend. Anything else gives the normal set.
+ */
+export function demoMeetingsApi(search: string): MockMeetingsApi {
+  const mode = new URLSearchParams(search).get('demo-meetings');
+  const base = { delayMs: 250 };
+  if (mode === 'empty') return new MockMeetingsApi({ ...base, meetings: [] });
+  if (mode === 'error') return new MockMeetingsApi({ ...base, failWith: 'network' });
+  if (mode === 'unavailable') return new MockMeetingsApi({ ...base, failWith: 'unavailable' });
+  if (mode === 'many') {
+    const seed = demoMeetings();
+    const meetings = Array.from({ length: 45 }, (_, i) => ({ ...seed[i % seed.length]!, sessionId: `demo-many-${i}`, startedAt: new Date(Date.parse(seed[0]!.startedAt) - i * 86_400_000).toISOString() }));
+    return new MockMeetingsApi({ ...base, meetings });
+  }
+  return new MockMeetingsApi(base);
 }

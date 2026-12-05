@@ -132,9 +132,7 @@ export function MeetingRow({ meeting, api, onRenamed, onDelete, onNotice }: Meet
         )}
         <p className="meetings-row__meta">
           <time dateTime={meeting.startedAt}>{formatStarted(meeting.startedAt)}</time>
-          <span aria-hidden="true">·</span>
           <span>{formatDuration(meeting.durationMs)}</span>
-          <span aria-hidden="true">·</span>
           {languages}
         </p>
         <div className="meetings-row__chips">

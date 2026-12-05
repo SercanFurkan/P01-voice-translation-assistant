@@ -28,13 +28,11 @@ export function SearchHitItem({ hit }: { hit: SearchHit }) {
           <time dateTime={hit.sessionStartedAt}>{formatStarted(hit.sessionStartedAt)}</time>
           {hit.startMs !== null ? (
             <>
-              <span aria-hidden="true">·</span>
               <span>{copy.meetings.hitAt(formatOffset(hit.startMs))}</span>
             </>
           ) : null}
           {hit.language ? (
             <>
-              <span aria-hidden="true">·</span>
               <span>{languageNames[hit.language]}</span>
             </>
           ) : null}

@@ -7,7 +7,7 @@ import './styles/tokens.css';
 import './styles/base.css';
 import { ApiAuthService } from './auth/api-auth';
 import { MockAuthService } from './auth/mock-auth';
-import { MockMeetingsApi } from './meetings/mock-meetings';
+import { demoMeetingsApi } from './meetings/mock-meetings';
 import { createAppRouter } from './router';
 import { createDefaultServices } from './state/services';
 
@@ -18,7 +18,7 @@ if (!container) throw new Error('Missing #root element');
 const authMode = __AUTH_MODE__;
 const services = createDefaultServices();
 // Demo mode has no backend: past meetings come from a small in-memory set.
-if (authMode === 'mock') services.meetings = new MockMeetingsApi({ delayMs: 250 });
+if (authMode === 'mock') services.meetings = demoMeetingsApi(window.location.search);
 const router = createAppRouter({
   services,
   auth: authMode === 'mock' ? new MockAuthService() : new ApiAuthService(),

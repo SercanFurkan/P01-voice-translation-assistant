@@ -36,7 +36,7 @@ function Skeleton({ label }: { label: string }) {
     <div role="status" aria-label={label}>
       <ul className="meetings-list meetings-skeleton" aria-hidden="true">
         {[0, 1, 2].map((i) => (
-          <li key={i} className="meetings-row">
+          <li key={i} className="meetings-row meetings-skeleton__row">
             <div className="meetings-row__main">
               <span className="meetings-skeleton__bar" style={{ width: `${60 - i * 10}%` }} />
               <span className="meetings-skeleton__bar meetings-skeleton__bar--thin" style={{ width: '40%' }} />
