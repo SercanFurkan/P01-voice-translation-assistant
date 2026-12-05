@@ -382,7 +382,11 @@ export class Session {
     const hints = this.config.bidirectional
       ? [this.config.sourceLanguage, this.config.targetLanguage]
       : [this.config.sourceLanguage];
+    // Glossary terms help the speech service with names and jargon; the key is absent without a glossary.
+    const terms = this.liveMatcher?.terms() ?? [];
+    const termOptions = terms.length > 0 ? { terms } : {};
     const baseOptions = {
+      ...termOptions,
       languageHints: hints,
       audio: AUDIO_FORMAT,
       maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
@@ -408,6 +412,7 @@ export class Session {
         audio: AUDIO_FORMAT,
         maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
         clientReferenceId: this.id,
+        ...termOptions,
         // Only present when on, so the options (and the provider's start message) stay as before otherwise.
         ...(diarization ? { diarization: true } : {}),
       },

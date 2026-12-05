@@ -58,6 +58,8 @@ export interface SonioxStartMessage {
   /** Only present when diarization is requested (the key is absent otherwise). */
   enable_speaker_diarization?: true;
   client_reference_id?: string;
+  /** Only present with glossary terms (ARCHITECTURE §22.2); the key is absent otherwise. */
+  context?: { terms: string[] };
 }
 
 export interface BuildStartMessageInput {
@@ -66,6 +68,29 @@ export interface BuildStartMessageInput {
   maxEndpointDelayMs: number;
   clientReferenceId?: string | undefined;
   diarization?: boolean | undefined;
+  /** Glossary terms for recognition. Capped by {@link capContextTerms}. */
+  terms?: readonly string[] | undefined;
+}
+
+/** Limits that keep the serialized context well under Soniox's 8,000 token (about 10,000 character) maximum. */
+export const MAX_CONTEXT_TERMS = 500;
+export const MAX_CONTEXT_CHARS = 8000;
+
+/** Unique, non-empty terms in order; stops before the count or the serialized size passes the limits. */
+export function capContextTerms(terms: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  let chars = 0;
+  for (const raw of terms) {
+    const term = raw.trim();
+    if (term === '' || seen.has(term)) continue;
+    const size = JSON.stringify(term).length + 1;
+    if (out.length >= MAX_CONTEXT_TERMS || chars + size > MAX_CONTEXT_CHARS) break;
+    seen.add(term);
+    out.push(term);
+    chars += size;
+  }
+  return out;
 }
 
 export function buildStartMessage(input: BuildStartMessageInput): SonioxStartMessage {
@@ -80,6 +105,8 @@ export function buildStartMessage(input: BuildStartMessageInput): SonioxStartMes
     max_endpoint_delay_ms: input.maxEndpointDelayMs,
   };
   if (input.diarization === true) message.enable_speaker_diarization = true;
+  const terms = input.terms ? capContextTerms(input.terms) : [];
+  if (terms.length > 0) message.context = { terms };
   if (input.clientReferenceId) message.client_reference_id = input.clientReferenceId.slice(0, 256);
   return message;
 }

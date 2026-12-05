@@ -68,7 +68,7 @@ it('a bookmark ends up as exactly one "bookmark" moment, and the exports mark it
   await client.waitFor('transcript.final', ({ segment }) => segment.index === 2, undefined, 8000);
   const segments = client.ofType('transcript.final').map(({ segment }) => segment);
 
-  client.send({ type: 'moment.mark', clientId: 'mark-1', atMs: segments[1]!.startMs + 500, note: 'Check the price' });
+  client.send({ type: 'moment.mark', clientId: 'mark-1', atMs: segments[1]!.startMs + 500, note: 'Check the price' } as never);
   const { moment } = await client.waitFor('moment.added');
   expect(moment).toMatchObject({ clientId: 'mark-1', note: 'Check the price' });
   expect(moment.segmentIds.length).toBeGreaterThan(0);

@@ -120,6 +120,7 @@ export class SonioxSttProvider implements SttProvider {
           maxEndpointDelayMs: options.maxEndpointDelayMs,
           clientReferenceId: options.clientReferenceId,
           diarization: options.diarization,
+          terms: options.terms,
         });
         ws.send(JSON.stringify(start), (err) => {
           if (err) stream.abort();

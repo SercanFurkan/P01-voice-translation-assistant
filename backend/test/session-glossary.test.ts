@@ -87,6 +87,18 @@ describe('glossary in the translator request', () => {
   });
 });
 
+describe('glossary terms for the speech service', () => {
+  it('the stream options carry the terms of the glossary (original spelling, glossary order)', async () => {
+    const h = await openHarness({ glossary: GLOSSARY });
+    expect(h.stt.openOptions[0]!.terms).toEqual(['Ar-Ge', 'Minuvo', 'sprint']);
+  });
+
+  it('without a glossary the options have no terms key at all', async () => {
+    const h = await openHarness();
+    expect('terms' in h.stt.openOptions[0]!).toBe(false);
+  });
+});
+
 describe('glossary in the notes calls', () => {
   async function ended(h: Harness): Promise<void> {
     h.stt.current.final('Ar-Ge bütçesi için Minuvo kullanıyoruz.', 'tr', 0, 1000);

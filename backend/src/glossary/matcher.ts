@@ -67,6 +67,11 @@ export class GlossaryMatcher {
       .sort((a, b) => [...b.folded].length - [...a.folded].length || a.order - b.order);
   }
 
+  /** The terms as written in the glossary, glossary order (recognition hints for the speech service). */
+  terms(): string[] {
+    return [...this.entries].sort((a, b) => a.order - b.order).map((e) => e.entry.term);
+  }
+
   get size(): number {
     return this.entries.length;
   }

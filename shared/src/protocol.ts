@@ -1442,6 +1442,8 @@ export interface SttStreamOptions {
   clientReferenceId?: string;
   /** v3: ask the provider for speaker labels (Soniox enable_speaker_diarization). Absent = off. */
   diarization?: boolean;
+  /** Issue #10 (ARCHITECTURE §22.2): glossary terms as recognition hints (Soniox `context.terms`). Absent/empty = none. */
+  terms?: string[];
 }
 
 /**
