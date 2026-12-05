@@ -33,7 +33,7 @@ try {
     for (const scheme of schemes) {
       const ctx = await browser.newContext({ viewport: { width: w, height: h }, colorScheme: scheme, reducedMotion: 'reduce' });
       const page = await ctx.newPage();
-      const shot = (name) => page.screenshot({ path: `${out}/${name}-${w}-${scheme}.png` });
+      const shot = (name) => page.screenshot({ path: `${out}/${name}-${w}-${scheme === 'dark' ? 'darkpref' : 'light'}.png` });
       const go = async (path, ready) => {
         await page.goto(`${base}${path}`);
         await page.waitForSelector(ready, { timeout: 8000 });

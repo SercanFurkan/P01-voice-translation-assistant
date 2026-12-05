@@ -3029,6 +3029,16 @@ one session. Cookie user required (401); db mode only (503); one export at a tim
 `RATE_LIMITED`, retryable, `Retry-After: 5`). No secrets or hashes in it. A ZIP form is issue #7's job, later.
 Log `info` `account exported {userId, sessions, bytes, durationMs}`.
 
+### 20.12a Past meetings screens (frontend, issue #15)
+Routes `/app/meetings` (list, filters, search; `?q=&from=&to=&language=`) and `/app/account` (export, delete account),
+code in `frontend/src/meetings/`. Search hits link to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and
+hits without a segment link to the plain meeting URL). `EndedView` reads `segment`: when that segment is among the
+loaded transcript rows it opens the transcript, scrolls to the row and marks it (`data-target`); otherwise it shows a
+short note with the `t` position (`m:ss`). A reopened meeting has no transcript rows yet because there is no JSON
+segments route; when `GET /api/sessions/:id/segments` exists, loading its rows into the meeting state in `loadEnded`
+is all that is needed for the scroll to work. Snippets are rendered as text with `<mark>` from the server ranges
+(UTF-16 units, never lower-cased or normalised on the client). Queries and transcript text are never logged.
+
 ### 20.13 Retention
 `SESSION_RETENTION_DAYS`: empty or `0` = off (default); otherwise an integer 1–3650 (only `^\d+$` is accepted). `backend/src/meetings/retention.ts`
 (api): `RetentionJob` with an injected clock `{now(): number; setTimeout; clearTimeout}` (test hook

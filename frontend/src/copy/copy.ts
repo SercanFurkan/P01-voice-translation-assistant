@@ -293,7 +293,7 @@ export const copy = {
     jump: 'Jump to latest',
   },
   end: {
-    momentNotShown: (clock: string) => `The sentence you searched for is at ${clock}. The transcript lines are not shown when a meeting is reopened, so download the transcript to read it.`,
+    momentNotShown: (clock: string) => `Your search match is at ${clock} in the transcript. Reopened meetings show the notes for now, so download the transcript to read that moment.`,
     title: 'Meeting finished',
     failed: 'The meeting was interrupted',
     duration: 'Duration',
