@@ -85,7 +85,11 @@ it.each(['db', 'files'] as const)('streams audio and exports the translated meet
 
   const notesPath = `/api/sessions/${sessionId}/notes`;
   const body = await json<NotesResponse>(app, notesPath);
-  expect(body.finalNotes).toEqual([notes]);
+  // The REST notes carry the additive `moments` (§22.3) that the v2 WebSocket message never has; everything else is the same.
+  const { moments, ...storedNotes } = body.finalNotes[0]!;
+  expect([storedNotes]).toEqual([notes]);
+  expect(moments?.length).toBeGreaterThanOrEqual(1);
+  expect(body.finalNotes).toHaveLength(1);
   expect(body.notes.variants[0]).toMatchObject({ language: 'tr', status: 'ready' });
   if (files) expect(JSON.parse(await readFile(join(sessionDir, 'notes.json'), 'utf8'))).toMatchObject({ version: 1, final: [notes] });
   const notesMarkdown = await download(app, `${notesPath}?format=md`, 'text/markdown');

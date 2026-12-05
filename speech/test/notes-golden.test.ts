@@ -13,6 +13,7 @@ import { createFakeCreateClient, createFakeStreamClient } from './helpers/fake-n
  * Golden request bodies recorded BEFORE the speaker work (issue #4, KS3). Without speakers the request sent to
  * the model (system prompt, JSON schema, user message, every other field) must stay byte-identical.
  * Regenerate deliberately with UPDATE_GOLDEN=1 (never needed for the no-speaker cases).
+ * Re-recorded once for issue #10 (key moments): the notes schema gained `moments` and the prompts one rule; nothing else changed.
  */
 const GOLDEN_DIR = join(fileURLToPath(new URL('.', import.meta.url)), 'golden');
 

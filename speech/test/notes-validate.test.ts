@@ -122,7 +122,7 @@ describe('NOTES_JSON_SCHEMA', () => {
     };
     check(NOTES_JSON_SCHEMA);
     expect(Object.keys(NOTES_JSON_SCHEMA.properties).sort()).toEqual(
-      ['actionItems', 'decisions', 'keyPoints', 'keywords', 'openQuestions', 'overview', 'title'],
+      ['actionItems', 'decisions', 'keyPoints', 'keywords', 'moments', 'openQuestions', 'overview', 'title'],
     );
   });
 });
