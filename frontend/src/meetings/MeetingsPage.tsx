@@ -19,6 +19,21 @@ import './meetings.css';
 const isLanguage = (value: string | null): value is LanguageCode => LANGUAGE_CODES.includes(value as LanguageCode);
 const isDate = (value: string | null): value is string => !!value && isValidDay(value);
 
+/** True on narrow screens (the filters collapse there). No matchMedia (old test envs) counts as wide. */
+function useNarrow(): boolean {
+  const query = '(max-width: 520px)';
+  const [narrow, setNarrow] = useState(() => (typeof window.matchMedia === 'function' ? window.matchMedia(query).matches : false));
+  useEffect(() => {
+    if (typeof window.matchMedia !== 'function') return;
+    const media = window.matchMedia(query);
+    const update = () => setNarrow(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  return narrow;
+}
+
 function StateBlock({ icon, title, children, role }: { icon: IconName; title: string; children?: ReactNode; role?: 'alert' | 'status' }) {
   return (
     <div className="meetings-state" role={role}>
@@ -154,6 +169,12 @@ export default function MeetingsPage() {
   }, [focusAt, itemCount]);
 
   const filtered = Boolean(from || to || language);
+  const activeFilters = [from, to, language].filter(Boolean).length;
+  const narrow = useNarrow();
+  const [filtersOpen, setFiltersOpen] = useState(activeFilters > 0);
+  useEffect(() => {
+    if (activeFilters > 0) setFiltersOpen(true);
+  }, [activeFilters]);
   const active = searching ? found : list;
   const unavailable = active.state.status === 'error' && isUnavailable(active.state.error);
 
@@ -164,6 +185,8 @@ export default function MeetingsPage() {
   const body = (() => {
     const s = active.state;
     if (dateOrderError && !searching) return null;
+    // A query the draft box rejected: the message sits under the box, the old results would only mislead.
+    if (queryError) return null;
     if (searching && !searchable) return queryHint;
     if (s.status === 'loading') return <Skeleton label={searching ? copy.meetings.searching : copy.meetings.listLoading} />;
     if (s.status === 'error') {
@@ -288,8 +311,9 @@ export default function MeetingsPage() {
                 }}
               />
             </div>
-            <Button variant="primary" type="submit">
-              {copy.meetings.searchSubmit}
+            <Button variant="primary" type="submit" className="meetings-search__submit">
+              <Icon name="search" size={18} className="meetings-search__submit-icon" />
+              <span className="meetings-search__submit-label">{copy.meetings.searchSubmit}</span>
             </Button>
             {searching ? (
               <Button variant="ghost" onClick={clearSearch}>
@@ -304,7 +328,46 @@ export default function MeetingsPage() {
           ) : null}
         </form>
 
-        {searching ? null : (
+        {searching ? null : narrow ? (
+          <details
+            className="meetings-filters-box"
+            open={filtersOpen}
+            onToggle={(e) => setFiltersOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
+            <summary className="meetings-filters-box__summary">
+              <span>{copy.meetings.filters}</span>
+              {activeFilters > 0 ? <span className="meetings-filters-box__count">{copy.meetings.filtersActive(activeFilters)}</span> : null}
+              <Icon name="chevron-down" size={18} />
+            </summary>
+          <fieldset className="meetings-filters">
+            <legend className="visually-hidden">{copy.meetings.filtersLabel}</legend>
+            <label className="meetings-filters__item">
+              <span>{copy.meetings.from}</span>
+              <input type="date" value={from} max={to || undefined} onChange={(e) => setFilter('from', e.target.value)} />
+            </label>
+            <label className="meetings-filters__item">
+              <span>{copy.meetings.to}</span>
+              <input type="date" value={to} min={from || undefined} onChange={(e) => setFilter('to', e.target.value)} />
+            </label>
+            <label className="meetings-filters__item">
+              <span>{copy.meetings.language}</span>
+              <select value={language} onChange={(e) => setFilter('language', e.target.value)}>
+                <option value="">{copy.meetings.anyLanguage}</option>
+                {LANGUAGE_CODES.map((code) => (
+                  <option key={code} value={code}>
+                    {languageNames[code]}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {filtered ? (
+              <Button variant="ghost" onClick={() => setParams({}, { replace: true })}>
+                {copy.meetings.clearFilters}
+              </Button>
+            ) : null}
+          </fieldset>
+          </details>
+        ) : (
           <fieldset className="meetings-filters">
             <legend className="visually-hidden">{copy.meetings.filtersLabel}</legend>
             <label className="meetings-filters__item">

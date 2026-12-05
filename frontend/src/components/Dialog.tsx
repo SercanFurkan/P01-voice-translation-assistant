@@ -38,7 +38,15 @@ function OpenDialog({ title, onCancel, role = 'dialog', children }: Omit<DialogP
     }
     const target = dialog.querySelector<HTMLElement>('[data-autofocus]') ?? dialog.querySelector<HTMLElement>(FOCUSABLE);
     (target ?? dialog).focus();
-    return () => opener?.focus();
+    return () => {
+      // Leave the modal state first: while the native dialog is open the page is inert and focus() would be ignored.
+      try {
+        dialog.close();
+      } catch {
+        /* already closed */
+      }
+      if (opener?.isConnected) opener.focus();
+    };
   }, []);
 
   // Close a native modal that is still open when React removes it (keeps the top layer clean).

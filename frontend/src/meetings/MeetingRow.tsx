@@ -132,6 +132,7 @@ export function MeetingRow({ meeting, api, onRenamed, onDelete, onNotice }: Meet
           <h2 className="meetings-row__title">
             <Link to={meetingPath(meeting.sessionId)} className="meetings-row__link">
               {title}
+              <Icon name="arrow-right" size={16} className="meetings-row__cue" />
             </Link>
           </h2>
         )}

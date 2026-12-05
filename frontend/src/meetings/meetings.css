@@ -443,3 +443,73 @@
   font-size: 0.875rem;
   font-weight: 700;
 }
+
+/* Quiet "this opens" cue after the title. */
+.meetings-row__cue {
+  margin-inline-start: var(--space-2);
+  vertical-align: -2px;
+  opacity: 0.45;
+  transition: opacity 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+.meetings-row__link:hover .meetings-row__cue,
+.meetings-row__link:focus-visible .meetings-row__cue {
+  opacity: 1;
+  transform: translateX(2px);
+}
+
+/* Filters fold away on narrow screens so the first meetings are visible without scrolling. */
+.meetings-filters-box__summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  font-weight: 700;
+  cursor: pointer;
+  list-style: none;
+}
+.meetings-filters-box__summary::-webkit-details-marker {
+  display: none;
+}
+.meetings-filters-box__summary svg {
+  margin-inline-start: auto;
+  transition: transform 160ms var(--ease-out);
+}
+.meetings-filters-box[open] .meetings-filters-box__summary svg {
+  transform: rotate(180deg);
+}
+.meetings-filters-box__count {
+  padding: 1px var(--space-2);
+  border: 1px solid var(--color-accent);
+  border-radius: 999px;
+  color: var(--color-accent);
+  font-size: 0.75rem;
+}
+.meetings-filters-box > .meetings-filters {
+  margin-block-start: var(--space-3);
+}
+.meetings-search__submit-icon {
+  display: none;
+}
+@media (max-width: 520px) {
+  .meetings-search__row {
+    flex-wrap: wrap;
+  }
+  .meetings-search__field {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .meetings-search__submit {
+    padding-inline: var(--space-3);
+  }
+  .meetings-search__submit-icon {
+    display: block;
+  }
+  .meetings-search__submit-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}

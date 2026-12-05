@@ -115,7 +115,6 @@ describe('search query rules', () => {
     submit(q);
     expect((await screen.findByRole('alert')).textContent).toBe('Type at least 2 letters or digits.');
     expect(api.search).not.toHaveBeenCalled();
-    expect(screen.getByRole('link', { name: 'Meeting 1' })).toBeTruthy();
   });
 
   it('a too-short query in the URL shows the hint without a request or a retry loop', async () => {
@@ -239,5 +238,79 @@ describe('usePaged', () => {
       await Promise.resolve();
     });
     expect(result.current.state.items).toEqual([1]);
+  });
+});
+
+describe('stale results and the hint', () => {
+  it('hides the previous results while the too-short hint is shown', async () => {
+    const api = spied([item(1)]);
+    api.search.mockResolvedValue({
+      items: [{ sessionId: 's1', sessionTitle: 'Meeting 1', sessionStartedAt: '2026-11-10T10:00:00.000Z', kind: 'segment', segmentId: 'seg-1', startMs: 1000, language: 'tr', notesField: null, snippet: 'istanbul', highlights: [[0, 8]] }],
+      nextCursor: null,
+    });
+    await renderAt(api);
+    await screen.findByRole('link', { name: 'Meeting 1' });
+    submit('istanbul');
+    await screen.findByText('1 result');
+    submit('a');
+    expect((await screen.findByRole('alert')).textContent).toBe('Type at least 2 letters or digits.');
+    expect(screen.queryByText('1 result')).toBeNull();
+    expect(document.querySelector('.meetings-hit')).toBeNull();
+  });
+});
+
+describe('filters on a narrow screen', () => {
+  const original = window.matchMedia;
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query.includes('max-width'),
+      media: query,
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    })) as unknown as typeof window.matchMedia;
+  });
+  afterEach(() => {
+    window.matchMedia = original;
+  });
+
+  it('folds the filters into a closed "Filters" disclosure when none is active', async () => {
+    await renderAt(spied([item(1)]));
+    await screen.findByRole('link', { name: 'Meeting 1' });
+    const details = screen.getByText('Filters').closest('details')!;
+    expect(details.open).toBe(false);
+    expect(within(details).queryByText(/active/)).toBeNull();
+    fireEvent.click(screen.getByText('Filters'));
+    details.open = true;
+    fireEvent(details, new Event('toggle'));
+    await waitFor(() => expect(details.open).toBe(true));
+  });
+
+  it('opens by itself and shows the count when a filter is active', async () => {
+    await renderAt(spied([item(1)]), '/app/meetings?language=tr&from=2026-11-01');
+    await screen.findByRole('link', { name: 'Meeting 1' });
+    const details = screen.getByText('Filters').closest('details')!;
+    expect(details.open).toBe(true);
+    expect(within(details).getByText('2 active')).toBeTruthy();
+    expect((screen.getByLabelText('Language') as HTMLSelectElement).value).toBe('tr');
+  });
+
+  it('keeps the search button reachable by its name', async () => {
+    await renderAt(spied([item(1)]));
+    expect(await screen.findByRole('button', { name: 'Search' })).toBeTruthy();
+  });
+});
+
+describe('focus returns to the opener when a dialog closes', () => {
+  it.each(['Keep it', 'Escape'])('delete dialog closed with %s', async (how) => {
+    await renderAt(spied([item(1, { title: 'Budget' })]));
+    await screen.findByRole('link', { name: 'Budget' });
+    const trash = screen.getByRole('button', { name: 'Delete Budget' });
+    trash.focus();
+    fireEvent.click(trash);
+    const dialog = screen.getByRole('alertdialog');
+    if (how === 'Escape') fireEvent.keyDown(dialog, { key: 'Escape' });
+    else fireEvent.click(within(dialog).getByRole('button', { name: 'Keep it' }));
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(document.activeElement).toBe(trash);
   });
 });

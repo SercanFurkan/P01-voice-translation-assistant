@@ -71,6 +71,8 @@ export const copy = {
     searchSubmit: 'Search',
     searchClear: 'Clear search',
     searchTooLong: (max: number) => `Use ${max} characters or fewer.`,
+    filters: 'Filters',
+    filtersActive: (n: number) => `${n} active`,
     filtersLabel: 'Filter meetings',
     from: 'From',
     to: 'To',
