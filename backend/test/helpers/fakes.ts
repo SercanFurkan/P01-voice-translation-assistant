@@ -184,7 +184,7 @@ export interface Harness {
 export async function openHarness(
   opts: {
     env?: Record<string, string | undefined>;
-    config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean; diarization: boolean }>;
+    config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean; diarization: boolean; extraTargetLanguages: Array<'tr' | 'en' | 'de' | 'fr' | 'es'> }>;
     translator?: Translator;
     /** Replace the STT fake (e.g. one that fails the first open). */
     stt?: FakeStt;

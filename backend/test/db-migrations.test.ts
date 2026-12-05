@@ -17,7 +17,7 @@ describe('migrations', () => {
     const db = new DatabaseSync(':memory:');
     expect(migrate(db)).toEqual(readMigrations().map((m) => m.version));
     expect(tables(db)).toEqual([
-      'auth_sessions', 'consent_records', 'email_sends', 'export_jobs', 'extension_tokens', 'integrations', 'legacy_imports',
+      'auth_sessions', 'consent_records', 'email_sends', 'export_jobs', 'extension_tokens', 'extra_translations', 'integrations', 'legacy_imports',
       'notes', 'schema_migrations', 'search_docs', 'search_fts', 'search_fts_config', 'search_fts_data', 'search_fts_docsize',
       'search_fts_idx', 'segments', 'sessions', 'share_deliveries', 'share_destinations', 'speakers', 'translations', 'usage_global_days', 'usage_sessions', 'usage_user_days', 'users',
     ]);

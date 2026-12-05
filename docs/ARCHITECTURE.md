@@ -3556,8 +3556,10 @@ mid-meeting, back-filling a new language, shared glossaries, audio clips.
   translation_json, PK(session_id, segment_id, language))`, FK cascade to `segments`. `load()` rebuilds
   `extraTranslations`; interrupted `pending`/`streaming` entries become `failed` ("Translation was interrupted.").
   Not indexed for search.
-- **Exports.** `transcript.md/.txt`: after the primary `> (en) …` line one `> (de) …` line per extra language with a
-  `done` translation, in config order. `notesLanguages` may now also contain an extra language (translated from the primary
+- **Exports.** `transcript.md/.txt`: after the primary `> **(en)** …` line one `> **(de)** …` line per extra language, in config
+  order (txt: `(de) …`), with the same `[translation pending]` / `[translation unavailable]` placeholders. A monolingual PDF/DOCX export
+  in an extra language uses its translations; the bilingual PDF/DOCX/Notion/ZIP layouts still show the primary translation only
+  (follow-up). `notesLanguages` may now also contain an extra language (translated from the primary
   like any second language, §12.3); the maximum stays `MAX_NOTES_LANGUAGES = 2`, and `POST /notes/:lang` accepts extras.
 
 ### 22.2 Glossary (owner-scoped)
