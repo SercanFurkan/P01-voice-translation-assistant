@@ -9,6 +9,7 @@ import { AudioCapture, type CaptureStartOptions, type CaptureStartResult } from 
 import type { AudioContextLike, FrameLevels } from '../audio/mixer';
 import { workletUrl } from '../audio/worklet-url';
 import { ApiClient } from '../net/api';
+import { HttpMeetingsApi, type MeetingsApi } from '../meetings/meetings-api';
 import { SpeakersApi } from '../speakers/speakers-api';
 import { SessionClient, defaultWsUrl } from '../net/ws-client';
 
@@ -28,6 +29,8 @@ export interface MeetingServices {
   api: Pick<ApiClient, 'getConfig' | 'getSession' | 'getNotes' | 'requestNotes' | 'requestNotesLanguage'>;
   /** Speaker routes (rename, merge, list). */
   speakers: Pick<SpeakersApi, 'list' | 'rename' | 'merge'>;
+  /** Past meetings, search, rename, delete and the account data routes. */
+  meetings: MeetingsApi;
   browser: BrowserSupport;
   createClient(options: { resumeGraceMs?: number; protocolVersion?: ProtocolVersion }): SessionClient;
   createCapture(handlers: CaptureHandlers): AudioCaptureLike;
@@ -38,6 +41,7 @@ export function createDefaultServices(): MeetingServices {
   return {
     api,
     speakers: new SpeakersApi({}, api),
+    meetings: new HttpMeetingsApi(),
     browser: detectBrowser(),
     createClient: ({ resumeGraceMs, protocolVersion }) =>
       new SessionClient({ url: defaultWsUrl(), resumeGraceMs, protocolVersion }),
