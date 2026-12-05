@@ -2,27 +2,32 @@ import { LANGUAGE_CODES, MAX_GLOSSARY_ENTRIES, type GlossaryEntry, type Language
 
 /*
  * Glossary CSV (ARCHITECTURE §22.2): RFC 4180 with a header row. Columns: `term`, language codes, `doNotTranslate`
- * (true/false/empty), `note`. Export neutralises spreadsheet formulas (a cell that starts with = + - @ TAB CR gets a
- * leading apostrophe); import removes that apostrophe again, so export -> import is lossless.
+ * (true/false/empty), `note`. Export neutralises spreadsheet formulas (a cell that starts with = + - @ TAB CR, optionally
+ * after apostrophes, gets one more leading apostrophe); import removes one apostrophe again, so export -> import is
+ * lossless, also for a value that really starts with "'=". The export starts with a UTF-8 BOM so Excel reads Turkish
+ * characters correctly; import accepts files with or without it.
  */
 
-const FORMULA_START = /^[=+\-@\t\r]/;
-const ESCAPED_FORMULA = /^'[=+\-@\t\r]/;
+const BOM = '\ufeff';
+const FORMULA_START = /^'*[=+\-@\t\r]/;
+const ESCAPED_FORMULA = /^'+[=+\-@\t\r]/;
 
 export type CsvResult<T> = { ok: true; value: T } | { ok: false; message: string };
 
 /** Split CSV text into rows of cells. Handles a BOM, CRLF/LF/CR, quoted cells with "" and line breaks inside quotes. */
 export function parseCsv(text: string): CsvResult<string[][]> {
-  const input = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const input = text.startsWith(BOM) ? text.slice(1) : text;
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = '';
   let quoted = false;
   let cellStarted = false;
+  let closedQuote = false; // a quoted cell ended: only a comma or a line end may follow
   const endCell = (): void => {
     row.push(cell);
     cell = '';
     cellStarted = false;
+    closedQuote = false;
   };
   const endRow = (): void => {
     endCell();
@@ -36,11 +41,15 @@ export function parseCsv(text: string): CsvResult<string[][]> {
         if (input[i + 1] === '"') {
           cell += '"';
           i++;
-        } else quoted = false;
+        } else {
+          quoted = false;
+          closedQuote = true;
+        }
       } else cell += c;
       continue;
     }
     if (c === '"') {
+      if (closedQuote) return { ok: false, message: 'The CSV has text after the closing quote of a cell.' };
       if (cellStarted) return { ok: false, message: 'The CSV has a quote inside an unquoted cell.' };
       quoted = true;
       cellStarted = true;
@@ -49,6 +58,7 @@ export function parseCsv(text: string): CsvResult<string[][]> {
       if (c === '\r' && input[i + 1] === '\n') i++;
       endRow();
     } else {
+      if (closedQuote) return { ok: false, message: 'The CSV has text after the closing quote of a cell.' };
       cell += c;
       cellStarted = true;
     }
@@ -77,7 +87,7 @@ export function entriesToCsv(entries: readonly GlossaryEntry[]): string {
     const cells = [e.term, ...languages.map((l) => e.translations[l] ?? ''), e.doNotTranslate === true ? 'true' : '', e.note ?? ''];
     lines.push(cells.map(cellOut).join(','));
   }
-  return lines.join('\r\n') + '\r\n';
+  return BOM + lines.join('\r\n') + '\r\n';
 }
 
 /** Raw entries of CSV text (not validated yet: the caller runs normalizeGlossaryEntries). */

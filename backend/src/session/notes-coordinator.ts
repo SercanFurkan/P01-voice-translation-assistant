@@ -440,5 +440,6 @@ export function notesTexts(notes: MeetingNotes): string[] {
     ...notes.decisions.map((i) => i.text),
     ...notes.actionItems.map((a) => a.task),
     ...notes.openQuestions.map((i) => i.text),
+    ...(notes.moments ?? []).map((m) => m.text),
   ];
 }

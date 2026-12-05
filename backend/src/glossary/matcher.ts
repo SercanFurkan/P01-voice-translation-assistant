@@ -82,14 +82,15 @@ export class GlossaryMatcher {
    * at most `limit`, longest term first.
    */
   match(texts: readonly string[], target: LanguageCode, limit = MAX_GLOSSARY_MATCHES): GlossaryHit[] {
-    const haystack = fold(texts.join('\n'));
-    if (haystack === '') return [];
+    // Each text on its own: a multi-word term must not match across the end of one sentence and the start of the next.
+    const haystacks = texts.map(fold).filter((t) => t !== '');
+    if (haystacks.length === 0) return [];
     const hits: GlossaryHit[] = [];
     for (const { entry, folded } of this.entries) {
       if (hits.length >= limit) break;
       const translation = entry.translations[target];
       if (entry.doNotTranslate !== true && (translation === undefined || translation === '')) continue;
-      if (!occursIn(haystack, folded)) continue;
+      if (!haystacks.some((h) => occursIn(h, folded))) continue;
       hits.push({
         term: entry.term,
         ...(entry.doNotTranslate === true ? { doNotTranslate: true } : { translation: translation as string }),

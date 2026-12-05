@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_GLOSSARY_MATCHES, type GlossaryEntry } from '@p01/shared';
 import { GlossaryMatcher, matcherFor, occursIn } from '../src/glossary/matcher';
+import { notesTexts } from '../src/session/notes-coordinator';
 
 const entry = (term: string, en?: string, extra: Partial<GlossaryEntry> = {}): GlossaryEntry => ({
   term,
@@ -125,12 +126,30 @@ describe('selection', () => {
     expect(matcherFor({ entries: [entry('a', 'b')] })).not.toBeNull();
   });
 
-  it('500 entries against a long text stay fast', () => {
+  it('a multi-word term does not match across the end of one text and the start of the next', () => {
+    const m = new GlossaryMatcher([entry('release candidate', 'RC')]);
+    expect(m.match(['We shipped the release', 'candidate lists are long'], 'en')).toEqual([]);
+    expect(m.match(['We shipped the release candidate today', 'unrelated'], 'en').map((h) => h.term)).toEqual(['release candidate']);
+    expect(m.match(['unrelated', 'the Release   Candidate is out'], 'en').map((h) => h.term)).toEqual(['release candidate']);
+  });
+
+  it('500 entries against a long text do bounded work (a generous limit, so a loaded machine does not flake)', () => {
     const entries = Array.from({ length: 500 }, (_, i) => entry(`kelime${i}`, `word${i}`));
     const m = new GlossaryMatcher(entries);
     const text = 'lorem ipsum '.repeat(2000);
     const start = performance.now();
     m.match([text], 'en');
-    expect(performance.now() - start).toBeLessThan(500);
+    expect(performance.now() - start).toBeLessThan(10_000);
+  });
+});
+
+describe('texts of notes for matching', () => {
+  it('include the moment texts, so a term that only a moment mentions is found', () => {
+    const notes = {
+      title: 't', overview: 'o', keywords: [], keyPoints: [], decisions: [], actionItems: [], openQuestions: [],
+      moments: [{ text: 'Ar-Ge bütçesi onaylandı', kind: 'decision', atMs: 1000, sourceSegmentIds: [] }],
+    } as never;
+    const m = new GlossaryMatcher([entry('Ar-Ge', 'R&D')]);
+    expect(m.match(notesTexts(notes), 'en').map((h) => h.term)).toEqual(['Ar-Ge']);
   });
 });

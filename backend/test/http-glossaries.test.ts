@@ -169,6 +169,7 @@ describe('glossary REST: request validation', () => {
     ['501 entries', { name: 'a', entries: Array.from({ length: 501 }, (_, i) => ({ term: `t${i}`, translations: { en: 'x' } })) }],
     ['a csv that is not a string', { name: 'a', csv: 5 }],
     ['a csv without a header it knows', { name: 'a', csv: 'foo,bar\n1,2\n' }],
+    ['a csv with text after a closing quote', { name: 'a', csv: 'term,en\n"abc"def,x\n' }],
   ])('400 INVALID_MESSAGE for %s, on create and on update', async (_name, payload) => {
     const { app, ana } = await boot();
     const existing = glossaryOf(await create(app, ana, { name: 'keep', entries: ENTRIES }));
@@ -211,6 +212,7 @@ describe('glossary REST: request validation', () => {
     expect(String(csv.headers['content-type'])).toContain('text/csv');
     expect(String(csv.headers['content-disposition'])).toMatch(/^attachment; filename="glossary-[0-9a-f]{8}\.csv"$/);
     expect(csv.text).toContain("'=SUM(A1)");
+    expect(csv.text.charCodeAt(0)).toBe(0xfeff);
     const again = glossaryOf(await create(app, ana, { name: 'rt2', csv: csv.text }));
     expect(again.entries).toEqual(g.entries);
   });

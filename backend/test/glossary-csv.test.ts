@@ -29,7 +29,34 @@ describe('glossary CSV', () => {
 
   it('export has a stable header: only languages that have a value, in LANGUAGE_CODES order', () => {
     const csv = entriesToCsv([{ term: 'a', translations: { de: 'b', tr: 'c' } }, { term: 'x', translations: { en: 'y' } }]);
-    expect(csv).toBe('term,tr,en,de,doNotTranslate,note\r\na,c,,b,,\r\nx,,y,,,\r\n');
+    expect(csv).toBe('\ufeffterm,tr,en,de,doNotTranslate,note\r\na,c,,b,,\r\nx,,y,,,\r\n');
+  });
+
+  it('the export starts with a UTF-8 BOM (Excel reads Turkish letters), and it round-trips with or without it', () => {
+    const entries: GlossaryEntry[] = [{ term: 'İstanbul', translations: { en: 'Istanbul', tr: 'Şişli' }, note: 'çğıöşü' }];
+    const csv = entriesToCsv(entries);
+    expect(csv.charCodeAt(0)).toBe(0xfeff);
+    expect(roundTrip(entries)).toEqual(entries);
+    const withoutBom = csvToEntries(csv.slice(1));
+    expect(withoutBom).toEqual(csvToEntries(csv));
+  });
+
+  it('a value that already starts with an apostrophe and a formula character round-trips', () => {
+    const entries: GlossaryEntry[] = [
+      { term: "'=x", translations: { en: "''+1" }, note: "'@home" },
+      { term: "'plain", translations: { en: "it's" } },
+    ];
+    expect(entriesToCsv(entries)).toContain("''=x");
+    expect(roundTrip(entries)).toEqual(entries);
+  });
+
+  it('text after the closing quote of a cell is rejected', () => {
+    for (const bad of ['term,en\n"abc"def,x\n', 'term,en\n"abc" ,x\n', 'term,en\n"abc""x"y,x\n', 'term,en\n"a"b"c",x\n']) {
+      const parsed = parseCsv(bad);
+      expect(parsed.ok, bad).toBe(false);
+    }
+    expect(parseCsv('term,en\n"abc",x\n"d""e",y\n').ok).toBe(true);
+    expect(parseCsv('term,en\r\n"abc",x\r\n').ok).toBe(true);
   });
 
   it('spreadsheet formulas are neutralised on export and restored on import', () => {
