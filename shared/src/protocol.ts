@@ -276,6 +276,11 @@ export interface SessionConfigInput {
    */
   extraTargetLanguages?: LanguageCode[];
   /**
+   * v3 only (ARCHITECTURE §22.2): id of one of the caller's glossaries. Unknown or someone else's -> fatal NOT_FOUND.
+   * Ignored on v2 connections.
+   */
+  glossaryId?: string;
+  /**
    * The user confirmed that participants were told about the recording (ARCHITECTURE §16). Required when the server
    * runs with REQUIRE_CONSENT=true; otherwise optional and stored when valid.
    */
@@ -324,6 +329,8 @@ export interface SessionConfig {
   diarization?: boolean;
   /** v3 (ARCHITECTURE §22.1): extra target languages, config order. Present only when non-empty; absent = none. */
   extraTargetLanguages?: LanguageCode[];
+  /** v3 (ARCHITECTURE §22.2): the glossary used by this meeting. Absent = none. */
+  glossaryId?: string;
 }
 
 /**
@@ -1104,6 +1111,73 @@ export interface SpeakersChangedResponse {
   notesStale: boolean;
 }
 
+/* ---- Glossary (ARCHITECTURE §22.2, issue #10) ---- */
+
+/** Limits (code points after trimming). A translation is limited like a term. */
+export const MAX_GLOSSARY_ENTRIES = 500;
+export const MAX_GLOSSARY_TERM_LENGTH = 100;
+export const MAX_GLOSSARY_NOTE_LENGTH = 200;
+export const MAX_GLOSSARY_NAME_LENGTH = 80;
+export const MAX_GLOSSARIES_PER_USER = 20;
+/** Entries sent to the model per call (translator and notes). */
+export const MAX_GLOSSARY_MATCHES = 20;
+
+export interface GlossaryEntry {
+  /** The term as the speakers say it. 1–100 characters. */
+  term: string;
+  /** Required spelling per language (at least one, unless `doNotTranslate`). */
+  translations: Partial<Record<LanguageCode, string>>;
+  /** Keep the term unchanged in every language (product names). Wins over `translations`. */
+  doNotTranslate?: boolean;
+  /** Context for the model, at most 200 characters. */
+  note?: string;
+}
+
+export interface Glossary {
+  id: string;
+  /** Account id; null in anonymous local mode (AUTH_REQUIRED=false). */
+  ownerId: string | null;
+  name: string;
+  entries: GlossaryEntry[];
+  createdAt: IsoDateString;
+  updatedAt: IsoDateString;
+}
+
+export interface GlossarySummary {
+  id: string;
+  name: string;
+  entryCount: number;
+  createdAt: IsoDateString;
+  updatedAt: IsoDateString;
+}
+
+/** POST /api/glossaries and PUT /api/glossaries/:id: send `entries` or `csv` (exactly one). */
+export interface GlossaryWriteRequest {
+  name: string;
+  entries?: GlossaryEntry[];
+  /** CSV text with a header row (term, language codes, doNotTranslate, note). */
+  csv?: string;
+}
+
+/** GET /api/glossaries */
+export interface GlossariesResponse {
+  glossaries: GlossarySummary[];
+}
+
+/** 200/201 body of GET, POST and PUT of one glossary. */
+export interface GlossaryResponse {
+  glossary: Glossary;
+}
+
+/** One matched glossary entry as the model sees it, already limited to the call's target language. */
+export interface GlossaryHit {
+  term: string;
+  /** Required spelling in the target language; absent for `doNotTranslate`. */
+  translation?: string;
+  doNotTranslate?: boolean;
+  note?: string;
+}
+
 /* ---- Past meetings, search, deletion, account data (ARCHITECTURE §20, issue #6) ---- */
 
 /** Max length of a user-set meeting title (code points, after trimming and collapsing whitespace). Min is 1. */
@@ -1227,6 +1301,8 @@ export interface AccountExportFile {
   sessions: AccountExportSession[];
   /** Issue #11 (ARCHITECTURE §21.7): usage records of the account (numbers only), oldest first. Absent before #11. */
   usage?: AccountUsageRecord[];
+  /** Issue #10 (ARCHITECTURE §22.2): the account's glossaries, oldest first. Absent before #10. */
+  glossaries?: Glossary[];
 }
 
 /** One per-meeting usage record as exported to its owner (ARCHITECTURE §21.7). No content, numbers only. */
@@ -1351,6 +1427,11 @@ export interface TranslationRequest {
   targetLanguage: LanguageCode;
   /** Up to 3 previous FINAL segments (oldest first), for pronouns/terminology only. */
   context: TranslationContextLine[];
+  /**
+   * Issue #10 (ARCHITECTURE §22.2): glossary entries whose term occurs in the sentence or its context, already limited
+   * to the target language (at most MAX_GLOSSARY_MATCHES). Absent or empty = the request is exactly as before.
+   */
+  glossary?: GlossaryHit[];
 }
 
 export interface TranslationResult {
@@ -1398,6 +1479,8 @@ export interface NotesRequest {
    * segment.speakerId to its root. Absent/empty = no speaker attribution (request byte-identical to v2).
    */
   speakers?: Speaker[];
+  /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the transcript, for `language`. Absent/empty = none. */
+  glossary?: GlossaryHit[];
 }
 
 export interface LiveNotesRequest {
@@ -1411,12 +1494,16 @@ export interface LiveNotesRequest {
   startedAt: IsoDateString;
   /** v3: same rule as NotesRequest.speakers; speaker ids in `previous` are resolved to roots too. */
   speakers?: Speaker[];
+  /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the sent lines, for `language`. Absent/empty = none. */
+  glossary?: GlossaryHit[];
 }
 
 export interface NotesTranslationRequest {
   /** Final, generated notes (the primary). */
   notes: MeetingNotes;
   targetLanguage: LanguageCode;
+  /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the notes text, for `targetLanguage`. Absent/empty = none. */
+  glossary?: GlossaryHit[];
 }
 
 export interface NotesUsage {
