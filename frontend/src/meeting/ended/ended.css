@@ -329,3 +329,10 @@
     min-height: 44px;
   }
 }
+
+/* The sentence a search hit pointed to. */
+.ts-row[data-target='true'] {
+  border-radius: var(--radius-md);
+  background: var(--color-secondary);
+  box-shadow: 0 0 0 2px var(--color-primary);
+}

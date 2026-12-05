@@ -10,6 +10,8 @@ export interface AuthContextValue {
   signup(input: SignupInput): Promise<User>;
   login(input: LoginInput): Promise<User>;
   logout(): Promise<void>;
+  /** Drops the signed-in user without calling the server, e.g. after the account was deleted there. */
+  clearSession(): void;
   mode: AuthMode;
 }
 
@@ -69,9 +71,11 @@ export function AuthProvider({ service, mode, children }: AuthProviderProps) {
     }
   }, []);
 
+  const clearSession = useCallback(() => setUser(null), []);
+
   const value = useMemo<AuthContextValue>(
-    () => ({ user, status, signup, login, logout, mode: resolvedMode }),
-    [user, status, signup, login, logout, resolvedMode],
+    () => ({ user, status, signup, login, logout, clearSession, mode: resolvedMode }),
+    [user, status, signup, login, logout, clearSession, resolvedMode],
   );
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

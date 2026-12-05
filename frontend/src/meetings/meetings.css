@@ -1,0 +1,402 @@
+/* Past meetings, search and account screens. Tokens only (src/styles/tokens.css); one local danger tone. */
+.meetings {
+  --danger: #8f2d1f;
+  display: grid;
+  gap: var(--space-6);
+  width: min(100%, 880px);
+  margin-inline: auto;
+  padding: var(--space-8) var(--space-5) var(--space-10);
+}
+.meetings--narrow {
+  width: min(100%, 720px);
+}
+.meetings__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.meetings__title {
+  font-size: clamp(2rem, 5vw, 2.75rem);
+}
+.meetings__lead {
+  max-width: 34rem;
+  margin-block-start: var(--space-2);
+  opacity: 0.8;
+}
+.meetings__panel {
+  display: grid;
+  gap: var(--space-5);
+  padding: var(--space-6);
+}
+.meetings__notice {
+  max-width: 420px;
+}
+
+/* ---------- search + filters ---------- */
+.meetings-search {
+  display: grid;
+  gap: var(--space-2);
+}
+.meetings-search__label,
+.meetings-filters__item > span {
+  font-size: 0.875rem;
+  font-weight: 700;
+}
+.meetings-search__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.meetings-search__field {
+  position: relative;
+  flex: 1 1 240px;
+}
+.meetings-search__icon {
+  position: absolute;
+  inset-block-start: 50%;
+  inset-inline-start: var(--space-4);
+  transform: translateY(-50%);
+  opacity: 0.6;
+  pointer-events: none;
+}
+.meetings-search__input,
+.meetings-filters__item input,
+.meetings-filters__item select {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text);
+  transition: border-color 160ms var(--ease-out);
+}
+.meetings-search__input {
+  padding-inline-start: calc(var(--space-4) + 18px + var(--space-2));
+}
+.meetings-search__input:hover,
+.meetings-filters__item input:hover,
+.meetings-filters__item select:hover {
+  border-color: var(--color-primary);
+}
+.meetings-search__input[aria-invalid='true'] {
+  border-color: var(--color-primary);
+  border-width: 2px;
+}
+.meetings-search__error {
+  color: var(--danger);
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+.meetings-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.meetings-filters__item {
+  display: grid;
+  gap: var(--space-1);
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+/* ---------- list ---------- */
+.meetings__results {
+  min-height: 120px;
+}
+.meetings-list {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.meetings-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-5) 0;
+  border-block-start: 1px solid var(--color-border);
+}
+.meetings-list > .meetings-row:first-child,
+.meetings-list > .meetings-hit:first-child {
+  border-block-start: 0;
+}
+.meetings-row__main {
+  display: grid;
+  flex: 1;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.meetings-row__title {
+  font-size: 1.1875rem;
+  overflow-wrap: anywhere;
+}
+.meetings-row__link {
+  color: var(--color-text);
+  text-decoration: none;
+}
+.meetings-row__link:hover {
+  color: var(--color-primary);
+  text-decoration: underline;
+}
+.meetings-row__meta,
+.meetings-hit__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: 0.9375rem;
+  opacity: 0.8;
+}
+.meetings-row__langs {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+.meetings-row__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.meetings-row__chips:empty {
+  display: none;
+}
+.meetings-row__speakers {
+  font-size: 0.9375rem;
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+.meetings-row__tools {
+  display: flex;
+  gap: var(--space-1);
+  flex: none;
+}
+.meetings-icon-button {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 160ms var(--ease-out), border-color 160ms var(--ease-out);
+}
+.meetings-icon-button:hover {
+  border-color: var(--color-primary);
+  background: var(--color-secondary);
+}
+.meetings-rename {
+  display: grid;
+  gap: var(--space-3);
+}
+.meetings-rename__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.meetings-more {
+  display: flex;
+  justify-content: center;
+  padding-block-start: var(--space-4);
+}
+.meetings-more-error {
+  padding-block-start: var(--space-3);
+  color: var(--danger);
+  font-weight: 600;
+  text-align: center;
+}
+.meetings-count {
+  margin-block-end: var(--space-2);
+  font-size: 0.875rem;
+  font-weight: 700;
+  opacity: 0.8;
+}
+
+/* ---------- search hits ---------- */
+.meetings-hit {
+  border-block-start: 1px solid var(--color-border);
+}
+.meetings-hit__link {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-4) var(--space-3);
+  margin-inline: calc(-1 * var(--space-3));
+  border-radius: var(--radius-md);
+  color: var(--color-text);
+  text-decoration: none;
+  transition: background-color 160ms var(--ease-out);
+}
+.meetings-hit__link:hover {
+  background: var(--color-secondary);
+}
+.meetings-hit__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-3);
+}
+.meetings-hit__title {
+  font-family: var(--font-heading);
+  font-weight: 700;
+  font-size: 1.0625rem;
+  overflow-wrap: anywhere;
+}
+.meetings-hit__kind {
+  padding: 1px var(--space-2);
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+.meetings-hit__snippet {
+  quotes: none;
+  overflow-wrap: anywhere;
+}
+.meetings-hit__snippet mark {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: var(--color-secondary);
+  box-shadow: inset 0 -2px 0 var(--color-primary);
+  color: inherit;
+}
+
+/* ---------- states ---------- */
+.meetings-state {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+  padding: var(--space-6);
+  border: 1px dashed var(--glass-border);
+  border-radius: var(--radius-md);
+}
+.meetings-state > .mn-button {
+  margin-block-start: var(--space-2);
+}
+.meetings-state__icon {
+  color: var(--color-accent);
+}
+.meetings-state__title {
+  font-family: var(--font-heading);
+  font-weight: 700;
+}
+.meetings-state__body {
+  opacity: 0.8;
+}
+.meetings-skeleton {
+  pointer-events: none;
+}
+.meetings-skeleton__bar {
+  display: block;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  background: var(--color-secondary);
+  animation: meetings-pulse 1.4s ease-in-out infinite;
+}
+.meetings-skeleton__bar--thin {
+  height: 14px;
+}
+@keyframes meetings-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meetings-skeleton__bar {
+    animation: none;
+  }
+}
+
+/* ---------- dialogs and danger actions ---------- */
+.mn-button.meetings-danger,
+.meetings .mn-button.meetings-danger {
+  background: #8f2d1f;
+  color: #fff;
+}
+.meetings-dialog__text {
+  overflow-wrap: anywhere;
+}
+.meetings-dialog__error {
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid #8f2d1f;
+  border-radius: var(--radius-sm);
+  background: var(--color-secondary);
+  font-weight: 600;
+}
+.meetings-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
+/* ---------- account ---------- */
+.account-who {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 700;
+}
+.account-who__email {
+  font-weight: 400;
+  opacity: 0.8;
+}
+.account-card {
+  display: grid;
+  gap: var(--space-3);
+  justify-items: start;
+  padding: var(--space-6);
+}
+.account-card__title {
+  font-size: 1.25rem;
+}
+.account-card__body {
+  max-width: 34rem;
+  opacity: 0.85;
+}
+.account-card__actions {
+  margin-block-start: var(--space-2);
+}
+.account-card--danger {
+  border-color: #8f2d1f;
+}
+.account-form {
+  display: grid;
+  gap: var(--space-5);
+}
+.account-form__check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+.account-form__check input {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  margin: 0;
+  accent-color: var(--color-primary);
+}
+
+@media (max-width: 520px) {
+  .meetings {
+    padding-block-start: var(--space-6);
+  }
+  .meetings__panel,
+  .account-card {
+    padding: var(--space-4);
+  }
+  .meetings-row {
+    flex-direction: column;
+  }
+  .meetings-row__tools {
+    align-self: flex-end;
+    margin-block-start: calc(-1 * var(--space-2));
+  }
+}

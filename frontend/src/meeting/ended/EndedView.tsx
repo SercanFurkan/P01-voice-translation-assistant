@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import type { LanguageCode } from '@p01/shared';
 import { GlassPanel } from '../../components/GlassPanel';
 import { Icon } from '../../components/Icon';
@@ -28,6 +29,24 @@ export function EndedView() {
   const titleId = useId();
   const notesTitleId = useId();
   const heading = useRef<HTMLHeadingElement>(null);
+
+  // /app/meeting/:id?segment=<segmentId> (a search hit): open the transcript and scroll to that sentence.
+  const [searchParams] = useSearchParams();
+  const targetSegment = searchParams.get('segment');
+  const transcript = useRef<HTMLDetailsElement>(null);
+  const hasTarget = targetSegment !== null && state.segments.some((segment) => segment.id === targetSegment);
+  useEffect(() => {
+    const details = transcript.current;
+    if (!hasTarget || !details || targetSegment === null) return;
+    details.open = true;
+    const frame = requestAnimationFrame(() => {
+      const row = Array.from(details.querySelectorAll<HTMLElement>('[data-segment-id]')).find((el) => el.dataset.segmentId === targetSegment);
+      if (!row) return;
+      row.dataset.target = 'true';
+      row.scrollIntoView?.({ block: 'center' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [hasTarget, targetSegment]);
 
   const primaryLanguage: LanguageCode | null = info?.variants[0]?.language ?? sessionConfig?.notesLanguages[0] ?? null;
   // The two meeting languages (or one, if the pair is degenerate), plus any variant that already exists.
@@ -224,7 +243,7 @@ export function EndedView() {
       </div>
 
       {state.segments.length > 0 ? (
-        <details className="ended__transcript">
+        <details className="ended__transcript" ref={transcript}>
           <summary>
             <span>{copy.end.transcriptToggle}</span>
             <Icon name="chevron-down" size={18} />

@@ -6,6 +6,8 @@ import { MeetingProvider } from './meeting/meeting-context';
 import { RedirectIfAuthenticated, RequireAuth } from './auth/require-auth';
 import { createPairingApi, type PairingApi } from './net/pairing';
 import type { MeetingServices } from './state/services';
+import AccountPage from './meetings/AccountPage';
+import MeetingsPage from './meetings/MeetingsPage';
 import AppHomePage from './pages/AppHomePage';
 import AppLayout from './pages/app-layout';
 import LandingPage from './pages/LandingPage';
@@ -66,6 +68,8 @@ export function createAppRouter(opts: AppRouterOptions) {
           children: [
             { index: true, element: <AppHomePage /> },
             { path: 'new', element: <SetupPage /> },
+            { path: 'meetings', element: <MeetingsPage /> },
+            { path: 'account', element: <AccountPage /> },
             { path: 'pair', element: <PairPage api={pairing} /> },
             { path: 'meeting/:sessionId', element: <MeetingPage /> },
           ],

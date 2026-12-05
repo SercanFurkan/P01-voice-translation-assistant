@@ -246,3 +246,7 @@
     --topbar-h: 52px;
   }
 }
+
+.home__past-link {
+  margin-block-start: var(--space-4);
+}
