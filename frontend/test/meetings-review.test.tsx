@@ -85,6 +85,10 @@ describe('date filters use the local day', () => {
     expect(isValidDay('2026-02-28')).toBe(true);
     expect(isValidDay('2026-02-30')).toBe(false);
     expect(isValidDay('0999-01-01')).toBe(false);
+    expect(isValidDay('1000-06-01')).toBe(false);
+    expect(isValidDay('1001-01-01')).toBe(true);
+    expect(isValidDay('9998-12-31')).toBe(true);
+    expect(isValidDay('9999-01-01')).toBe(false);
     expect(isValidDay('2026-13-01')).toBe(false);
     expect(isValidDay('26-01-01')).toBe(false);
   });

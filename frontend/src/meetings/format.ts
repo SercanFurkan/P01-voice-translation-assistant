@@ -18,12 +18,13 @@ export function formatStarted(iso: string): string {
 /** Code points, the unit the server's 1–120 title rule counts in. */
 export const codePointLength = (text: string): number => Array.from(text).length;
 
-/** True for a real calendar date written YYYY-MM-DD with a year of 1000 or later (the server's rule). */
+/** True for a real calendar date written YYYY-MM-DD with a year of 1001 to 9998. */
 export function isValidDay(value: string): boolean {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (!m) return false;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
-  if (y < 1000) return false;
+  // 1001-9998 only: a local-day conversion to UTC can shift the year by one in either direction.
+  if (y < 1001 || y > 9998) return false;
   const date = new Date(Date.UTC(y, mo - 1, d));
   return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
 }
