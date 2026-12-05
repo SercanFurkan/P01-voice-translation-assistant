@@ -89,6 +89,8 @@ export const DEFAULT_BIDIRECTIONAL = true;
 export const DEFAULT_NOTES_LANGUAGE: LanguageCode = 'tr';
 /** "Both" = 2. */
 export const MAX_NOTES_LANGUAGES = 2;
+/** v3 (ARCHITECTURE §22.1): the primary target language plus at most 2 extra target languages. */
+export const MAX_TARGET_LANGUAGES = 3;
 
 /* ------------------------------------------------------------------ */
 /* 3. Audio format                                                     */
@@ -269,6 +271,11 @@ export interface SessionConfigInput {
   /** v3 only: per-session override of the server default (DIARIZATION). Ignored on v2 connections. */
   diarization?: boolean;
   /**
+   * v3 only (ARCHITECTURE §22.1): 0–2 extra target languages, distinct, none equal to the source or the target.
+   * Every final is translated into each of them (except into its own language). Ignored on v2 connections.
+   */
+  extraTargetLanguages?: LanguageCode[];
+  /**
    * The user confirmed that participants were told about the recording (ARCHITECTURE §16). Required when the server
    * runs with REQUIRE_CONSENT=true; otherwise optional and stored when valid.
    */
@@ -315,6 +322,8 @@ export interface SessionConfig {
   liveNotes: boolean;
   /** Effective diarization flag. Always set by the server; optional only for type compatibility. Absent = false. */
   diarization?: boolean;
+  /** v3 (ARCHITECTURE §22.1): extra target languages, config order. Present only when non-empty; absent = none. */
+  extraTargetLanguages?: LanguageCode[];
 }
 
 /**
@@ -362,6 +371,11 @@ export interface TranscriptSegment {
   finalizedAt: IsoDateString;
   /** v3: speaker as assigned when the segment became final (immutable). Resolve merges via Speaker.mergedInto. */
   speakerId?: SpeakerId;
+  /**
+   * v3 (ARCHITECTURE §22.1): translations into the extra target languages that apply to this segment (every extra
+   * language except the segment's own), in SessionConfig.extraTargetLanguages order. Absent when none applies.
+   */
+  extraTranslations?: SegmentTranslation[];
 }
 
 /** The currently open (not yet final) segment. */
@@ -508,6 +522,8 @@ export interface SessionEndMessage {
 export interface TranslationRetryMessage {
   type: 'translation.retry';
   segmentId: SegmentId;
+  /** v3 (ARCHITECTURE §22.1): an extra target language to retry. Absent = the primary translation. */
+  language?: LanguageCode;
 }
 
 /** App-level heartbeat (every 10 s). `t` = client Date.now(). */
@@ -638,6 +654,8 @@ export interface TranslationFailedMessage {
   type: 'translation.failed';
   segmentId: SegmentId;
   error: ErrorInfo;
+  /** v3 (ARCHITECTURE §22.1): the extra target language that failed. Absent = the primary translation (v2 stream). */
+  language?: LanguageCode;
 }
 
 /** Sent on connect and whenever any field changes. */
