@@ -1,4 +1,4 @@
-import type { AccountExportFile, AccountExportSession, AccountUsageRecord, IntegrationProvider } from '@p01/shared';
+import type { AccountExportFile, AccountExportSession, Bookmark, AccountUsageRecord, IntegrationProvider } from '@p01/shared';
 import type { GlossaryRepository } from '../glossary/repository';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
@@ -43,6 +43,8 @@ export interface AccountServiceDeps {
   usage?: { recordsOf(userId: string): AccountUsageRecord[]; forgetUser(userId: string): void };
   /** Glossaries of the account (ARCHITECTURE §22.2): exported, and deleted with the account. */
   glossaries?: Pick<GlossaryRepository, 'listOwnedBy' | 'deleteOwnedBy'>;
+  /** Bookmarks of the account's meetings for the export (§22.4); their deletion goes through MeetingDeletion. */
+  bookmarks?: { list(sessionId: string): Bookmark[] };
   /** Closes the user's WebSocket connections (code 1008). */
   closeUserSockets: (userId: string) => void;
   log: Logger;
@@ -172,7 +174,7 @@ export class AccountService {
         const view = await d.sessions.find(id);
         if (!view) continue; // deleted while the export runs
         const meta = d.repository.getMeta(id);
-        await out((count > 0 ? ',' : '') + JSON.stringify(toExportSession(view, meta?.title ?? null, meta?.customTitle ?? false)));
+        await out((count > 0 ? ',' : '') + JSON.stringify(toExportSession(view, meta?.title ?? null, meta?.customTitle ?? false, d.bookmarks?.list(id) ?? [])));
         count++;
       }
       // Glossaries are listed only when the account has some, so the file of an account without them is unchanged.
@@ -187,7 +189,7 @@ export class AccountService {
   }
 }
 
-function toExportSession(view: SessionView, title: string | null, customTitle: boolean): AccountExportSession {
+function toExportSession(view: SessionView, title: string | null, customTitle: boolean, bookmarks: Bookmark[]): AccountExportSession {
   return {
     sessionId: view.sessionId,
     title,
@@ -204,5 +206,6 @@ function toExportSession(view: SessionView, title: string | null, customTitle: b
     notes: view.notes,
     finalNotes: view.finalNotes,
     liveNotes: view.liveNotes,
+    ...(bookmarks.length > 0 ? { bookmarks } : {}),
   };
 }

@@ -1,4 +1,5 @@
 import type {
+  Bookmark,
   GlossaryHit,
   LanguageCode,
   LiveNotesHealth,
@@ -57,6 +58,8 @@ export interface LiveNotesHost {
   persist(): Promise<void>;
   /** Glossary entries found in `texts`, limited to `language` (ARCHITECTURE §22.2). Absent = no glossary support. */
   glossaryHits?(texts: readonly string[], language: LanguageCode): GlossaryHit[];
+  /** The user's bookmarks at call time (ARCHITECTURE §22.4). Absent = none. */
+  bookmarks?(): Bookmark[];
   onHealth(health: LiveNotesHealth): void;
 }
 
@@ -161,6 +164,7 @@ export class LiveNotesScheduler {
       // The model only sees the uncovered tail (+ a little context): match against what it will read.
       const tail = segments.filter((s) => s.index >= Math.max(0, (previous?.coveredSegmentCount ?? 0) - LIVE_GLOSSARY_CONTEXT_LINES));
       const glossary = host.glossaryHits?.(tail.map((s) => s.text), language) ?? [];
+      const bookmarks = host.bookmarks?.() ?? [];
       return {
         sessionId: host.id,
         language,
@@ -170,6 +174,7 @@ export class LiveNotesScheduler {
         startedAt: host.startedAt.toISOString(),
         ...(speakers.length > 0 ? { speakers } : {}),
         ...(glossary.length > 0 ? { glossary } : {}),
+        ...(bookmarks.length > 0 ? { bookmarks } : {}),
       };
     };
     try {

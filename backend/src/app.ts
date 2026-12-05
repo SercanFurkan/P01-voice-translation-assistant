@@ -25,6 +25,8 @@ import { openDatabase } from './db/database';
 import { RetentionJob, type RetentionClock } from './meetings/retention';
 import { AccountService } from './meetings/account';
 import { MeetingDeletion } from './meetings/deletion';
+import { SqliteBookmarkRepository } from './bookmarks/repository';
+import { BookmarkService } from './bookmarks/service';
 import { SqliteGlossaryRepository } from './glossary/repository';
 import type { MeetingRepository } from './meetings/repository';
 import { MetricsRegistry } from './metrics/registry';
@@ -70,6 +72,8 @@ export interface CreateAppOptions {
   meetingsClock?: RetentionClock;
   /** Test-only clock of the usage ledger (fake UTC days). Never from env. */
   usageClock?: { now(): number };
+  /** Clock of the bookmark rate limit (tests). */
+  bookmarksNow?: () => number;
   /** Test-only price table of the usage ledger. Never from env. */
   usagePrices?: UsagePrices;
 }
@@ -123,6 +127,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   });
   const store = storage.store;
   const glossaries = new SqliteGlossaryRepository(db);
+  const bookmarks = new BookmarkService(new SqliteBookmarkRepository(db), options.bookmarksNow);
   const usage = new UsageLedger({
     db,
     log: log.child({ component: 'usage' }),
@@ -138,7 +143,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     ...(options.usagePrices ? { prices: options.usagePrices } : {}),
   });
   metrics.bind({ cost: () => usage.costSnapshot() });
-  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, glossaries, isDraining: () => health.draining, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
+  const sessions: SessionManager = new SessionManager({ config, services, log, store, usage, metrics, glossaries, bookmarks, isDraining: () => health.draining, ...(options.usageClock ? { now: () => options.usageClock!.now() } : {}), onPrimaryNotesReady: (event) => share.onPrimaryNotesReady(event) });
   const exports = new ExportService({
     log,
     pdfRenderTimeoutMs: config.pdfRenderTimeoutMs,
@@ -190,6 +195,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     emailLog: share.emailLog,
     share,
     exportCache: exports.cache,
+    bookmarks,
     log: log.child({ component: 'meetings' }),
   });
   const accounts = meetings
@@ -201,6 +207,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
         integrations,
         usage,
         glossaries,
+        bookmarks,
         closeUserSockets: (userId) => void gateway.closeUser(userId, 'account deleted'),
         log: log.child({ component: 'account' }),
       })
@@ -220,7 +227,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
       });
     }
   }
-  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, glossaries, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
+  const context: AppContext = { config, services, log, sessions, store, exports, meetings, meetingDeletion, accounts, glossaries, bookmarks, auth, integrations, share, metrics, health, usage, startedAtMs: Date.now() };
   const router = new Router();
   registerRoutes(router);
   const securityHeaders = buildSecurityHeaders(config);

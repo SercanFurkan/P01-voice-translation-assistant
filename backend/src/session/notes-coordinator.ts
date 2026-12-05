@@ -1,4 +1,5 @@
 import type {
+  Bookmark,
   ErrorInfo,
   GlossaryHit,
   LanguageCode,
@@ -39,6 +40,8 @@ export interface NotesHost {
   persistLive(): Promise<void>;
   /** Glossary entries found in `texts`, limited to `language` (ARCHITECTURE §22.2). Absent = no glossary support. */
   glossaryHits?(texts: readonly string[], language: LanguageCode): GlossaryHit[];
+  /** The user's bookmarks at call time (ARCHITECTURE §22.4). Absent = none. */
+  bookmarks?(): Bookmark[];
 }
 
 export interface NotesCoordinatorDeps {
@@ -268,6 +271,7 @@ export class NotesCoordinator {
     // Segments carry root speaker ids; without any known speaker the request is the same as for a session without them.
     const { segments, speakers } = attributeSegments(host.speakers(), stored);
     const glossary = host.glossaryHits?.(segments.map((s) => s.text), language) ?? [];
+    const bookmarks = host.bookmarks?.() ?? [];
     const outcome = await runNotesCall(
       (options) =>
         services.notes.generate(
@@ -280,6 +284,7 @@ export class NotesCoordinator {
             endedAt: (host.endedAt() ?? new Date()).toISOString(),
             ...(speakers.length > 0 ? { speakers } : {}),
             ...(glossary.length > 0 ? { glossary } : {}),
+            ...(bookmarks.length > 0 ? { bookmarks } : {}),
           },
           options,
         ),

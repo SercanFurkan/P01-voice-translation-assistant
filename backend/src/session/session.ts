@@ -5,6 +5,8 @@ import {
   type NotesUsage,
   type ConsentRecord,
   type ErrorInfo,
+  BOOKMARK_DEFAULT_LEAD_MS,
+  type Bookmark,
   type Glossary,
   type GlossaryHit,
   type LiveNotesHealth,
@@ -42,6 +44,8 @@ import type { UsageLedger, UsageMeter } from '../usage/ledger';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
 import type { GlossaryRepository } from '../glossary/repository';
 import { GlossaryMatcher, matcherFor } from '../glossary/matcher';
+import { BookmarkService, type BookmarkResult, type Timeline } from '../bookmarks/service';
+import { MemoryBookmarkRepository } from '../bookmarks/repository';
 import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
 import { attributeSource } from '../speakers/source-attributor';
 import { channelFor, LocalUserTracker } from '../speakers/local-user';
@@ -70,6 +74,8 @@ export interface SessionDeps {
   metrics?: MetricsSink;
   /** Glossaries of the database (ARCHITECTURE §22.2): read after the meeting by the notes calls. Absent in unit tests. */
   glossaries?: Pick<GlossaryRepository, 'get'>;
+  /** Bookmark rules and storage (ARCHITECTURE §22.4). Absent in unit tests: an in-memory service is used. */
+  bookmarks?: BookmarkService;
   /** Primary final notes ready: `view` builds the session view lazily. Errors are logged, never thrown into the session. */
   onPrimaryNotesReady?: (event: { sessionId: string; ownerId: string | null; notes: MeetingNotes; view: () => SessionView }) => void;
   /** Override the end-flow time limits (tests). */
@@ -180,6 +186,8 @@ export class Session {
 
   /** Speakers of this session (labels bound per STT stream, names, merges). */
   readonly speakers: SpeakerRegistry;
+  /** The bookmark service of this session (the shared one, or an in-memory one in unit tests). */
+  private readonly bookmarks: BookmarkService;
   /** Matcher of the glossary snapshot taken at start (§22.2); null without a glossary. */
   private liveMatcher: GlossaryMatcher | null = null;
   /** Stored glossary as read after the meeting, cached per `updatedAt`. */
@@ -228,6 +236,7 @@ export class Session {
     restore?: SessionView,
   ) {
     this.id = restore?.sessionId ?? randomUUID();
+    this.bookmarks = deps.bookmarks ?? new BookmarkService(new MemoryBookmarkRepository());
     this.startedAt = restore ? new Date(restore.startedAt) : new Date();
     this.config = restore ? restore.config : resolveConfig(input, deps.config);
     this.sink = sink;
@@ -254,6 +263,7 @@ export class Session {
         persist: () => this.persistNotes(),
         persistLive: () => this.persistLiveNotes(),
         glossaryHits: (texts, language) => this.glossaryHits(texts, language),
+        bookmarks: () => this.bookmarks.list(this.id),
       },
       services: deps.services,
       appConfig: deps.config,
@@ -281,6 +291,7 @@ export class Session {
               accept: (n) => this.notes.acceptLive(n),
               persist: () => this.notes.persistLive(),
               glossaryHits: (texts, language) => this.glossaryHits(texts, language),
+              bookmarks: () => this.bookmarks.list(this.id),
               onHealth: (h) => {
                 this.liveNotesHealth = h;
                 if (this.announced) this.sendStatus();
@@ -479,6 +490,7 @@ export class Session {
     if (previous && previous !== sink) previous.close(1000, 'replaced by a new connection');
     const wasDetached = this.state === 'detached';
     if (wasDetached) this.state = 'active';
+    const bookmarksNow = this.bookmarks.list(this.id);
     this.send({
       type: 'session.snapshot',
       sessionId: this.id,
@@ -493,6 +505,7 @@ export class Session {
       services: this.deps.services.modes,
       downloads: downloadsFor(this.id),
       speakers: this.speakers.list(),
+      ...(bookmarksNow.length > 0 ? { bookmarks: bookmarksNow } : {}),
     });
     // After the snapshot, so the client sees "snapshot, status(reconnecting), status(connected)".
     if (wasDetached) this.supervisor?.resume();
@@ -706,6 +719,8 @@ export class Session {
     this.segmentsById.set(segment.id, segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
+    // A bookmark made a moment ago may sit next to this line: link it and tell the client again (§22.4).
+    for (const bookmark of this.bookmarks.linkLate(this.id, segment)) this.send({ type: 'moment.added', moment: bookmark });
 
     if (plan) this.enqueueTranslation(segment);
     for (const language of extraLanguages) this.enqueueExtraTranslation(segment, language);
@@ -815,6 +830,46 @@ export class Session {
     this.deps.metrics?.error(error.code);
     this.noteTranslationOutcome(error.code === 'TRANSLATION_REFUSED' ? 'neutral' : error.code === 'LLM_AUTH_FAILED' ? 'auth' : 'failure');
     this.send({ type: 'translation.failed', segmentId: segment.id, error });
+  }
+
+  /* ---- bookmarks (ARCHITECTURE §22.4) ---- */
+
+  listBookmarks(): Bookmark[] {
+    return this.bookmarks.list(this.id);
+  }
+
+  private get meetingOver(): boolean {
+    return this.state === 'ended' || this.state === 'failed';
+  }
+
+  /** Final segments and the largest allowed `atMs`: audio received while the meeting runs, its duration afterwards. */
+  private bookmarkTimeline(): Timeline {
+    return { segments: this.segments, limitMs: this.meetingOver ? this.view().durationMs : this.audioMsReceived };
+  }
+
+  private announceBookmark(result: BookmarkResult): BookmarkResult {
+    if (result.ok) this.send({ type: 'moment.added', moment: result.bookmark });
+    return result;
+  }
+
+  /**
+   * `moment.mark` and POST /bookmarks. Idempotent by `clientId`. Without `atMs` the default is the audio received minus
+   * BOOKMARK_DEFAULT_LEAD_MS; after the meeting `atMs` is required. The answer is `moment.added` (also for a repeat).
+   */
+  markBookmark(input: { clientId: string; atMs?: number; note: string | null }): BookmarkResult {
+    if (input.atMs === undefined && this.meetingOver) {
+      return { ok: false, code: 'INVALID_MESSAGE', message: 'atMs is required after the meeting.' };
+    }
+    const atMs = input.atMs ?? Math.max(0, this.audioMsReceived - BOOKMARK_DEFAULT_LEAD_MS);
+    return this.announceBookmark(this.bookmarks.create(this.id, this.bookmarkTimeline(), { clientId: input.clientId, atMs, note: input.note }));
+  }
+
+  updateBookmark(id: string, patch: { note?: string | null; atMs?: number }): BookmarkResult {
+    return this.announceBookmark(this.bookmarks.update(this.id, id, this.bookmarkTimeline(), patch));
+  }
+
+  deleteBookmark(id: string): boolean {
+    return this.bookmarks.delete(this.id, id);
   }
 
   /* ---- glossary (ARCHITECTURE §22.2) ---- */

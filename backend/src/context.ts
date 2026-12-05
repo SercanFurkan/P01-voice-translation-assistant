@@ -3,6 +3,7 @@ import type { AuthService } from './auth/service';
 import type { AppConfig } from './config';
 import type { IntegrationService } from './integrations/service';
 import type { ExportService } from './export/service';
+import type { BookmarkService } from './bookmarks/service';
 import type { GlossaryRepository } from './glossary/repository';
 import type { Logger } from './log';
 import type { HealthProbe, MetricsSink, MetricsSource } from './metrics/types';
@@ -30,6 +31,8 @@ export interface AppContext {
   accounts: AccountService | null;
   /** Owner-scoped glossaries (§22.2). Always backed by the SQLite file, in both storage backends. */
   glossaries: GlossaryRepository;
+  /** Bookmarks of meetings (§22.4); SQLite in both storage backends. */
+  bookmarks: BookmarkService;
   /** Accounts, login sessions and extension credentials (§14). */
   auth: AuthService;
   /** OAuth integrations and export jobs (§18). */

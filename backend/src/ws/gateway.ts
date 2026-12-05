@@ -330,6 +330,17 @@ class Connection implements ClientSink {
         return;
       }
 
+      case 'moment.mark': {
+        if (!this.session) {
+          this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
+          return;
+        }
+        // The answer is the `moment.added` the session sends itself (also for a repeated clientId).
+        const result = this.session.markBookmark({ clientId: msg.clientId, ...(msg.atMs !== undefined ? { atMs: msg.atMs } : {}), note: msg.note ?? null });
+        if (!result.ok) this.sendError(errorInfo(result.code, result.message, result.code === 'RATE_LIMITED' && result.retryable), false);
+        return;
+      }
+
       case 'translation.retry': {
         if (!this.session) {
           this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);

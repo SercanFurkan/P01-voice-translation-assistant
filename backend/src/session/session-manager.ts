@@ -3,6 +3,7 @@ import type { ConsentRecord, Glossary, LanguageCode, SessionConfigInput, Session
 import type { AppConfig } from '../config';
 import { AppError } from '../errors';
 import type { Logger } from '../log';
+import type { BookmarkService } from '../bookmarks/service';
 import type { GlossaryRepository } from '../glossary/repository';
 import type { SessionStore } from '../storage/session-store';
 import type { MetricsSink } from '../metrics/types';
@@ -25,6 +26,8 @@ export interface SessionManagerDeps {
   metrics?: MetricsSink;
   /** Glossaries of the database (ARCHITECTURE §22.2): `session.start` validates `config.glossaryId` against them. */
   glossaries?: Pick<GlossaryRepository, 'get'>;
+  /** Bookmark rules and storage (§22.4); handed to every session. */
+  bookmarks?: BookmarkService;
   /** True once the process drains (SIGTERM): no new sessions. */
   isDraining?: () => boolean;
   /** Clock for retryAfterMs (tests). Default Date.now. */

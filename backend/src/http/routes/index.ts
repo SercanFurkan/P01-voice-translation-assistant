@@ -14,6 +14,7 @@ import { registerIntegrationRoutes } from './integrations';
 import { registerExportJobRoutes } from './export-jobs';
 import { registerDestinationRoutes } from './destinations';
 import { registerShareRoutes } from './share';
+import { registerBookmarkRoutes } from './bookmarks';
 import { registerEmailRoutes } from './email';
 import { registerGlossaryRoutes } from './glossaries';
 
@@ -36,4 +37,5 @@ export function registerRoutes(router: Router): void {
   registerShareRoutes(router);
   registerEmailRoutes(router);
   registerGlossaryRoutes(router);
+  registerBookmarkRoutes(router);
 }

@@ -9,6 +9,7 @@ import {
   type LanguageCode,
   type ProtocolVersion,
 } from '@p01/shared';
+import { isBookmarkClientId, isBookmarkTime, parseBookmarkNote } from '../bookmarks/service';
 import { errorInfo } from '../errors';
 import { isValidConsent } from '../consent/notices';
 import { resolveNotesLanguages } from '../session/notes-languages';
@@ -57,6 +58,7 @@ function isShortString(v: unknown): v is string {
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
  *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
  *  - audio.levels on a v2 connection or with a bad shape -> non-fatal INVALID_MESSAGE (§17.7)
+ *  - moment.mark on a v2 connection, with a bad clientId, atMs or note -> non-fatal INVALID_MESSAGE (§22.4)
  *  - session.start config.glossaryId that is not a non-empty string (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE
  *    (an unknown or foreign id is checked by the session manager: fatal NOT_FOUND, §22.2)
  *  - session.start config.extraTargetLanguages not an array of strings (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE;
@@ -128,6 +130,24 @@ export function parseClientMessage(text: string, version: ProtocolVersion = 2): 
       return {
         ok: true,
         message: { type: 'audio.levels', fromMs: raw.fromMs as number, frameMs: 100, mic: raw.mic as number[], tab: raw.tab as number[] },
+      };
+    }
+
+    case 'moment.mark': {
+      // v3 only: on a v2 connection it is as unknown as any other v3 type.
+      if (version !== 3) return fail('INVALID_MESSAGE', 'Unknown message type.');
+      if (!isBookmarkClientId(raw.clientId)) return fail('INVALID_MESSAGE', 'moment.mark.clientId must be 1 to 64 characters of A-Z, a-z, 0-9, _ and -.');
+      if (raw.atMs !== undefined && !isBookmarkTime(raw.atMs)) return fail('INVALID_MESSAGE', 'moment.mark.atMs must be an integer >= 0.');
+      const note = parseBookmarkNote(raw.note);
+      if (!note.ok) return fail('INVALID_MESSAGE', `moment.mark.${note.message}`);
+      return {
+        ok: true,
+        message: {
+          type: 'moment.mark',
+          clientId: raw.clientId,
+          ...(raw.atMs !== undefined ? { atMs: raw.atMs } : {}),
+          ...(note.value !== null ? { note: note.value } : {}),
+        },
       };
     }
 
