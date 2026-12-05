@@ -16,6 +16,7 @@ import type {
   TranslationResult,
   Translator,
 } from '@p01/shared';
+import { BookmarkService } from '../../src/bookmarks/service';
 import { parseConfig } from '../../src/config';
 import { silentLogger, type Logger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
@@ -203,6 +204,8 @@ export async function openHarness(
     supervisor?: SessionDeps['supervisor'];
     /** A glossary the session starts with (ARCHITECTURE §22.2); later edits go through `Harness.glossaries`. */
     glossary?: Glossary;
+    /** Bookmark service with a test clock (ARCHITECTURE §22.4). Default: an in-memory one with the real clock. */
+    bookmarks?: BookmarkService;
   } = {},
 ): Promise<Harness> {
   const stt = opts.stt ?? new FakeStt();
@@ -214,7 +217,7 @@ export async function openHarness(
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new FileSessionStore(config.dataDir, opts.log ?? silentLogger);
   const glossaries = new Map<string, Glossary>(opts.glossary ? [[opts.glossary.id, opts.glossary]] : []);
-  const deps: SessionDeps = { glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
+  const deps: SessionDeps = { ...(opts.bookmarks ? { bookmarks: opts.bookmarks } : {}), glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.glossary ? { glossaryId: opts.glossary.id } : {}), ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },
