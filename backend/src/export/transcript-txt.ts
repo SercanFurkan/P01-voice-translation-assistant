@@ -1,6 +1,6 @@
 import type { SessionView } from '../session/view';
 import { activeSpeakers, speakerIndex } from '../speakers/resolve';
-import { formatClock, formatDateTime, languagePair, singleLine, translationLine, type RenderOptions } from './format';
+import { extraTranslationLines, formatClock, formatDateTime, languagePair, singleLine, translationLine, type RenderOptions } from './format';
 import { renderNotesText } from './notes-md';
 
 /**
@@ -27,6 +27,7 @@ export function renderTranscriptText(view: SessionView, options: RenderOptions =
     out.push(`${stamp}${who === undefined ? '' : `${singleLine(who)} `}(${s.language ?? 'unknown'}) ${singleLine(s.text)}`);
     const t = translationLine(s);
     if (t) out.push(`${' '.repeat(stamp.length)}(${t.language}) ${t.text}`);
+    for (const x of extraTranslationLines(s)) out.push(`${' '.repeat(stamp.length)}(${x.language}) ${x.text}`);
   }
   return out.join('\n').trimEnd() + '\n';
 }

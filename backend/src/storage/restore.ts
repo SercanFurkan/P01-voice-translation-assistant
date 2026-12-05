@@ -1,4 +1,4 @@
-import type { ConsentRecord, MeetingNotes, NotesInfo, SessionConfig, SessionId, SessionState, TranscriptSegment } from '@p01/shared';
+import type { ConsentRecord, MeetingNotes, NotesInfo, SegmentTranslation, SessionConfig, SessionId, SessionState, TranscriptSegment } from '@p01/shared';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
 import { SpeakerRegistry } from '../speakers/registry';
@@ -12,16 +12,18 @@ import { INTERRUPTED_NOTES_ERROR } from './legacy';
 /** Order segments by index and turn translations that never finished into `failed`. Mutates and returns `segments`. */
 export function normalizeSegments(segments: TranscriptSegment[]): TranscriptSegment[] {
   segments.sort((a, b) => a.index - b.index);
+  const interrupted = (language: SegmentTranslation['language']): SegmentTranslation => ({
+    status: 'failed',
+    language,
+    text: null,
+    error: { code: 'TRANSLATION_FAILED', message: 'Translation was interrupted.', retryable: false },
+  });
   for (const s of segments) {
     const st = s.translation?.status;
-    if (s.translation && (st === 'pending' || st === 'streaming')) {
-      s.translation = {
-        status: 'failed',
-        language: s.translation.language,
-        text: null,
-        error: { code: 'TRANSLATION_FAILED', message: 'Translation was interrupted.', retryable: false },
-      };
-    }
+    if (s.translation && (st === 'pending' || st === 'streaming')) s.translation = interrupted(s.translation.language);
+    // Extra target languages (§22.1) follow the same rule.
+    s.extraTranslations = s.extraTranslations?.map((t) => (t.status === 'pending' || t.status === 'streaming' ? interrupted(t.language) : t));
+    if (s.extraTranslations === undefined) delete s.extraTranslations;
   }
   return segments;
 }

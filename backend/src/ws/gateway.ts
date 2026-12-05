@@ -9,6 +9,7 @@ import {
   type ErrorCode,
   type ErrorInfo,
   type ProtocolVersion,
+  type SessionConfig,
   type ServerMessageV3,
 } from '@p01/shared';
 import { AuthError } from '../auth/service';
@@ -208,10 +209,23 @@ class Connection implements ClientSink {
 
   /* ---- ClientSink ---- */
 
+  /** The session's v3 config as last announced (session.started / session.snapshot), for the v2 projection. */
+  private fullConfig: SessionConfig | undefined;
+
   send(message: ServerMessageV3): void {
     if (this.ws.readyState !== this.ws.OPEN) return;
     // v2 sockets get the whitelist projection (ARCHITECTURE §17.1); v3 sockets get the message unchanged.
-    const out = this.version === 3 ? message : toV2(message);
+    // The projection needs the session's v3 config (extra languages). `this.session` is set only after start/resume
+    // returned, but the first message (session.started / session.snapshot) is sent while they run: it carries the config itself.
+    if (message.type === 'session.started' || message.type === 'session.snapshot') this.fullConfig = message.config;
+    const config = this.fullConfig ?? this.session?.config;
+    const out =
+      this.version === 3
+        ? message
+        : toV2(message, {
+            extraLanguages: config?.extraTargetLanguages ?? [],
+            ...(config?.notesLanguages[0] !== undefined ? { primaryNotesLanguage: config.notesLanguages[0] } : {}),
+          });
     if (out === null) return;
     this.ws.send(JSON.stringify(out));
   }
@@ -330,12 +344,23 @@ class Connection implements ClientSink {
         return;
       }
 
+      case 'moment.mark': {
+        if (!this.session) {
+          this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
+          return;
+        }
+        // The answer is the `moment.added` the session sends itself (also for a repeated clientId).
+        const result = this.session.markBookmark({ clientId: msg.clientId, ...(msg.atMs !== undefined ? { atMs: msg.atMs } : {}), note: msg.note ?? null });
+        if (!result.ok) this.sendError(errorInfo(result.code, result.message, result.code === 'RATE_LIMITED' && result.retryable), false);
+        return;
+      }
+
       case 'translation.retry': {
         if (!this.session) {
           this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
           return;
         }
-        const result = this.session.retryTranslation(msg.segmentId);
+        const result = this.session.retryTranslation(msg.segmentId, msg.language);
         if (!result.ok) this.sendError(result.error, false);
         return;
       }

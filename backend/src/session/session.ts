@@ -5,6 +5,10 @@ import {
   type NotesUsage,
   type ConsentRecord,
   type ErrorInfo,
+  BOOKMARK_DEFAULT_LEAD_MS,
+  type Bookmark,
+  type Glossary,
+  type GlossaryHit,
   type LiveNotesHealth,
   type MeetingNotes,
   type NotesInfo,
@@ -19,6 +23,7 @@ import {
   type SpeechServices,
   type SegmentId,
   type SegmentSource,
+  type SegmentTranslation,
   type SessionEndedMessage,
   type Speaker,
   type SpeakerId,
@@ -37,6 +42,10 @@ import type { MetricsSink } from '../metrics/types';
 import { estimateTokens, estimateTranslationUsage } from '../usage/prices';
 import type { UsageLedger, UsageMeter } from '../usage/ledger';
 import { renderNotesDocument, selectNotes } from '../export/notes-md';
+import type { GlossaryRepository } from '../glossary/repository';
+import { GlossaryMatcher, matcherFor } from '../glossary/matcher';
+import { BookmarkService, type BookmarkResult, type Timeline } from '../bookmarks/service';
+import { MemoryBookmarkRepository } from '../bookmarks/repository';
 import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
 import { attributeSource } from '../speakers/source-attributor';
 import { channelFor, LocalUserTracker } from '../speakers/local-user';
@@ -49,7 +58,7 @@ import { NotesUsageTotals } from './notes-call';
 import { LiveNotesScheduler, type Clock } from './live-notes-scheduler';
 import { resolveNotesLanguages } from './notes-languages';
 import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
-import { planTranslation } from './translation-direction';
+import { checkExtraTargetLanguages, extraLanguagesFor, planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
 import type { ClientSink } from './types';
 import type { SessionView } from './view';
@@ -63,12 +72,18 @@ export interface SessionDeps {
   usage?: UsageLedger;
   /** Counters (ARCHITECTURE §21.9). Absent in unit tests. */
   metrics?: MetricsSink;
+  /** Glossaries of the database (ARCHITECTURE §22.2): read after the meeting by the notes calls. Absent in unit tests. */
+  glossaries?: Pick<GlossaryRepository, 'get'>;
+  /** Bookmark rules and storage (ARCHITECTURE §22.4). Absent in unit tests: an in-memory service is used. */
+  bookmarks?: BookmarkService;
   /** Primary final notes ready: `view` builds the session view lazily. Errors are logged, never thrown into the session. */
   onPrimaryNotesReady?: (event: { sessionId: string; ownerId: string | null; notes: MeetingNotes; view: () => SessionView }) => void;
   /** Override the end-flow time limits (tests). */
   timeouts?: Partial<{
     sttEndMs: number;
     translationDrainMs: number;
+    /** Grace for extra-language translations after the primaries drained (default EXTRA_DRAIN_GRACE_MS). */
+    extraDrainMs: number;
     /** Auto-end after this many ms (default MAX_SESSION_MINUTES). */
     maxDurationMs: number;
     /** A partial must stay unchanged this long before it is translated as a draft (default 700). */
@@ -85,6 +100,8 @@ export const TRANSLATION_CONTEXT_LINES = 3;
 export const STT_END_TIMEOUT_MS = 3000;
 /** Max wait for in-flight translations when ending. */
 export const TRANSLATION_DRAIN_TIMEOUT_MS = 5000;
+/** Extra-language translations get this much extra time after the primaries are done (ARCHITECTURE §22.1). */
+export const EXTRA_DRAIN_GRACE_MS = 1500;
 
 /** TRANSLATE_PARTIALS: minimum words before a partial is worth a draft translation. */
 export const DRAFT_MIN_WORDS = 6;
@@ -108,7 +125,9 @@ export function resolveConfig(
   input: SessionConfigInput,
   flags: { translatePartials: boolean; liveNotes: boolean; diarization: boolean },
 ): SessionConfig {
-  const notes = resolveNotesLanguages(input.notesLanguages, input);
+  const extra = checkExtraTargetLanguages(input.extraTargetLanguages, input.sourceLanguage, input.targetLanguage);
+  if (!extra.ok) throw new AppError('UNSUPPORTED_LANGUAGE', extra.reason);
+  const notes = resolveNotesLanguages(input.notesLanguages, input, extra.languages);
   if (!notes.ok) throw new AppError('UNSUPPORTED_LANGUAGE', notes.reason);
   return {
     sourceLanguage: input.sourceLanguage,
@@ -120,6 +139,9 @@ export function resolveConfig(
     liveNotes: flags.liveNotes,
     // The per-session value only exists on v3 (the parser drops it on v2); otherwise the server default applies.
     diarization: input.diarization ?? flags.diarization,
+    // Present only when there are extras (§22.1), so configs of sessions without them stay as they were.
+    ...(extra.languages.length > 0 ? { extraTargetLanguages: extra.languages } : {}),
+    ...(input.glossaryId !== undefined ? { glossaryId: input.glossaryId } : {}),
   };
 }
 
@@ -168,6 +190,12 @@ export class Session {
 
   /** Speakers of this session (labels bound per STT stream, names, merges). */
   readonly speakers: SpeakerRegistry;
+  /** The bookmark service of this session (the shared one, or an in-memory one in unit tests). */
+  private readonly bookmarks: BookmarkService;
+  /** Matcher of the glossary snapshot taken at start (§22.2); null without a glossary. */
+  private liveMatcher: GlossaryMatcher | null = null;
+  /** Stored glossary as read after the meeting, cached per `updatedAt`. */
+  private storedMatcher: { updatedAt: string; matcher: GlossaryMatcher | null } | null = null;
   /** audio.levels hint (§17.7): memory only, never stored or logged. */
   private readonly levels = new LevelTimeline();
   private readonly localUser = new LocalUserTracker();
@@ -212,6 +240,7 @@ export class Session {
     restore?: SessionView,
   ) {
     this.id = restore?.sessionId ?? randomUUID();
+    this.bookmarks = deps.bookmarks ?? new BookmarkService(new MemoryBookmarkRepository());
     this.startedAt = restore ? new Date(restore.startedAt) : new Date();
     this.config = restore ? restore.config : resolveConfig(input, deps.config);
     this.sink = sink;
@@ -237,6 +266,8 @@ export class Session {
         send: (m) => this.send(m),
         persist: () => this.persistNotes(),
         persistLive: () => this.persistLiveNotes(),
+        glossaryHits: (texts, language) => this.glossaryHits(texts, language),
+        bookmarks: () => this.bookmarks.list(this.id),
       },
       services: deps.services,
       appConfig: deps.config,
@@ -263,6 +294,8 @@ export class Session {
               previous: () => this.notes.liveNotes(),
               accept: (n) => this.notes.acceptLive(n),
               persist: () => this.notes.persistLive(),
+              glossaryHits: (texts, language) => this.glossaryHits(texts, language),
+              bookmarks: () => this.bookmarks.list(this.id),
               onHealth: (h) => {
                 this.liveNotesHealth = h;
                 if (this.announced) this.sendStatus();
@@ -353,7 +386,11 @@ export class Session {
     const hints = this.config.bidirectional
       ? [this.config.sourceLanguage, this.config.targetLanguage]
       : [this.config.sourceLanguage];
+    // Glossary terms help the speech service with names and jargon; the key is absent without a glossary.
+    const terms = this.liveMatcher?.terms() ?? [];
+    const termOptions = terms.length > 0 ? { terms } : {};
     const baseOptions = {
+      ...termOptions,
       languageHints: hints,
       audio: AUDIO_FORMAT,
       maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
@@ -379,6 +416,7 @@ export class Session {
         audio: AUDIO_FORMAT,
         maxEndpointDelayMs: config.sttMaxEndpointDelayMs,
         clientReferenceId: this.id,
+        ...termOptions,
         // Only present when on, so the options (and the provider's start message) stay as before otherwise.
         ...(diarization ? { diarization: true } : {}),
       },
@@ -461,6 +499,7 @@ export class Session {
     if (previous && previous !== sink) previous.close(1000, 'replaced by a new connection');
     const wasDetached = this.state === 'detached';
     if (wasDetached) this.state = 'active';
+    const bookmarksNow = this.bookmarks.list(this.id);
     this.send({
       type: 'session.snapshot',
       sessionId: this.id,
@@ -475,6 +514,7 @@ export class Session {
       services: this.deps.services.modes,
       downloads: downloadsFor(this.id),
       speakers: this.speakers.list(),
+      ...(bookmarksNow.length > 0 ? { bookmarks: bookmarksNow } : {}),
     });
     // After the snapshot, so the client sees "snapshot, status(reconnecting), status(connected)".
     if (wasDetached) this.supervisor?.resume();
@@ -604,6 +644,7 @@ export class Session {
           sourceLanguage: plan.sourceLanguage,
           targetLanguage: plan.targetLanguage,
           context,
+          ...this.glossaryFields(partial.text, context, plan.targetLanguage),
         },
         { signal, onUsage: (u) => void (reported = u) },
       );
@@ -679,12 +720,19 @@ export class Session {
       finalizedAt: new Date().toISOString(),
       ...(speakerId !== undefined ? { speakerId } : {}),
     };
+    const extraLanguages = extraLanguagesFor(event.language, this.config);
+    if (extraLanguages.length > 0) {
+      segment.extraTranslations = extraLanguages.map((language) => ({ status: 'pending', language, text: null }));
+    }
     this.segments.push(segment);
     this.segmentsById.set(segment.id, segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
+    // A bookmark made a moment ago may sit next to this line: link it and tell the client again (§22.4).
+    for (const bookmark of this.bookmarks.linkLate(this.id, segment)) this.send({ type: 'moment.added', moment: bookmark });
 
     if (plan) this.enqueueTranslation(segment);
+    for (const language of extraLanguages) this.enqueueExtraTranslation(segment, language);
   }
 
   /** True once levels arrived on a session that captures both the mic and the tab. */
@@ -736,6 +784,7 @@ export class Session {
           sourceLanguage: plan.sourceLanguage,
           targetLanguage: plan.targetLanguage,
           context,
+          ...this.glossaryFields(segment.text, context, plan.targetLanguage),
         },
         {
           signal,
@@ -792,6 +841,145 @@ export class Session {
     this.send({ type: 'translation.failed', segmentId: segment.id, error });
   }
 
+  /* ---- bookmarks (ARCHITECTURE §22.4) ---- */
+
+  listBookmarks(): Bookmark[] {
+    return this.bookmarks.list(this.id);
+  }
+
+  private get meetingOver(): boolean {
+    return this.state === 'ended' || this.state === 'failed';
+  }
+
+  /** Final segments and the largest allowed `atMs`: audio received while the meeting runs, its duration afterwards. */
+  private bookmarkTimeline(): Timeline {
+    return { segments: this.segments, limitMs: this.meetingOver ? this.view().durationMs : this.audioMsReceived };
+  }
+
+  private announceBookmark(result: BookmarkResult): BookmarkResult {
+    if (result.ok) this.send({ type: 'moment.added', moment: result.bookmark });
+    return result;
+  }
+
+  /**
+   * `moment.mark` and POST /bookmarks. Idempotent by `clientId`. Without `atMs` the default is the audio received minus
+   * BOOKMARK_DEFAULT_LEAD_MS; after the meeting `atMs` is required. The answer is `moment.added` (also for a repeat).
+   */
+  markBookmark(input: { clientId: string; atMs?: number; note: string | null }): BookmarkResult {
+    if (input.atMs === undefined && this.meetingOver) {
+      return { ok: false, code: 'INVALID_MESSAGE', message: 'atMs is required after the meeting.' };
+    }
+    const atMs = input.atMs ?? Math.max(0, this.audioMsReceived - BOOKMARK_DEFAULT_LEAD_MS);
+    return this.announceBookmark(this.bookmarks.create(this.id, this.bookmarkTimeline(), { clientId: input.clientId, atMs, note: input.note }));
+  }
+
+  updateBookmark(id: string, patch: { note?: string | null; atMs?: number }): BookmarkResult {
+    return this.announceBookmark(this.bookmarks.update(this.id, id, this.bookmarkTimeline(), patch));
+  }
+
+  deleteBookmark(id: string): boolean {
+    return this.bookmarks.delete(this.id, id);
+  }
+
+  /* ---- glossary (ARCHITECTURE §22.2) ---- */
+
+  /** Called once by the manager after it validated `config.glossaryId`: the glossary as it is when the meeting starts. */
+  setGlossary(glossary: Glossary | null): void {
+    this.liveMatcher = matcherFor(glossary);
+  }
+
+  /** The matcher to use now: the start snapshot while the meeting runs, the stored version for notes after it. */
+  private currentMatcher(): GlossaryMatcher | null {
+    const id = this.config.glossaryId;
+    if (id === undefined) return null;
+    if (this.state === 'active' || this.state === 'detached') return this.liveMatcher;
+    const stored = this.deps.glossaries?.get(id) ?? null;
+    if (stored && stored.ownerId !== null && stored.ownerId !== this.ownerId) return null; // never use someone else's
+    if (!stored) return this.state === 'ending' ? this.liveMatcher : null;
+    if (this.storedMatcher?.updatedAt !== stored.updatedAt) this.storedMatcher = { updatedAt: stored.updatedAt, matcher: matcherFor(stored) };
+    return this.storedMatcher.matcher;
+  }
+
+  /** Glossary entries found in `texts`, limited to `language`. Empty without a glossary or a match. */
+  private glossaryHits(texts: readonly string[], language: LanguageCode): GlossaryHit[] {
+    return this.currentMatcher()?.match(texts, language) ?? [];
+  }
+
+  /** Request fields of the translator for the sentence and its context: `{glossary}` only when something matched. */
+  private glossaryFields(text: string, context: ReadonlyArray<{ text: string }>, target: LanguageCode): { glossary?: GlossaryHit[] } {
+    const hits = this.glossaryHits([text, ...context.map((c) => c.text)], target);
+    return hits.length > 0 ? { glossary: hits } : {};
+  }
+
+  /* ---- extra target languages (ARCHITECTURE §22.1): same segment, one job per language, always behind the primary ---- */
+
+  private extraEntry(segment: TranscriptSegment, language: LanguageCode): SegmentTranslation | undefined {
+    return segment.extraTranslations?.find((t) => t.language === language);
+  }
+
+  private setExtra(segment: TranscriptSegment, translation: SegmentTranslation): void {
+    const list = segment.extraTranslations ?? (segment.extraTranslations = []);
+    const at = list.findIndex((t) => t.language === translation.language);
+    if (at >= 0) list[at] = translation;
+    else list.push(translation);
+  }
+
+  private isExtraOpen(segment: TranscriptSegment, language: LanguageCode): boolean {
+    const st = this.extraEntry(segment, language)?.status;
+    return st === 'pending' || st === 'streaming';
+  }
+
+  private enqueueExtraTranslation(segment: TranscriptSegment, language: LanguageCode): void {
+    this.queue.enqueue((signal) => this.runExtraTranslation(segment, language, signal), 'extra');
+  }
+
+  private async runExtraTranslation(segment: TranscriptSegment, language: LanguageCode, signal: AbortSignal): Promise<void> {
+    if (!this.isExtraOpen(segment, language)) return;
+    const startedAt = Date.now();
+    let reported: NotesUsage | null = null;
+    const context = this.contextFor(segment);
+    const model = this.deps.services.translator.model;
+    try {
+      const result = await this.deps.services.translator.translate(
+        { segmentId: segment.id, text: segment.text, sourceLanguage: segment.language, targetLanguage: language, context, ...this.glossaryFields(segment.text, context, language) },
+        {
+          signal,
+          onUsage: (u) => void (reported = u),
+          onPartial: (textSoFar) => {
+            if (!this.isExtraOpen(segment, language) || textSoFar === '') return;
+            this.setExtra(segment, { status: 'streaming', language, text: textSoFar });
+            this.send({ type: 'translation.partial', segmentId: segment.id, language, text: textSoFar });
+          },
+        },
+      );
+      this.meter()?.addTranslation(model, reported, estimateTranslationUsage(segment.text, context.map((c) => c.text), result.text));
+      if (!this.isExtraOpen(segment, language)) return;
+      const translationMs = Date.now() - startedAt;
+      const pipelineMs = Math.max(0, Date.now() - this.startedAt.getTime() - segment.endMs);
+      this.deps.metrics?.translation(true);
+      const done: SegmentTranslation = { status: 'done', language, text: result.text };
+      this.setExtra(segment, done);
+      void this.deps.store.appendExtraTranslation(this.id, segment.id, structuredClone(done));
+      this.send({ type: 'translation.final', segmentId: segment.id, language, text: result.text, translationMs, pipelineMs });
+    } catch (err) {
+      this.meter()?.addTranslation(model, reported, estimateTranslationUsage(segment.text, context.map((c) => c.text), ''));
+      if (!this.isExtraOpen(segment, language)) return;
+      const error = toErrorInfo(err, 'TRANSLATION_FAILED', 'Translation failed.');
+      this.failExtraTranslation(segment, language, error);
+      this.log.warn('extra translation failed', { segmentId: segment.id, language, code: error.code });
+    }
+  }
+
+  /** Mark an open extra translation failed and tell the client. It never touches the primary health counters. */
+  private failExtraTranslation(segment: TranscriptSegment, language: LanguageCode, error: ErrorInfo): void {
+    const failed: SegmentTranslation = { status: 'failed', language, text: this.extraEntry(segment, language)?.text ?? null, error };
+    this.setExtra(segment, failed);
+    void this.deps.store.appendExtraTranslation(this.id, segment.id, structuredClone(failed));
+    this.deps.metrics?.translation(false);
+    this.deps.metrics?.error(error.code);
+    this.send({ type: 'translation.failed', segmentId: segment.id, error, language });
+  }
+
   private noteTranslationOutcome(outcome: 'success' | 'failure' | 'auth' | 'neutral'): void {
     const before = this.translationHealth;
     if (outcome === 'success') {
@@ -808,21 +996,26 @@ export class Session {
     if (this.translationHealth !== before) this.sendStatus();
   }
 
-  /** User clicked "retry" on a failed translation. */
-  retryTranslation(segmentId: SegmentId): RetryResult {
+  /** User clicked "retry" on a failed translation. `language` (v3) names an extra target language; absent = primary. */
+  retryTranslation(segmentId: SegmentId, language?: LanguageCode): RetryResult {
     const segment = this.segmentsById.get(segmentId);
     if (this.state !== 'active') {
       return { ok: false, error: errorInfo('INVALID_STATE', 'Translations can only be retried while the session is running.') };
     }
-    const tr = segment?.translation;
+    const tr = language === undefined ? segment?.translation : segment?.extraTranslations?.find((t) => t.language === language);
     if (!segment || !tr || tr.status !== 'failed') {
       return { ok: false, error: errorInfo('INVALID_STATE', 'Segment not found or its translation has not failed.') };
     }
     if (tr.error && !tr.error.retryable) {
       return { ok: false, error: errorInfo('INVALID_STATE', 'This translation failure is not retryable.') };
     }
-    segment.translation = { status: 'pending', language: tr.language, text: null };
-    this.enqueueTranslation(segment);
+    if (language === undefined) {
+      segment.translation = { status: 'pending', language: tr.language, text: null };
+      this.enqueueTranslation(segment);
+    } else {
+      this.setExtra(segment, { status: 'pending', language, text: null });
+      this.enqueueExtraTranslation(segment, language);
+    }
     return { ok: true };
   }
 
@@ -898,11 +1091,19 @@ export class Session {
     // 1. Flush the STT stream (its last finals still arrive through the normal handlers).
     await this.closeStream();
 
-    // 2. Let in-flight translations finish; fail the leftovers.
-    if (!(await this.queue.drain(this.deps.timeouts?.translationDrainMs ?? TRANSLATION_DRAIN_TIMEOUT_MS))) {
+    // 2. Let in-flight translations finish; fail the leftovers. Only the primaries get the full budget; the extras get a
+    // short grace after them, so a slow extra never delays the end of the meeting (and with it the notes) by seconds.
+    const primariesDone = await this.queue.drain(this.deps.timeouts?.translationDrainMs ?? TRANSLATION_DRAIN_TIMEOUT_MS, 'primary');
+    const allDone = primariesDone && (await this.queue.drain(this.deps.timeouts?.extraDrainMs ?? EXTRA_DRAIN_GRACE_MS));
+    if (!allDone) {
       for (const segment of this.segments) {
         if (this.isTranslationOpen(segment)) {
           this.failTranslation(segment, errorInfo('TRANSLATION_TIMEOUT', 'Translation did not finish before the meeting ended.', true));
+        }
+        for (const extra of segment.extraTranslations ?? []) {
+          if (this.isExtraOpen(segment, extra.language)) {
+            this.failExtraTranslation(segment, extra.language, errorInfo('TRANSLATION_TIMEOUT', 'Translation did not finish before the meeting ended.', true));
+          }
         }
       }
       this.queue.abortAll();

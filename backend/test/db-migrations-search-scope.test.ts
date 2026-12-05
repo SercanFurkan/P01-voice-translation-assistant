@@ -44,7 +44,7 @@ const ftsSessions = (db: DatabaseSync, expr: string): string[] =>
 describe('migration 007_search_scope', () => {
   it('re-tokens existing docs by owner and keeps every result per scope', () => {
     const db = legacyDb();
-    expect(migrate(db)).toEqual([7]);
+    expect(migrate(db, readMigrations().filter((m) => m.version <= 7))).toEqual([7]);
     const tokens = db.prepare('SELECT session_id AS s, scope_token AS t FROM search_docs ORDER BY id').all().map((r) => [r.s, r.t]);
     expect(tokens).toEqual([
       ['sess-ana', scopeTokenOf(ANA)],

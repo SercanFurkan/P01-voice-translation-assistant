@@ -43,6 +43,10 @@ export class Router {
     return this.add('DELETE', pattern, handler);
   }
 
+  put(pattern: string, handler: RouteHandler): this {
+    return this.add('PUT', pattern, handler);
+  }
+
   patch(pattern: string, handler: RouteHandler): this {
     return this.add('PATCH', pattern, handler);
   }

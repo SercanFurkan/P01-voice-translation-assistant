@@ -1,4 +1,5 @@
-import type { AccountExportFile, AccountExportSession, AccountUsageRecord, IntegrationProvider } from '@p01/shared';
+import type { AccountExportFile, AccountExportSession, Bookmark, AccountUsageRecord, IntegrationProvider } from '@p01/shared';
+import type { GlossaryRepository } from '../glossary/repository';
 import type { Logger } from '../log';
 import type { SessionView } from '../session/view';
 import type { MeetingDeletion } from './deletion';
@@ -40,6 +41,10 @@ export interface AccountServiceDeps {
   };
   /** Usage records of the account for the export (ARCHITECTURE §21.7). Absent: the export has no `usage` key. */
   usage?: { recordsOf(userId: string): AccountUsageRecord[]; forgetUser(userId: string): void };
+  /** Glossaries of the account (ARCHITECTURE §22.2): exported, and deleted with the account. */
+  glossaries?: Pick<GlossaryRepository, 'listOwnedBy' | 'deleteOwnedBy'>;
+  /** Bookmarks of the account's meetings for the export (§22.4); their deletion goes through MeetingDeletion. */
+  bookmarks?: { list(sessionId: string): Bookmark[] };
   /** Closes the user's WebSocket connections (code 1008). */
   closeUserSockets: (userId: string) => void;
   log: Logger;
@@ -97,6 +102,7 @@ export class AccountService {
       // Re-check right before the row goes: sockets that connected during the revocations are closed again.
       if (this.hasLiveMeeting(userId)) return { ok: false, reason: 'live_meeting' };
       d.closeUserSockets(userId);
+      d.glossaries?.deleteOwnedBy(userId);
       d.usage?.forgetUser(userId); // flush and anonymize the meters before the user row (and its foreign keys) go
       d.auth.deleteUser(userId);
       done = true;
@@ -168,10 +174,13 @@ export class AccountService {
         const view = await d.sessions.find(id);
         if (!view) continue; // deleted while the export runs
         const meta = d.repository.getMeta(id);
-        await out((count > 0 ? ',' : '') + JSON.stringify(toExportSession(view, meta?.title ?? null, meta?.customTitle ?? false)));
+        await out((count > 0 ? ',' : '') + JSON.stringify(toExportSession(view, meta?.title ?? null, meta?.customTitle ?? false, d.bookmarks?.list(id) ?? [])));
         count++;
       }
-      await out(d.usage ? `],"usage":${JSON.stringify(d.usage.recordsOf(userId))}}` : ']}');
+      // Glossaries are listed only when the account has some, so the file of an account without them is unchanged.
+      const glossaries = d.glossaries?.listOwnedBy(userId) ?? [];
+      const tail = [d.usage ? `"usage":${JSON.stringify(d.usage.recordsOf(userId))}` : null, glossaries.length > 0 ? `"glossaries":${JSON.stringify(glossaries)}` : null];
+      await out(`]${tail.filter((t) => t !== null).map((t) => `,${t}`).join('')}}`);
       d.log.info('account exported', { userId, sessions: count, bytes, durationMs: this.now() - started });
       return { sessions: count, bytes };
     } finally {
@@ -180,7 +189,7 @@ export class AccountService {
   }
 }
 
-function toExportSession(view: SessionView, title: string | null, customTitle: boolean): AccountExportSession {
+function toExportSession(view: SessionView, title: string | null, customTitle: boolean, bookmarks: Bookmark[]): AccountExportSession {
   return {
     sessionId: view.sessionId,
     title,
@@ -197,5 +206,6 @@ function toExportSession(view: SessionView, title: string | null, customTitle: b
     notes: view.notes,
     finalNotes: view.finalNotes,
     liveNotes: view.liveNotes,
+    ...(bookmarks.length > 0 ? { bookmarks } : {}),
   };
 }

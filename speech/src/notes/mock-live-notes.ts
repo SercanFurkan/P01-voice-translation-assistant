@@ -1,6 +1,7 @@
 import type { LiveNotesRequest, LiveNotesUpdater, MeetingNotes, MockFaults, NotesCallOptions } from '@p01/shared';
 import { SpeechError } from '../errors';
 import { notesAbortedError } from './abortable';
+import { withBookmarkMoments } from './bookmarks';
 import { buildAttribution, speakerNameOf } from './speakers';
 import { MOCK_NOTES_MODEL } from './mock-notes-generator';
 
@@ -45,6 +46,7 @@ export class MockLiveNotesUpdater implements LiveNotesUpdater {
     const firstName = attribution && first ? speakerNameOf(attribution, first.speakerId) : undefined;
     const lastName = attribution && last ? speakerNameOf(attribution, last.speakerId) : undefined;
     options.onUsage?.({ inputTokens: 0, outputTokens: 0 });
+    const moments = withBookmarkMoments(first ? [{ text: `[live] ${first.text}`, kind: 'key', atMs: first.startMs, sourceSegmentIds: [first.id] }] : [], request.bookmarks, segments);
     return {
       sessionId: request.sessionId,
       kind: 'live',
@@ -72,6 +74,7 @@ export class MockLiveNotesUpdater implements LiveNotesUpdater {
             ]
           : [],
       openQuestions: [],
+      ...(moments ? { moments } : {}),
       coveredSegmentCount: segments.length,
       generatedAt,
       model: this.model,

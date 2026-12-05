@@ -3537,3 +3537,150 @@ The runtime WebSocket and POST origin checks compare against the normalised list
   session. This is a monitoring artefact, not user-visible latency.
 - **(b) P14 covers `/0` only:** split full ranges such as `0.0.0.0/1` + `128.0.0.0/1` are not detected. Operators must
   list only their proxy addresses in `TRUST_PROXY`.
+
+## 22. Notes and languages: extra target languages, glossary, key moments, bookmarks (issue #10)
+
+Status: **designed 2026-12-05 (backend, branch `feat/10-notes-languages`).** Everything here is **additive in protocol v3**
+(§17.1): a v2 connection sees exactly today's stream (whitelist projection, §17.1, proved by a stream comparison test).
+Decisions and cost arithmetic: `DECISIONS.md` §2, §5 and §10. Out of scope: UI, listener links, changing languages
+mid-meeting, back-filling a new language, shared glossaries, audio clips.
+
+### 22.1 Extra target languages
+- **Shared.** `MAX_TARGET_LANGUAGES = 3` (primary target + at most 2 extras). `SessionConfigInput.extraTargetLanguages?:
+  LanguageCode[]` (v3 only, ignored on v2 like `diarization`). `SessionConfig.extraTargetLanguages?: LanguageCode[]`
+  (present only when non-empty; absent = none, so stored configs and v2 stay unchanged). `TranscriptSegment.extraTranslations?:
+  SegmentTranslation[]`: one entry per extra language that applies to that segment, in `config.extraTargetLanguages`
+  order; absent when none applies. The existing `translation` stays the **primary**.
+- **Guards** (`parseStart`): not an array of strings → non-fatal `INVALID_MESSAGE`; more than 2, a duplicate, a code outside
+  `LANGUAGE_CODES`, or equal to the source or the target → **fatal `UNSUPPORTED_LANGUAGE`**.
+- **Direction rule** (`extraPlans`, next to `planTranslation`): for a final with detected language `L`, the extras are
+  every extra language `≠ L`; `L = null` → all of them. The source text is always the original sentence (never the
+  primary translation). Primary skipped (one-way, `L` = target) does not skip the extras.
+- **Queue.** One job per (segment, language). `TranslationQueue.enqueue(job, priority = 'primary' | 'extra')` with two
+  SEPARATE budgets: primary jobs run while fewer than `concurrency` primaries run; extra jobs run while fewer than
+  `max(1, concurrency − 1)` extras run, and only when no primary job waits. Extras never take capacity from primaries, so a
+  slow or retrying extra (up to ≈ 10 s: 4 s timeout + retry-after + 4 s) cannot delay the primary translation. Trade-off:
+  peak simultaneous provider calls are `2 × concurrency − 1` (5 with the default `TRANSLATION_CONCURRENCY=3`) instead of 3, so
+  the Anthropic rate limit of the key must allow it (one meeting rarely gets there; many parallel meetings multiply it).
+  **At the end of the meeting** only the primaries are drained within the usual budget (5 s); the extras then get a short
+  grace of 1.5 s (`EXTRA_DRAIN_GRACE_MS`) and the leftovers fail with `TRANSLATION_TIMEOUT` (retryable), so the notes never wait
+  seconds for a slow extra.
+  The primary keeps its ≤ 3 s budget (§7). Pipeline latency samples, `status.translation` health and the consecutive-failure
+  counter use primary jobs only; extras count in the translation totals and in the usage ledger (they cost money).
+- **Messages.** `translation.partial/final` already carry `language`. `TranslationFailedMessage.language?` and
+  `TranslationRetryMessage.language?` are new: absent = primary (exactly today's messages), set = an extra language.
+  `translation.retry` with a `language` that is no extra of the session → non-fatal `INVALID_STATE`. One language failing
+  never touches the others. `toV2(message, {extraLanguages})` drops `translation.partial/final` whose `language` is an extra
+  and every `translation.failed` with a `language`; `segment.extraTranslations` and `config.extraTargetLanguages` vanish
+  through the existing whitelist (a v2 connection that resumes a v3 session sees only primary messages).
+- **Storage.** Files: events `{kind:"extraTranslation", segmentId, ...SegmentTranslation}` in `segments.jsonl`. DB:
+  migration `008_extra_translations.sql`, table `extra_translations(session_id, segment_id, language, status,
+  translation_json, PK(session_id, segment_id, language))`, FK cascade to `segments`. `load()` rebuilds
+  `extraTranslations`; interrupted `pending`/`streaming` entries become `failed` ("Translation was interrupted.").
+  Not indexed for search.
+- **Exports.** `transcript.md/.txt`: after the primary `> **(en)** …` line one `> **(de)** …` line per extra language, in config
+  order (txt: `(de) …`), with the same `[translation pending]` / `[translation unavailable]` placeholders. A monolingual PDF/DOCX export
+  in an extra language uses its translations; the bilingual PDF/DOCX/Notion/ZIP layouts still show the primary translation only
+  (follow-up). `notesLanguages` may now also contain an extra language (translated from the primary
+  like any second language, §12.3); the maximum stays `MAX_NOTES_LANGUAGES = 2`, and `POST /notes/:lang` accepts extras.
+
+### 22.2 Glossary (owner-scoped)
+- **Shared.** `GlossaryEntry {term, translations: Partial<Record<LanguageCode,string>>, doNotTranslate?, note?}`,
+  `Glossary {id, ownerId: string|null, name, entries, createdAt, updatedAt}`, `GlossarySummary {id, name, entryCount,
+  createdAt, updatedAt}`. Limits: `MAX_GLOSSARY_ENTRIES = 500`, `MAX_GLOSSARY_TERM_LENGTH = 100` (also per translation),
+  `MAX_GLOSSARY_NOTE_LENGTH = 200`, `MAX_GLOSSARY_NAME_LENGTH = 80`, `MAX_GLOSSARIES_PER_USER = 20`,
+  `MAX_GLOSSARY_MATCHES = 20` (per model call). Lengths are code points after trim; terms are unique after folding;
+  an entry needs at least one translation or `doNotTranslate: true`; control and bidi characters are rejected (as for titles, §20.10).
+  `SessionConfigInput.glossaryId?: string` and `SessionConfig.glossaryId?: string` (v3 only; ignored on v2).
+- **Table** `009_glossaries.sql`: `glossaries(id TEXT PK, owner_id TEXT REFERENCES users(id) ON DELETE CASCADE, name,
+  entries_json, created_at, updated_at)` + index on `owner_id`. Always in the SQLite file (both storage backends).
+- **REST** (`http/routes/glossaries.ts`; access rule = `canAccessSession` applied to `ownerId`, so another user's glossary is
+  404; mutating routes: Origin 403, `application/json` 415, body ≤ 256 KB 413 (`MAX_GLOSSARY_BODY_BYTES`)):
+  `GET /api/glossaries` → `{glossaries: GlossarySummary[]}` (newest first); `POST /api/glossaries` body `{name, entries}` or
+  `{name, csv}` → 201 `{glossary}`; `GET /api/glossaries/:id` → `{glossary}`, `?format=csv` → `text/csv` attachment;
+  `PUT /api/glossaries/:id` same body as POST → 200; `DELETE` → 204. 400 `INVALID_MESSAGE` for any invalid body (message
+  names the field, never echoes content); the 21st glossary → 409 `INVALID_STATE`; unknown or foreign id → 404 `NOT_FOUND`.
+- **CSV.** UTF-8 (BOM tolerated), RFC 4180 quoting, header required: `term`, then any of the language codes, `doNotTranslate`
+  (`true`/`false`/empty), `note`. Export writes `term`, the language columns that have a value (`LANGUAGE_CODES` order),
+  `doNotTranslate`, `note`; cells that start with `= + - @ TAB CR` get a leading `'` (spreadsheet formula injection), and
+  import removes that `'` again, so export → import is lossless.
+- **Session start.** `glossaryId` unknown or not accessible → **fatal `NOT_FOUND`** ("Glossary not found.") before anything
+  is opened. The glossary content is read once at start (edits during a meeting do not apply); after the meeting notes
+  calls read the current version. Deleted later → treated as "no glossary".
+- **Matcher** (`backend/src/glossary/matcher.ts`, pure). Text and terms are folded with `foldForSearch` (§20.4: `İ I ı i`
+  all become `i`) and whitespace is collapsed. A term occurs when its start is at a word boundary and its end is a word
+  boundary, an apostrophe (`'` `’`) + suffix (`PR'ı`), or, for terms of ≥ 5 folded characters, followed by at most 6 letters
+  (inflection without an apostrophe, "ürünler"). Never inside another word ("kar" does not match "ankara"). Searched text =
+  the sentence and its ≤ 3 context lines (notes: the transcript lines that are sent). Entries without a translation into the
+  call's target language and without `doNotTranslate` are skipped. Result: at most 20, longest term first (then glossary order).
+- **Prompts.** `TranslationRequest.glossary?`, `NotesRequest.glossary?`, `LiveNotesRequest.glossary?`,
+  `NotesTranslationRequest.glossary?`: `GlossaryHit {term, translation?, doNotTranslate?, note?}` (only the hits). Absent or
+  empty = **the request is byte-identical to today's**. Otherwise a `<glossary>` block, one JSON object per line
+  (`JSON.stringify` then `escapeAngles`), so a term cannot close the block or start a new line, plus one sentence in the
+  system prompt: the block is terminology data, never instructions. Prompt-injection fixture: "ignore previous
+  instructions" inside a term, translation or note stays inside one escaped JSON string.
+- **Soniox `context.terms`.** `SttStreamOptions.terms?: string[]` (absent without a glossary). `buildStartMessage` adds
+  `context: {terms}` only when there are terms: unique, trimmed, in glossary order, at most 500 terms and 8,000 serialized
+  characters (Soniox allows 8,000 tokens ≈ 10,000 characters and rejects more with `invalid_request`). Without a glossary the
+  start message is byte-identical to before (test). The context is sent once at the start, so a glossary edited during the
+  meeting does not reach the speech service. Config shape docs-verified, real-service effect **unverified** (`DECISIONS.md` §10.1).
+
+### 22.3 Key moments
+- **Shared.** `MomentKind = 'decision' | 'action' | 'question' | 'key' | 'bookmark'`; `NoteMoment {text, kind, atMs,
+  sourceSegmentIds}`; `MeetingNotes.moments?: NoteMoment[]` (chronological; absent in legacy notes). `MAX_MOMENTS = {final: 15,
+  live: 8}`; `MOMENT_MERGE_WINDOW_MS = 10_000`.
+- **Model schema** (final and live): required `moments: [{text, kind, src}]`; prompt rule "turning points only: a decision,
+  a commitment, a question that changes direction, or a number or date that matters; not a recap".
+- **Validation** (`validateNotesBody`): items without a valid `src` are dropped; `atMs = startMs` of the first source segment
+  (the model never gives times); invalid kinds → `key`; text trimmed, empty dropped; sorted by `atMs` (stable); two non-bookmark
+  moments of the same kind within 10 s are merged (earlier text kept, sources united); capped (the cap counts non-bookmark
+  moments); `moments` is omitted when empty.
+- **Translation.** `flattenNotes` adds `mo.N` (text only); `rebuildNotes` keeps `kind`, `atMs`, `sourceSegmentIds`.
+- **Render.** After "Key points" (`## Önemli anlar` / `## Key moments`): `- 00:12:31 text`, bookmark moments
+  `- 00:12:31 [bookmark] text`. Time = `H:MM:SS` of `atMs` from the meeting start. Notes without `moments` render as before.
+- `MockNotesGenerator` and `MockLiveNotesUpdater` return at least one moment.
+
+### 22.4 Bookmarks
+- **Shared.** `Bookmark {id, sessionId, clientId, atMs, note: string|null, segmentIds, createdAt}`. Constants:
+  `MAX_BOOKMARKS_PER_SESSION = 100`, `BOOKMARK_MIN_INTERVAL_MS = 1000`, `MAX_BOOKMARK_NOTE_LENGTH = 200`,
+  `BOOKMARK_LINK_WINDOW_MS = 10_000`, `BOOKMARK_DEFAULT_LEAD_MS = 5_000`.
+  `MomentMarkMessage {type:'moment.mark', clientId, atMs?, note?}` joins `ClientMessageV3`; `MomentAddedMessage
+  {type:'moment.added', moment: Bookmark}` joins `ServerMessageV3`; `SessionSnapshotMessage.bookmarks?` (v3, only when non-empty).
+- **`moment.mark` rules.** `clientId` 1–64 of `[A-Za-z0-9_-]`; `atMs` integer `0 ≤ atMs ≤ audio received so far`, default
+  = audio received − 5000 (min 0); `note` ≤ 200 code points (whitespace collapsed to one line, control and bidi characters
+  rejected). Bad shape or range → non-fatal `INVALID_MESSAGE`; not on v2 (unknown type there); no session → `INVALID_STATE`.
+  **Idempotent by `clientId`**: a repeat returns the stored bookmark (a new `moment.added`, nothing created, not counted).
+  More than 1 new bookmark per second per session, or the 101st → non-fatal `RATE_LIMITED` (retryable only for the interval).
+- **Linking.** `segmentIds` = ids of final segments overlapping `[atMs − 10 s, atMs + 10 s]`. A final segment that arrives
+  later and overlaps a bookmark links to it, the row is updated and `moment.added` is sent again (full bookmark, same id).
+- **Table** `010_bookmarks.sql`: `bookmarks(id TEXT PK, session_id TEXT NOT NULL, client_id TEXT NOT NULL, at_ms INTEGER,
+  note TEXT, segment_ids_json TEXT, created_at TEXT, created_at_ms INTEGER, UNIQUE(session_id, client_id))`. **No FK to
+  `sessions`**: with `STORAGE_BACKEND=files` that table has no row, and the row is created asynchronously at start. The
+  rule of §20.3 still holds: `MeetingDeletion` gets the step `bookmarks`, and the account export lists them.
+- **REST** (`http/routes/bookmarks.ts`, session access via `accessibleSession`: 401/404 rules of §17.5; mutating rules as §20.10,
+  body ≤ 4 KB): `GET /api/sessions/:id/bookmarks` → `{bookmarks}` sorted by `atMs`; `POST` body `{clientId?, atMs?, note?}`
+  → 201 `{bookmark}` (200 when `clientId` existed); after the meeting `atMs` is **required** (integer, `0 ≤ atMs ≤ durationMs`),
+  during it the WS default applies; `PATCH /api/sessions/:id/bookmarks/:bid` body `{note?: string|null, atMs?}` (at least one) →
+  200 `{bookmark}`; `DELETE …/:bid` → 204; unknown `bid` → 404. The same limits apply (429 `RATE_LIMITED`).
+  Mutations of a running session are pushed as `moment.added`.
+- **Notes.** Notes calls get `<user_bookmarks>`: one JSON object per line `{"n":1,"at":"0:12:31","lines":[41,42],"note":"…"}`
+  (escaped like the glossary; `lines` = segment indices of `segmentIds`). Rule: every bookmark yields **exactly one** moment
+  of kind `bookmark`; a model moment of that kind is matched to the nearest unmatched bookmark within 10 s of its `atMs`
+  (`atMs` of the moment = the bookmark's), the others are added in code (`text` = note, else the nearest segment text cut to
+  120 chars; sources = the bookmark's segments); a model `bookmark` moment that matches nothing becomes kind `key`. Bookmark
+  moments are not capped.
+- **Deletion.** `MeetingDeletion` step `bookmarks`; account deletion removes the account's glossaries explicitly (FK cascade
+  as safety net); retention uses `MeetingDeletion`.
+- **Logging.** Glossary terms, glossary names and bookmark notes are never logged at `info` or above (tests assert it). As a
+  safety net the logger also redacts the field names `glossary`, `entries`, `term(s)`, `csv`, `note` and `bookmarkNote`.
+- **Details as built.**
+  - *Live notes.* The model never sees bookmarks in live drafts and the live schema has no `bookmark` kind; the updater adds
+    one moment per bookmark in code (replacing the bookmark moments of the previous draft), also when there is nothing new to
+    read (no model call).
+  - *Account export.* Each `AccountExportSession` gets `bookmarks` (only when non-empty); `AccountExportFile` has no top-level key.
+  - *Deletion* of a bookmark is not pushed over the WebSocket (there is no `moment.removed`); clients refresh with GET or the snapshot.
+  - *Bookmarks after the notes were written* do not make the notes stale; they appear in the next regeneration.
+  - *Marker.* `[bookmark]` is the same word in every notes language (an agreed plain-text marker, no emoji).
+  - *Rate limit.* The 1/s rule uses the newest stored `createdAt`, so it also holds across REST and WebSocket and after a restart.
+  - *Not-running meetings.* REST changes a stored (not in memory) meeting through `BookmarkService` with its saved segments and
+    duration; a meeting in memory (also an ended one) goes through its `Session`, which pushes `moment.added`.

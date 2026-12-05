@@ -89,6 +89,8 @@ export const DEFAULT_BIDIRECTIONAL = true;
 export const DEFAULT_NOTES_LANGUAGE: LanguageCode = 'tr';
 /** "Both" = 2. */
 export const MAX_NOTES_LANGUAGES = 2;
+/** v3 (ARCHITECTURE §22.1): the primary target language plus at most 2 extra target languages. */
+export const MAX_TARGET_LANGUAGES = 3;
 
 /* ------------------------------------------------------------------ */
 /* 3. Audio format                                                     */
@@ -269,6 +271,16 @@ export interface SessionConfigInput {
   /** v3 only: per-session override of the server default (DIARIZATION). Ignored on v2 connections. */
   diarization?: boolean;
   /**
+   * v3 only (ARCHITECTURE §22.1): 0–2 extra target languages, distinct, none equal to the source or the target.
+   * Every final is translated into each of them (except into its own language). Ignored on v2 connections.
+   */
+  extraTargetLanguages?: LanguageCode[];
+  /**
+   * v3 only (ARCHITECTURE §22.2): id of one of the caller's glossaries. Unknown or someone else's -> fatal NOT_FOUND.
+   * Ignored on v2 connections.
+   */
+  glossaryId?: string;
+  /**
    * The user confirmed that participants were told about the recording (ARCHITECTURE §16). Required when the server
    * runs with REQUIRE_CONSENT=true; otherwise optional and stored when valid.
    */
@@ -315,6 +327,10 @@ export interface SessionConfig {
   liveNotes: boolean;
   /** Effective diarization flag. Always set by the server; optional only for type compatibility. Absent = false. */
   diarization?: boolean;
+  /** v3 (ARCHITECTURE §22.1): extra target languages, config order. Present only when non-empty; absent = none. */
+  extraTargetLanguages?: LanguageCode[];
+  /** v3 (ARCHITECTURE §22.2): the glossary used by this meeting. Absent = none. */
+  glossaryId?: string;
 }
 
 /**
@@ -362,6 +378,11 @@ export interface TranscriptSegment {
   finalizedAt: IsoDateString;
   /** v3: speaker as assigned when the segment became final (immutable). Resolve merges via Speaker.mergedInto. */
   speakerId?: SpeakerId;
+  /**
+   * v3 (ARCHITECTURE §22.1): translations into the extra target languages that apply to this segment (every extra
+   * language except the segment's own), in SessionConfig.extraTargetLanguages order. Absent when none applies.
+   */
+  extraTranslations?: SegmentTranslation[];
 }
 
 /** The currently open (not yet final) segment. */
@@ -405,6 +426,77 @@ export interface ActionItem {
   ownerSpeakerId?: SpeakerId;
 }
 
+/* ---- Key moments (ARCHITECTURE §22.3, issue #10) ---- */
+
+/** What kind of turning point a moment is. `bookmark` moments come from the user's bookmarks (§22.4), never from the model alone. */
+export type MomentKind = 'decision' | 'action' | 'question' | 'key' | 'bookmark';
+
+/** Largest number of model-written (non-bookmark) moments per notes kind. */
+export const MAX_MOMENTS = { final: 15, live: 8 } as const;
+
+/** Two non-bookmark moments of the same kind closer than this are one moment. */
+export const MOMENT_MERGE_WINDOW_MS = 10_000;
+
+/** A turning point of the meeting with its place on the timeline. */
+export interface NoteMoment {
+  text: string;
+  kind: MomentKind;
+  /** Milliseconds from the meeting start: the start of the first source segment (the model never gives times). */
+  atMs: number;
+  /** Supporting segments in transcript order (never empty for model-written moments). */
+  sourceSegmentIds: SegmentId[];
+}
+
+/* ---- Bookmarks (ARCHITECTURE §22.4, issue #10) ---- */
+
+export const MAX_BOOKMARKS_PER_SESSION = 100;
+/** At most one NEW bookmark per session in this interval (a repeated clientId is not new). */
+export const BOOKMARK_MIN_INTERVAL_MS = 1000;
+export const MAX_BOOKMARK_NOTE_LENGTH = 200;
+/** A bookmark links to the final segments overlapping [atMs - window, atMs + window]. */
+export const BOOKMARK_LINK_WINDOW_MS = 10_000;
+/** Default `atMs` of a bookmark made during the meeting: this long before the audio received so far. */
+export const BOOKMARK_DEFAULT_LEAD_MS = 5_000;
+/** `clientId` of a bookmark: 1 to 64 characters of [A-Za-z0-9_-]. */
+export const BOOKMARK_CLIENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** A point of the meeting the user marked. Not part of the v2 protocol. */
+export interface Bookmark {
+  id: string;
+  sessionId: SessionId;
+  /** Chosen by the client; makes a repeated request idempotent. */
+  clientId: string;
+  /** Milliseconds from the meeting start. */
+  atMs: number;
+  note: string | null;
+  /** Final segments overlapping the window around `atMs`, transcript order (may grow when later segments arrive). */
+  segmentIds: SegmentId[];
+  createdAt: IsoDateString;
+}
+
+/** GET /api/sessions/:id/bookmarks */
+export interface BookmarksResponse {
+  bookmarks: Bookmark[];
+}
+
+/** POST /api/sessions/:id/bookmarks (201, or 200 when the clientId existed) and PATCH (200). */
+export interface BookmarkResponse {
+  bookmark: Bookmark;
+}
+
+/** Body of POST /api/sessions/:id/bookmarks. `atMs` is required once the meeting is over. */
+export interface BookmarkCreateRequest {
+  clientId?: string;
+  atMs?: number;
+  note?: string | null;
+}
+
+/** Body of PATCH /api/sessions/:id/bookmarks/:bid (at least one field). `note: null` clears the note. */
+export interface BookmarkPatchRequest {
+  note?: string | null;
+  atMs?: number;
+}
+
 /** Smart meeting notes in ONE language. */
 export interface MeetingNotes {
   sessionId: SessionId;
@@ -426,6 +518,8 @@ export interface MeetingNotes {
    * each at most 4 words. Optional: absent in legacy/stored notes and when the model gave none.
    */
   keywords?: string[];
+  /** v3: turning points in chronological order (§22.3). Absent in legacy notes and when there are none. */
+  moments?: NoteMoment[];
   /** The notes cover final segments with index < coveredSegmentCount. */
   coveredSegmentCount: number;
   generatedAt: IsoDateString;
@@ -508,6 +602,8 @@ export interface SessionEndMessage {
 export interface TranslationRetryMessage {
   type: 'translation.retry';
   segmentId: SegmentId;
+  /** v3 (ARCHITECTURE §22.1): an extra target language to retry. Absent = the primary translation. */
+  language?: LanguageCode;
 }
 
 /** App-level heartbeat (every 10 s). `t` = client Date.now(). */
@@ -550,8 +646,19 @@ export interface AudioLevelsMessage {
   tab: number[];
 }
 
+/**
+ * v3 only (ARCHITECTURE §22.4): mark the current point of the meeting. Idempotent by `clientId`.
+ * Defaults: `atMs` = audio received so far - BOOKMARK_DEFAULT_LEAD_MS (min 0); no note.
+ */
+export interface MomentMarkMessage {
+  type: 'moment.mark';
+  clientId: string;
+  atMs?: number;
+  note?: string;
+}
+
 /** Every client message a v3 connection may send. ClientMessage stays the v2 set. */
-export type ClientMessageV3 = ClientMessage | AudioLevelsMessage;
+export type ClientMessageV3 = ClientMessage | AudioLevelsMessage | MomentMarkMessage;
 export type ClientMessageV3Type = ClientMessageV3['type'];
 
 /* ------------------------------------------------------------------ */
@@ -586,6 +693,8 @@ export interface SessionSnapshotMessage {
   downloads: TranscriptDownloads;
   /** v3: every speaker of the session (incl. merged ones), ordinal order. */
   speakers?: Speaker[];
+  /** v3: the bookmarks of the session, by `atMs`; only present when there are some (§22.4). */
+  bookmarks?: Bookmark[];
 }
 
 /** Live update of the open segment. Replaces the previous partial with the same segmentId. */
@@ -638,6 +747,8 @@ export interface TranslationFailedMessage {
   type: 'translation.failed';
   segmentId: SegmentId;
   error: ErrorInfo;
+  /** v3 (ARCHITECTURE §22.1): the extra target language that failed. Absent = the primary translation (v2 stream). */
+  language?: LanguageCode;
 }
 
 /** Sent on connect and whenever any field changes. */
@@ -702,6 +813,15 @@ export interface PongMessage {
   serverTime: number;
 }
 
+/**
+ * v3 only (ARCHITECTURE §22.4): a bookmark was created or changed (also when a later final segment got linked,
+ * and as the answer to a repeated `clientId`). Always the full bookmark; the same id replaces the earlier one.
+ */
+export interface MomentAddedMessage {
+  type: 'moment.added';
+  moment: Bookmark;
+}
+
 export type ServerMessage =
   | SessionStartedMessage
   | SessionSnapshotMessage
@@ -738,7 +858,7 @@ export interface ExportJobUpdateMessage {
 }
 
 /** Every server message a v3 connection may receive. ServerMessage stays the v2 set. */
-export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage | ExportJobUpdateMessage;
+export type ServerMessageV3 = ServerMessage | SpeakersUpdateMessage | ExportJobUpdateMessage | MomentAddedMessage;
 export type ServerMessageV3Type = ServerMessageV3['type'];
 
 /** The message types a v2 connection may receive (all others are dropped by the server). */
@@ -1086,6 +1206,73 @@ export interface SpeakersChangedResponse {
   notesStale: boolean;
 }
 
+/* ---- Glossary (ARCHITECTURE §22.2, issue #10) ---- */
+
+/** Limits (code points after trimming). A translation is limited like a term. */
+export const MAX_GLOSSARY_ENTRIES = 500;
+export const MAX_GLOSSARY_TERM_LENGTH = 100;
+export const MAX_GLOSSARY_NOTE_LENGTH = 200;
+export const MAX_GLOSSARY_NAME_LENGTH = 80;
+export const MAX_GLOSSARIES_PER_USER = 20;
+/** Entries sent to the model per call (translator and notes). */
+export const MAX_GLOSSARY_MATCHES = 20;
+
+export interface GlossaryEntry {
+  /** The term as the speakers say it. 1–100 characters. */
+  term: string;
+  /** Required spelling per language (at least one, unless `doNotTranslate`). */
+  translations: Partial<Record<LanguageCode, string>>;
+  /** Keep the term unchanged in every language (product names). Wins over `translations`. */
+  doNotTranslate?: boolean;
+  /** Context for the model, at most 200 characters. */
+  note?: string;
+}
+
+export interface Glossary {
+  id: string;
+  /** Account id; null in anonymous local mode (AUTH_REQUIRED=false). */
+  ownerId: string | null;
+  name: string;
+  entries: GlossaryEntry[];
+  createdAt: IsoDateString;
+  updatedAt: IsoDateString;
+}
+
+export interface GlossarySummary {
+  id: string;
+  name: string;
+  entryCount: number;
+  createdAt: IsoDateString;
+  updatedAt: IsoDateString;
+}
+
+/** POST /api/glossaries and PUT /api/glossaries/:id: send `entries` or `csv` (exactly one). */
+export interface GlossaryWriteRequest {
+  name: string;
+  entries?: GlossaryEntry[];
+  /** CSV text with a header row (term, language codes, doNotTranslate, note). */
+  csv?: string;
+}
+
+/** GET /api/glossaries */
+export interface GlossariesResponse {
+  glossaries: GlossarySummary[];
+}
+
+/** 200/201 body of GET, POST and PUT of one glossary. */
+export interface GlossaryResponse {
+  glossary: Glossary;
+}
+
+/** One matched glossary entry as the model sees it, already limited to the call's target language. */
+export interface GlossaryHit {
+  term: string;
+  /** Required spelling in the target language; absent for `doNotTranslate`. */
+  translation?: string;
+  doNotTranslate?: boolean;
+  note?: string;
+}
+
 /* ---- Past meetings, search, deletion, account data (ARCHITECTURE §20, issue #6) ---- */
 
 /** Max length of a user-set meeting title (code points, after trimming and collapsing whitespace). Min is 1. */
@@ -1198,6 +1385,8 @@ export interface AccountExportSession {
   notes: NotesInfo;
   finalNotes: MeetingNotes[];
   liveNotes: MeetingNotes | null;
+  /** Issue #10 (ARCHITECTURE §22.4): the meeting's bookmarks, by time; only present when there are some. */
+  bookmarks?: Bookmark[];
 }
 
 /** Body of GET /api/account/export (application/json attachment). Everything stored about the account's meetings. */
@@ -1209,6 +1398,8 @@ export interface AccountExportFile {
   sessions: AccountExportSession[];
   /** Issue #11 (ARCHITECTURE §21.7): usage records of the account (numbers only), oldest first. Absent before #11. */
   usage?: AccountUsageRecord[];
+  /** Issue #10 (ARCHITECTURE §22.2): the account's glossaries, oldest first. Absent before #10. */
+  glossaries?: Glossary[];
 }
 
 /** One per-meeting usage record as exported to its owner (ARCHITECTURE §21.7). No content, numbers only. */
@@ -1251,6 +1442,8 @@ export interface SttStreamOptions {
   clientReferenceId?: string;
   /** v3: ask the provider for speaker labels (Soniox enable_speaker_diarization). Absent = off. */
   diarization?: boolean;
+  /** Issue #10 (ARCHITECTURE §22.2): glossary terms as recognition hints (Soniox `context.terms`). Absent/empty = none. */
+  terms?: string[];
 }
 
 /**
@@ -1333,6 +1526,11 @@ export interface TranslationRequest {
   targetLanguage: LanguageCode;
   /** Up to 3 previous FINAL segments (oldest first), for pronouns/terminology only. */
   context: TranslationContextLine[];
+  /**
+   * Issue #10 (ARCHITECTURE §22.2): glossary entries whose term occurs in the sentence or its context, already limited
+   * to the target language (at most MAX_GLOSSARY_MATCHES). Absent or empty = the request is exactly as before.
+   */
+  glossary?: GlossaryHit[];
 }
 
 export interface TranslationResult {
@@ -1380,6 +1578,10 @@ export interface NotesRequest {
    * segment.speakerId to its root. Absent/empty = no speaker attribution (request byte-identical to v2).
    */
   speakers?: Speaker[];
+  /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the transcript, for `language`. Absent/empty = none. */
+  glossary?: GlossaryHit[];
+  /** Issue #10 (ARCHITECTURE §22.4): the user's bookmarks, by `atMs`. Absent/empty = request unchanged. */
+  bookmarks?: Bookmark[];
 }
 
 export interface LiveNotesRequest {
@@ -1393,12 +1595,18 @@ export interface LiveNotesRequest {
   startedAt: IsoDateString;
   /** v3: same rule as NotesRequest.speakers; speaker ids in `previous` are resolved to roots too. */
   speakers?: Speaker[];
+  /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the sent lines, for `language`. Absent/empty = none. */
+  glossary?: GlossaryHit[];
+  /** Issue #10 (ARCHITECTURE §22.4): the user's bookmarks, by `atMs`; added to the draft in code (the model does not see them). */
+  bookmarks?: Bookmark[];
 }
 
 export interface NotesTranslationRequest {
   /** Final, generated notes (the primary). */
   notes: MeetingNotes;
   targetLanguage: LanguageCode;
+  /** Issue #10 (ARCHITECTURE §22.2): glossary entries found in the notes text, for `targetLanguage`. Absent/empty = none. */
+  glossary?: GlossaryHit[];
 }
 
 export interface NotesUsage {

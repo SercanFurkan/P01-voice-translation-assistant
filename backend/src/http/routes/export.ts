@@ -7,6 +7,7 @@ import type { ExportRequest } from '../../export/service';
 import { sendApiError, sendBuffer } from '../respond';
 import type { Router } from '../router';
 import { accessibleSession } from '../session-access';
+import { isSessionLanguage } from '../../session/notes-languages';
 
 const FORMATS: readonly ExportFormat[] = ['pdf', 'docx', 'zip'];
 const INCLUDES: readonly ExportInclude[] = ['notes', 'transcript'];
@@ -48,8 +49,8 @@ export function registerExportRoute(router: Router): void {
     if (!view) return;
 
     const { format, lang, preset } = parsed;
-    if (lang !== 'all' && lang !== view.config.sourceLanguage && lang !== view.config.targetLanguage) {
-      sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be the source or the target language of the session.');
+    if (lang !== 'all' && !isSessionLanguage(view.config, lang)) {
+      sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be a language of the session (source, target or extra target).');
       return;
     }
     const hasNotes = selectNotes(view, lang) !== null;

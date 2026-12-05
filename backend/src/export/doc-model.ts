@@ -183,7 +183,8 @@ function monolingualEntry(s: TranscriptSegment, lang: LanguageCode, speaker: str
   const base = { segmentId: s.id, time: formatClock(s.startMs), speaker, translation: null };
   const original = { ...base, marker: s.language ?? 'unknown', language: s.language, dir: dirOf(s.language), text: singleLine(s.text) };
   if (s.language === lang) return original;
-  const tr = s.translation;
+  // The primary translation, or (v3) the translation into an extra target language (§22.1).
+  const tr = s.translation?.language === lang ? s.translation : s.extraTranslations?.find((t) => t.language === lang);
   if (!tr || tr.language !== lang || tr.status === 'skipped') return original;
   if (tr.status === 'done' && tr.text !== null) {
     return { ...base, marker: `${s.language ?? 'unknown'}→${lang}`, language: lang, dir: dirOf(lang), text: singleLine(tr.text) };

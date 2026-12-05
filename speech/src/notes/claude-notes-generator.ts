@@ -7,6 +7,8 @@ import { abortedError, mapAnthropicError } from '../llm-errors';
 import { messageText, reportUsage, runTimedAttempt, withRetry } from './call';
 import type { UsageLike } from './call';
 import { buildCompactTranscript, isUsableSegment } from './compact';
+import { bookmarkBlockLines } from './bookmarks';
+import { glossaryBlockLines } from './glossary';
 import { parseJsonLoose } from './json';
 import { buildFinalSystemPrompt } from './prompt-final';
 import { notesSchemaFor } from './schema';
@@ -121,6 +123,7 @@ export class ClaudeNotesGenerator implements NotesGenerator {
   }
 
   private buildBody(request: NotesRequest, attribution: Attribution | null): FinalNotesRequestBody {
+    const withBookmarks = (request.bookmarks?.length ?? 0) > 0;
     return {
       model: this.model,
       max_tokens: FINAL_NOTES_MAX_TOKENS,
@@ -128,13 +131,13 @@ export class ClaudeNotesGenerator implements NotesGenerator {
       fallbacks: 'default',
       output_config: {
         effort: this.effort,
-        format: { type: 'json_schema', schema: notesSchemaFor(attribution !== null) },
+        format: { type: 'json_schema', schema: notesSchemaFor(attribution !== null, withBookmarks) },
       },
-      system: buildFinalSystemPrompt(request.language, attribution !== null),
+      system: buildFinalSystemPrompt(request.language, attribution !== null, (request.glossary?.length ?? 0) > 0, withBookmarks),
       messages: [
         {
           role: 'user',
-          content: buildCompactTranscript(request.config, request.startedAt, request.language, request.segments, attribution),
+          content: buildCompactTranscript(request.config, request.startedAt, request.language, request.segments, attribution, glossaryBlockLines(request.glossary), bookmarkBlockLines(request.bookmarks, request.segments)),
         },
       ],
     };
@@ -182,7 +185,7 @@ export class ClaudeNotesGenerator implements NotesGenerator {
       );
     }
     const parsed = parseJsonLoose(messageText(message.content));
-    const body = validateNotesBody(parsed, request.segments, 'final', request.language, attribution);
+    const body = validateNotesBody(parsed, request.segments, 'final', request.language, attribution, request.bookmarks ?? []);
     if (body === null) {
       throw new SpeechError('NOTES_FAILED', 'The notes model returned an unusable result', { retryable: true });
     }

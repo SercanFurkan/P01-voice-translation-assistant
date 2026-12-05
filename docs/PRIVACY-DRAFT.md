@@ -58,8 +58,8 @@ gerekmediği avukatça değerlendirilecek.]
 ### Alt işleyenler (hizmet sağlayıcılar)
 | Sağlayıcı | Ne için | Ne gönderilir | Konum | Saklama (sağlayıcının belgelerine göre) |
 |---|---|---|---|---|
-| Soniox | Konuşma tanıma | Ses akışı | ABD; AB bölgesi talep üzerine [seçim yapılacak] | Gerçek zamanlı ses ve döküm saklanmaz, eğitimde kullanılmaz (**doğrulanacak**) |
-| Anthropic (Claude API) | Çeviri, toplantı notları | Döküm metni, konuşmacı adları | ABD (çıkarım "global" veya ABD) | Model eğitiminde kullanılmaz; standart olarak 30 gün içinde silinir (**doğrulanacak**); kötüye kullanım şüphesiyle işaretlenen içerik 2 yıla kadar |
+| Soniox | Konuşma tanıma | Ses akışı; kullanıcı bir sözlük seçtiyse sözlüğün terimleri (yalnız terim yazıları, çeviri ve notlar değil) | ABD; AB bölgesi talep üzerine [seçim yapılacak] | Gerçek zamanlı ses ve döküm saklanmaz, eğitimde kullanılmaz (**doğrulanacak**) |
+| Anthropic (Claude API) | Çeviri, toplantı notları | Döküm metni, konuşmacı adları; sözlükten yalnız cümleyle eşleşen girdiler (terim, çeviri, not); yer imi notları (toplantı notları isteğinde) | ABD (çıkarım "global" veya ABD) | Model eğitiminde kullanılmaz; standart olarak 30 gün içinde silinir (**doğrulanacak**); kötüye kullanım şüphesiyle işaretlenen içerik 2 yıla kadar |
 | [Barındırma sağlayıcısı] | Sunucu, veritabanı, yedekler | Tüm saklanan veriler | [AB bölgesi] | [sözleşmeye göre] |
 | [E-posta sağlayıcısı] | Paylaşım e-postaları | Alıcı adresleri, notlar/döküm | [ ] | [ ] |
 | Notion, Google | Yalnızca kullanıcı bağlarsa dışa aktarma | Seçilen toplantının notları/dökümü | Sağlayıcıya göre | Kullanıcının kendi hesabında |
@@ -148,8 +148,8 @@ chosen language and writes meeting notes (summary, decisions, action items).
 ### Sub-processors
 | Provider | Purpose | Data sent | Location | Retention (per provider documentation) |
 |---|---|---|---|---|
-| Soniox | Speech recognition | Audio stream | US; EU region on request [decision pending] | Real-time audio and transcripts not stored, not used for training (**to verify**) |
-| Anthropic (Claude API) | Translation, meeting notes | Transcript text, speaker names | US (inference "global" or US) | Not used for training; standard deletion within 30 days (**to verify**); content flagged for misuse up to 2 years |
+| Soniox | Speech recognition | Audio stream; the terms of the glossary when the user chose one (term texts only, not translations or notes) | US; EU region on request [decision pending] | Real-time audio and transcripts not stored, not used for training (**to verify**) |
+| Anthropic (Claude API) | Translation, meeting notes | Transcript text, speaker names; only the glossary entries that match a sentence (term, translation, note); bookmark notes (in the meeting-notes request) | US (inference "global" or US) | Not used for training; standard deletion within 30 days (**to verify**); content flagged for misuse up to 2 years |
 | [Hosting provider] | Server, database, backups | All stored data | [EU region] | [per contract] |
 | [Email provider] | Share emails | Recipient addresses, notes/transcript | [ ] | [ ] |
 | Notion, Google | Export, only if the user connects them | Notes/transcript of the chosen meeting | Provider's | In the user's own account |

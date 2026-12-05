@@ -1,4 +1,4 @@
-import { LANGUAGES, type ActionItem, type LanguageCode, type MeetingNotes, type NoteItem, type NotesDownloadLanguage, type TranscriptSegment } from '@p01/shared';
+import { LANGUAGES, type ActionItem, type LanguageCode, type MeetingNotes, type NoteItem, type NoteMoment, type NotesDownloadLanguage, type TranscriptSegment } from '@p01/shared';
 import type { SessionView } from '../session/view';
 import { speakerIndex, type SpeakerIndex } from '../speakers/resolve';
 import { escapeMarkdown, formatClock, formatDateTime, languagePair, singleLine, type RenderOptions } from './format';
@@ -77,6 +77,11 @@ function bulletMd(item: NoteItem, segments: readonly TranscriptSegment[], speake
   return `- ${singleLine(item.text)}${whoPart}${t === null ? '' : ` \`${formatClock(t)}\``}`;
 }
 
+/** `- 00:12:31 text` and, for a bookmarked moment, `- 00:12:31 [bookmark] text` (same line in Markdown and plain text). */
+export function momentLine(m: NoteMoment, l: NotesLabels, indent = ''): string {
+  return `${indent}- ${formatClock(m.atMs)} ${m.kind === 'bookmark' ? `${l.bookmarkMarker} ` : ''}${singleLine(m.text)}`;
+}
+
 /** Sections of one variant as Markdown lines; `h` is the heading prefix ("##" in notes.md, "###" in the transcript). */
 export function renderNotesSections(
   notes: MeetingNotes,
@@ -90,6 +95,8 @@ export function renderNotesSections(
     out.push(`${h} ${title}`, ...(items.length > 0 ? items.map((i) => bulletMd(i, segments, speakers)) : [l.noneMd]), '');
   };
   list(l.keyPoints, notes.keyPoints);
+  // Notes without moments (legacy, or none found) render exactly as before: no heading, no "none" line.
+  if (notes.moments && notes.moments.length > 0) out.push(`${h} ${l.keyMoments}`, ...notes.moments.map((m) => momentLine(m, l)), '');
   list(l.decisions, notes.decisions);
   out.push(`${h} ${l.actionItems}`);
   if (notes.actionItems.length > 0) {
@@ -170,6 +177,7 @@ export function renderNotesText(view: SessionView): string[] {
     out.push(`NOTES (${nativeName(notes.language)}): ${singleLine(notes.title)}`, '');
     out.push(`${l.overview}:`, notes.overview.trim() === '' ? `  ${l.noneTxt}` : notes.overview.trim().split(/\r?\n/).map((x) => `  ${x.trim()}`).join('\n'), '');
     items(l.keyPoints, notes.keyPoints);
+    if (notes.moments && notes.moments.length > 0) out.push(`${l.keyMoments}:`, ...notes.moments.map((m) => momentLine(m, l, '  ')), '');
     items(l.decisions, notes.decisions);
     out.push(`${l.actionItems}:`, ...(notes.actionItems.length > 0 ? notes.actionItems.map((a) => actionLineTxt(a, l, speakers) + time(a.sourceSegmentIds)) : [`  ${l.noneTxt}`]), '');
     items(l.openQuestions, notes.openQuestions);

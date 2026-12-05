@@ -124,7 +124,7 @@ export class ClaudeTranslator implements Translator {
       model: this.model,
       max_tokens: Math.min(MAX_TOKENS_CAP, Math.max(BASE_MAX_TOKENS, request.text.length)),
       thinking: { type: 'disabled' },
-      system: buildSystemPrompt(request.sourceLanguage, request.targetLanguage),
+      system: buildSystemPrompt(request.sourceLanguage, request.targetLanguage, (request.glossary?.length ?? 0) > 0),
       messages: [{ role: 'user', content: buildUserMessage(request) }],
     };
 

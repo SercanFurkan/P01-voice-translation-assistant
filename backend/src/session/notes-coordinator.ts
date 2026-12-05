@@ -1,5 +1,7 @@
 import type {
+  Bookmark,
   ErrorInfo,
+  GlossaryHit,
   LanguageCode,
   MeetingNotes,
   NotesInfo,
@@ -16,6 +18,7 @@ import { errorInfo } from '../errors';
 import type { Logger } from '../log';
 import { attributeSegments } from '../speakers/resolve';
 import { NotesUsageTotals, runNotesCall } from './notes-call';
+import { isSessionLanguage } from './notes-languages';
 
 /** What the coordinator needs from its session. */
 export interface NotesHost {
@@ -35,6 +38,10 @@ export interface NotesHost {
   persist(): Promise<void>;
   /** Persist only notes.json (live draft updates). */
   persistLive(): Promise<void>;
+  /** Glossary entries found in `texts`, limited to `language` (ARCHITECTURE §22.2). Absent = no glossary support. */
+  glossaryHits?(texts: readonly string[], language: LanguageCode): GlossaryHit[];
+  /** The user's bookmarks at call time (ARCHITECTURE §22.4). Absent = none. */
+  bookmarks?(): Bookmark[];
 }
 
 export interface NotesCoordinatorDeps {
@@ -217,7 +224,7 @@ export class NotesCoordinator {
   /** POST /notes/:lang: translate on demand, never twice (a ready variant makes no call). */
   requestLanguage(language: LanguageCode): LanguageRequestResult {
     const { config } = this.deps.host;
-    if (language !== config.sourceLanguage && language !== config.targetLanguage) return 'unsupported';
+    if (!isSessionLanguage(config, language)) return 'unsupported';
     const existing = this.variantFor(language);
     if (existing && existing.status === 'ready') return 'ready';
     if (existing && existing.status === 'pending') return 'started'; // already running or queued
@@ -263,6 +270,8 @@ export class NotesCoordinator {
     }
     // Segments carry root speaker ids; without any known speaker the request is the same as for a session without them.
     const { segments, speakers } = attributeSegments(host.speakers(), stored);
+    const glossary = host.glossaryHits?.(segments.map((s) => s.text), language) ?? [];
+    const bookmarks = host.bookmarks?.() ?? [];
     const outcome = await runNotesCall(
       (options) =>
         services.notes.generate(
@@ -274,6 +283,8 @@ export class NotesCoordinator {
             startedAt: host.startedAt.toISOString(),
             endedAt: (host.endedAt() ?? new Date()).toISOString(),
             ...(speakers.length > 0 ? { speakers } : {}),
+            ...(glossary.length > 0 ? { glossary } : {}),
+            ...(bookmarks.length > 0 ? { bookmarks } : {}),
           },
           options,
         ),
@@ -331,8 +342,13 @@ export class NotesCoordinator {
       if (this.primary.status !== 'ready' || !source) return;
       const next = this.variants.slice(1).find((v) => v.status === 'pending');
       if (!next) return;
+      const glossary = this.deps.host.glossaryHits?.(notesTexts(source), next.language) ?? [];
       const outcome = await runNotesCall(
-        (options) => services.notesTranslator.translateNotes({ notes: structuredClone(source), targetLanguage: next.language }, options),
+        (options) =>
+          services.notesTranslator.translateNotes(
+            { notes: structuredClone(source), targetLanguage: next.language, ...(glossary.length > 0 ? { glossary } : {}) },
+            options,
+          ),
         {
           kind: 'translation',
           model: services.notesTranslator.model,
@@ -412,4 +428,18 @@ export class NotesCoordinator {
     this.epoch++;
     this.abort.abort();
   }
+}
+
+/** Every text of the notes the translator will see (for glossary matching). */
+export function notesTexts(notes: MeetingNotes): string[] {
+  return [
+    notes.title,
+    notes.overview,
+    ...(notes.keywords ?? []),
+    ...notes.keyPoints.map((i) => i.text),
+    ...notes.decisions.map((i) => i.text),
+    ...notes.actionItems.map((a) => a.task),
+    ...notes.openQuestions.map((i) => i.text),
+    ...(notes.moments ?? []).map((m) => m.text),
+  ];
 }

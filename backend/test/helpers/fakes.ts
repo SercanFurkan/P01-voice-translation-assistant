@@ -1,6 +1,7 @@
 import { setMaxListeners } from 'node:events';
 import type {
   ErrorInfo,
+  Glossary,
   ServerMessageV3 as ServerMessage,
   SpeechServices,
   SttCloseEvent,
@@ -15,6 +16,7 @@ import type {
   TranslationResult,
   Translator,
 } from '@p01/shared';
+import { BookmarkService } from '../../src/bookmarks/service';
 import { parseConfig } from '../../src/config';
 import { silentLogger, type Logger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
@@ -179,12 +181,14 @@ export interface Harness {
   services: SpeechServices;
   deps: SessionDeps;
   store: FileSessionStore;
+  /** Glossaries the session can read after the meeting; replace an entry to simulate an edit. */
+  glossaries: Map<string, Glossary>;
 }
 
 export async function openHarness(
   opts: {
     env?: Record<string, string | undefined>;
-    config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean; diarization: boolean }>;
+    config?: Partial<{ sourceLanguage: 'tr' | 'en' | 'de'; targetLanguage: 'tr' | 'en' | 'de'; bidirectional: boolean; diarization: boolean; extraTargetLanguages: Array<'tr' | 'en' | 'de' | 'fr' | 'es'> }>;
     translator?: Translator;
     /** Replace the STT fake (e.g. one that fails the first open). */
     stt?: FakeStt;
@@ -198,6 +202,10 @@ export async function openHarness(
     liveNotesClock?: SessionDeps['liveNotesClock'];
     timeouts?: SessionDeps['timeouts'];
     supervisor?: SessionDeps['supervisor'];
+    /** A glossary the session starts with (ARCHITECTURE §22.2); later edits go through `Harness.glossaries`. */
+    glossary?: Glossary;
+    /** Bookmark service with a test clock (ARCHITECTURE §22.4). Default: an in-memory one with the real clock. */
+    bookmarks?: BookmarkService;
   } = {},
 ): Promise<Harness> {
   const stt = opts.stt ?? new FakeStt();
@@ -208,16 +216,18 @@ export async function openHarness(
   const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new FileSessionStore(config.dataDir, opts.log ?? silentLogger);
-  const deps: SessionDeps = { config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
+  const glossaries = new Map<string, Glossary>(opts.glossary ? [[opts.glossary.id, opts.glossary]] : []);
+  const deps: SessionDeps = { ...(opts.bookmarks ? { bookmarks: opts.bookmarks } : {}), glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
-    { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },
+    { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.glossary ? { glossaryId: opts.glossary.id } : {}), ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },
     sink,
     deps,
   );
+  if (opts.glossary) session.setGlossary(opts.glossary);
   await session.open();
   sink.clear();
-  return { session, sink, stt, translator, notes, liveNotes, notesTranslator, services, deps, store };
+  return { session, sink, stt, translator, notes, liveNotes, notesTranslator, services, deps, store, glossaries };
 }
 
 /** Let queued microtasks / timers settle. */

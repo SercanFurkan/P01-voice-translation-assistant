@@ -6,6 +6,10 @@ export interface NotesLabels {
   notesWord: string;
   overview: string;
   keyPoints: string;
+  /** Heading of the timeline of turning points (§22.3). */
+  keyMoments: string;
+  /** Plain marker in front of a moment the user bookmarked: text, never an emoji (§22.4). */
+  bookmarkMarker: string;
   decisions: string;
   actionItems: string;
   openQuestions: string;
@@ -30,6 +34,8 @@ const EN: NotesLabels = {
   notesWord: 'Meeting notes',
   overview: 'Overview',
   keyPoints: 'Key points',
+  keyMoments: 'Key moments',
+  bookmarkMarker: '[bookmark]',
   decisions: 'Decisions',
   actionItems: 'Action items',
   openQuestions: 'Open questions',
@@ -51,6 +57,8 @@ const TR: NotesLabels = {
   notesWord: 'Toplantı notları',
   overview: 'Özet',
   keyPoints: 'Öne çıkanlar',
+  keyMoments: 'Önemli anlar',
+  bookmarkMarker: '[bookmark]',
   decisions: 'Kararlar',
   actionItems: 'Takip işleri',
   openQuestions: 'Açık sorular',

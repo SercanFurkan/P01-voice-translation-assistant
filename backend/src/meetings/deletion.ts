@@ -21,6 +21,8 @@ export interface MeetingDeletionDeps {
   emailLog: { deleteForSession(sessionId: string): number } | null;
   share: { deleteDeliveriesForSession(sessionId: string): number };
   exportCache: { evictSession(sessionId: string): void };
+  /** Bookmarks have no foreign key to the meeting, so they are removed here (ARCHITECTURE §22.4). */
+  bookmarks?: { deleteSession(sessionId: string): number };
   log: Logger;
   /** Test hook; default `fs.rm(path, {recursive, force})`. */
   removeDir?: (path: string) => Promise<void>;
@@ -55,6 +57,7 @@ export class MeetingDeletion {
       await step('email_sends', () => d.emailLog?.deleteForSession(id));
       await step('share_deliveries', () => d.share.deleteDeliveriesForSession(id));
       await step('export_cache', () => d.exportCache.evictSession(id));
+      await step('bookmarks', () => d.bookmarks?.deleteSession(id));
     };
     try {
       await related();

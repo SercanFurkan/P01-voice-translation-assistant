@@ -9,7 +9,7 @@ const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/u;
 
 /**
  * Flatten the translatable strings of final notes into `{k, t}` items (ARCHITECTURE §12.9):
- * title, overview, kw.N, kp.N, dec.N, ai.N.task, ai.N.owner, ai.N.due, oq.N.
+ * title, overview, kw.N, kp.N, dec.N, ai.N.task, ai.N.owner, ai.N.due, oq.N, mo.N (moment text only).
  * Speaker ids (`speakerIds`, `ownerSpeakerId`) are never sent; `rebuildNotes` copies them.
  * Empty strings are skipped; owner only if non-null; due only if non-null and not an ISO date.
  */
@@ -30,6 +30,7 @@ export function flattenNotes(notes: MeetingNotes): FlatItem[] {
     add(`ai.${i}.due`, a.due !== null && ISO_DATE.test(a.due) ? null : a.due);
   });
   notes.openQuestions.forEach((x, i) => add(`oq.${i}`, x.text));
+  notes.moments?.forEach((x, i) => add(`mo.${i}`, x.text));
   return items;
 }
 
@@ -37,7 +38,7 @@ export interface RebuildResult {
   /** Structure of `source` with translated texts; missing/empty keys keep the source text. */
   notes: Pick<
     MeetingNotes,
-    'title' | 'overview' | 'keywords' | 'keyPoints' | 'decisions' | 'actionItems' | 'openQuestions'
+    'title' | 'overview' | 'keywords' | 'keyPoints' | 'decisions' | 'actionItems' | 'openQuestions' | 'moments'
   >;
   /** Number of keys that were sent. */
   sent: number;
@@ -79,6 +80,8 @@ export function rebuildNotes(source: MeetingNotes, translated: ReadonlyArray<{ k
         ...(a.ownerSpeakerId !== undefined ? { ownerSpeakerId: a.ownerSpeakerId } : {}),
       })),
       openQuestions: source.openQuestions.map((x, i) => item(x, pick(`oq.${i}`, x.text))),
+      // Text is translated; kind, time and sources are copied.
+      ...(source.moments ? { moments: source.moments.map((m, i) => ({ text: pick(`mo.${i}`, m.text), kind: m.kind, atMs: m.atMs, sourceSegmentIds: [...m.sourceSegmentIds] })) } : {}),
     },
   };
 }

@@ -52,6 +52,8 @@ export interface NotesFile {
 
 type SegmentEvent = { kind: 'segment' } & TranscriptSegment;
 type TranslationEvent = { kind: 'translation'; segmentId: string } & SegmentTranslation;
+/** Translation into an extra target language (ARCHITECTURE §22.1); the latest event per language wins. */
+type ExtraTranslationEvent = { kind: 'extraTranslation'; segmentId: string } & SegmentTranslation;
 
 const ID_RE = /^[A-Za-z0-9-]{8,64}$/;
 
@@ -74,6 +76,8 @@ export interface SessionStore {
   writeRecord(view: SessionView): Promise<boolean>;
   appendSegment(id: SessionId, segment: TranscriptSegment): Promise<boolean>;
   appendTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean>;
+  /** Latest state of the translation into one extra target language (`translation.language`), ARCHITECTURE §22.1. */
+  appendExtraTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean>;
   rewriteSegments(id: SessionId, segments: readonly TranscriptSegment[]): Promise<boolean>;
   writeTranscripts(id: SessionId, markdown: string, text: string): Promise<boolean>;
   writeSpeakers(id: SessionId, file: SpeakersFile): Promise<boolean>;
@@ -151,6 +155,11 @@ export class FileSessionStore implements SessionStore {
 
   appendTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean> {
     const event: TranslationEvent = { kind: 'translation', segmentId, ...translation };
+    return this.appendLine(id, event);
+  }
+
+  appendExtraTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean> {
+    const event: ExtraTranslationEvent = { kind: 'extraTranslation', segmentId, ...translation };
     return this.appendLine(id, event);
   }
 
@@ -280,9 +289,9 @@ export class FileSessionStore implements SessionStore {
     const byId = new Map<string, TranscriptSegment>();
     for (const line of raw.split('\n')) {
       if (line.trim() === '') continue;
-      let event: SegmentEvent | TranslationEvent;
+      let event: SegmentEvent | TranslationEvent | ExtraTranslationEvent;
       try {
-        event = JSON.parse(line) as SegmentEvent | TranslationEvent;
+        event = JSON.parse(line) as SegmentEvent | TranslationEvent | ExtraTranslationEvent;
       } catch {
         continue; // a torn last line after a crash
       }
@@ -302,13 +311,23 @@ export class FileSessionStore implements SessionStore {
         void _k;
         void _s;
         target.translation = translation;
+      } else if (event.kind === 'extraTranslation') {
+        const target = byId.get(event.segmentId);
+        if (!target) continue;
+        const { kind: _k, segmentId: _s, ...translation } = event;
+        void _k;
+        void _s;
+        const list = target.extraTranslations ?? (target.extraTranslations = []);
+        const at = list.findIndex((t) => t.language === translation.language);
+        if (at >= 0) list[at] = translation;
+        else list.push(translation);
       }
     }
     normalizeSegments(segments);
     return segments;
   }
 
-  private appendLine(id: SessionId, event: SegmentEvent | TranslationEvent): Promise<boolean> {
+  private appendLine(id: SessionId, event: SegmentEvent | TranslationEvent | ExtraTranslationEvent): Promise<boolean> {
     return this.enqueue(id, async () => {
       const dir = this.sessionDir(id);
       await mkdir(dir, { recursive: true });

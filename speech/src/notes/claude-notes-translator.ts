@@ -106,8 +106,8 @@ export class ClaudeNotesTranslator implements NotesTranslator {
         effort: 'medium',
         format: { type: 'json_schema', schema: TRANSLATE_JSON_SCHEMA as unknown as Record<string, unknown> },
       },
-      system: buildTranslateSystemPrompt(notes.language, targetLanguage),
-      messages: [{ role: 'user', content: buildTranslateUserMessage(items) }],
+      system: buildTranslateSystemPrompt(notes.language, targetLanguage, (request.glossary?.length ?? 0) > 0),
+      messages: [{ role: 'user', content: buildTranslateUserMessage(items, request.glossary) }],
     };
 
     return runTimedAttempt({
