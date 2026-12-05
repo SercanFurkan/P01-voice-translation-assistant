@@ -111,7 +111,9 @@ ARCHITECTURE 21.7 (150 tokens fixed + the sentence + 3 context lines; the transl
 = $0.0000339; × 900 segments per hour (15 per minute) = **$0.0305 ≈ $0.03 per extra language per meeting hour**
 (the same as the primary line above, as expected). Two extras: ≈ +$0.06, meeting total ≈ $0.45 instead of $0.39 (§9.4).
 Extras are skipped for sentences already in that language, so this is an upper bound. They are counted in the usage ledger
-and the cost limit (§9) like the primary.
+and the cost limit (§9) like the primary. Extras run on their own concurrency budget so they never delay the primary
+(ARCHITECTURE §22.1); the price is up to 2 × concurrency − 1 = 5 simultaneous Haiku calls per meeting instead of 3, which
+raises the per-meeting rate-limit use, not the cost.
 
 > **Update 2026-11-23 (approved, §5):** the end-of-meeting summary becomes *Smart meeting notes*. Re-estimated with the
 > current tokenizer, today's summary costs ≈ $0.33 per meeting hour, not $0.20 (the input repeats every sentence twice,

@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import type { ServerMessageV3 } from '@p01/shared';
+import { createSpeechServices } from '@p01/speech';
+import type { ServerMessageV3, SpeechServices } from '@p01/shared';
 import { boot, getDownload, MeetingClient, startMeeting } from './meeting-harness';
 
 const SENTENCE_FRAMES = 30;
@@ -41,6 +42,50 @@ it('2 extra languages: every final gets 3 translations and the primary pipelineM
   const text = (await getDownload(app, ended.downloads.text, 'text/plain')).body;
   expect(text).toMatch(/\(de\) \[de\] /);
 }, 20_000);
+
+/** Mock services whose translator takes 2.5 s for de/fr (the extras) and 0.8 s for the primary languages (one shared slot would serialise a burst). */
+function slowExtraServices(extraDelayMs: number): SpeechServices {
+  const base = createSpeechServices({ MOCK_MODE: 'true', LIVE_NOTES: 'false', MOCK_FAULTS: JSON.stringify({ translateDelayMs: 800 }) });
+  const translator = {
+    ...base.translator,
+    model: base.translator.model,
+    translate: async (request: Parameters<typeof base.translator.translate>[0], options?: Parameters<typeof base.translator.translate>[1]) => {
+      if (request.targetLanguage === 'de' || request.targetLanguage === 'fr') {
+        await new Promise<void>((resolve, reject) => {
+          const timer = setTimeout(resolve, extraDelayMs);
+          options?.signal?.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new Error('aborted'));
+          });
+        });
+      }
+      return base.translator.translate(request, options);
+    },
+  };
+  return { ...base, translator: translator as SpeechServices['translator'] };
+}
+
+it('slow extras (2.5 s) never delay the primary: while they run, a burst of finals is translated 3 at a time', async () => {
+  const { app } = await boot({ services: slowExtraServices(2500) });
+  const { client } = await startMeeting(app, undefined, { protocolVersion: 3, config: { extraTargetLanguages: ['de', 'fr'] } });
+  const isPrimary = (m: { language: string }) => m.language !== 'de' && m.language !== 'fr';
+  const primaries = () => client.ofType('translation.final').filter(isPrimary);
+  // One sentence first: its primary is done after 0.8 s, its two extras then hold their slots for 2.5 s.
+  client.sendAudio(SENTENCE_FRAMES);
+  await client.waitFor('translation.final', isPrimary, undefined, 10_000);
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  // The burst: 5 finals at once, each primary takes 0.8 s. With 3 primary slots that is 2 rounds (≈ 1.6 s);
+  // if the extras took primary capacity (the old design) the rounds would be 2 or more longer.
+  const burst = 5;
+  const sentAt = Date.now();
+  client.sendAudio(SENTENCE_FRAMES * burst);
+  await client.waitFor('translation.final', () => primaries().length >= 1 + burst, undefined, 15_000);
+  const elapsed = Date.now() - sentAt;
+  expect(elapsed).toBeLessThan(2400);
+  expect(primaries().every((m) => m.pipelineMs < 3000)).toBe(true);
+  client.send({ type: 'session.end' });
+  await client.waitFor('session.ended', undefined, undefined, 30_000);
+}, 60_000);
 
 it('a v2 connection never sees an extra translation, even when the config asks for them', async () => {
   const { app } = await boot();

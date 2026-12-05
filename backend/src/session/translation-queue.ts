@@ -1,13 +1,14 @@
 /**
  * Per-session bounded-concurrency job queue for translations.
  *
- * Jobs start in FIFO order, at most `concurrency` at a time. A slow job never blocks the others
- * (no head-of-line blocking beyond the concurrency limit), so results can complete out of order.
+ * Jobs start in FIFO order. A slow job never blocks the others (no head-of-line blocking beyond the concurrency limit),
+ * so results can complete out of order.
  *
- * Two priorities (ARCHITECTURE §22.1): a waiting `primary` job always starts before any waiting `extra` job, and an
- * `extra` job only starts while at least one slot stays free afterwards, so a primary job that arrives while extras are
- * running finds a free slot (concurrency 1 cannot reserve a slot: extras then run only on an idle queue). The primary
- * translation keeps its latency budget whatever the extras do.
+ * Two kinds of jobs with SEPARATE budgets (ARCHITECTURE §22.1): `primary` jobs run while fewer than `concurrency` primaries
+ * are running, `extra` jobs run while fewer than max(1, concurrency - 1) extras are running, and only when no primary is
+ * waiting. Extras therefore never take capacity from primaries: whatever the extras do (even a slow or retrying one),
+ * the primary translation sees exactly the queue it would see without extras. The price is more simultaneous provider
+ * calls: at most concurrency + max(1, concurrency - 1) (2 x concurrency - 1; 5 with the default 3).
  * Jobs receive an AbortSignal that fires on {@link abortAll}. A job's rejection is swallowed here:
  * jobs report their own outcome (the session sends translation.final / translation.failed).
  */
@@ -17,7 +18,8 @@ export type QueuePriority = 'primary' | 'extra';
 export class TranslationQueue {
   private readonly waiting: QueueJob[] = [];
   private readonly waitingExtra: QueueJob[] = [];
-  private running = 0;
+  private runningPrimary = 0;
+  private runningExtra = 0;
 
   private controller = new AbortController();
   private idleResolvers: Array<() => void> = [];
@@ -28,11 +30,11 @@ export class TranslationQueue {
 
   /** Queued + running jobs. */
   get pending(): number {
-    return this.waiting.length + this.waitingExtra.length + this.running;
+    return this.waiting.length + this.waitingExtra.length + this.runningPrimary + this.runningExtra;
   }
 
   get runningCount(): number {
-    return this.running;
+    return this.runningPrimary + this.runningExtra;
   }
 
   enqueue(job: QueueJob, priority: QueuePriority = 'primary'): void {
@@ -69,32 +71,37 @@ export class TranslationQueue {
     this.notifyIdleIfDone();
   }
 
+  /** Peak number of simultaneous extra jobs. */
+  private get extraBudget(): number {
+    return Math.max(1, this.concurrency - 1);
+  }
+
   private pump(): void {
-    while (this.running < this.concurrency) {
-      let job = this.waiting.shift();
-      if (job === undefined && this.mayStartExtra()) {
-        job = this.waitingExtra.shift();
-      }
-      if (job === undefined) return;
-      this.running++;
-      const signal = this.controller.signal;
-      const run = job;
-      // Start asynchronously so callers can finish their own bookkeeping (e.g. send transcript.final) first.
-      void Promise.resolve()
-        .then(() => run(signal))
-        .catch(() => {
-          /* jobs report their own failures */
-        })
-        .finally(() => {
-          this.running--;
-          this.pump();
-          this.notifyIdleIfDone();
-        });
+    for (;;) {
+      if (this.waiting.length > 0 && this.runningPrimary < this.concurrency) {
+        this.start(this.waiting.shift() as QueueJob, 'primary');
+      } else if (this.waiting.length === 0 && this.waitingExtra.length > 0 && this.runningExtra < this.extraBudget) {
+        this.start(this.waitingExtra.shift() as QueueJob, 'extra');
+      } else return;
     }
   }
 
-  private mayStartExtra(): boolean {
-    return this.concurrency === 1 ? this.running === 0 : this.running < this.concurrency - 1;
+  private start(run: QueueJob, priority: QueuePriority): void {
+    if (priority === 'primary') this.runningPrimary++;
+    else this.runningExtra++;
+    const signal = this.controller.signal;
+    // Start asynchronously so callers can finish their own bookkeeping (e.g. send transcript.final) first.
+    void Promise.resolve()
+      .then(() => run(signal))
+      .catch(() => {
+        /* jobs report their own failures */
+      })
+      .finally(() => {
+        if (priority === 'primary') this.runningPrimary--;
+        else this.runningExtra--;
+        this.pump();
+        this.notifyIdleIfDone();
+      });
   }
 
   private notifyIdleIfDone(): void {

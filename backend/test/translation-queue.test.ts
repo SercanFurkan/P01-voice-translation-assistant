@@ -96,65 +96,93 @@ describe('TranslationQueue', () => {
 });
 
 describe('TranslationQueue priorities (ARCHITECTURE §22.1)', () => {
-  it('a waiting primary job starts before every waiting extra job, whatever the enqueue order', async () => {
-    const q = new TranslationQueue(2);
-    const started: string[] = [];
+  const hold = () => {
     const gate = deferred<void>();
+    const started: string[] = [];
     const job = (name: string) => async () => {
       started.push(name);
       await gate.promise;
     };
-    q.enqueue(job('p0')); // takes the first slot
+    return { gate, started, job };
+  };
+
+  it('extras have their own budget: with concurrency 3, two running extras hold their slots and 3 primaries all start at once', async () => {
+    const q = new TranslationQueue(3);
+    const { gate, started, job } = hold();
+    for (let i = 0; i < 6; i++) q.enqueue(job(`e${i}`), 'extra');
+    await tick();
+    expect(started).toEqual(['e0', 'e1']); // max(1, 3 - 1) extras
+    for (let i = 0; i < 3; i++) q.enqueue(job(`p${i}`));
+    await tick();
+    expect(started).toEqual(['e0', 'e1', 'p0', 'p1', 'p2']); // nobody waited for an extra
+    expect(q.runningCount).toBe(5); // 2 x concurrency - 1
+    gate.resolve();
+    await q.idle();
+    expect(started).toHaveLength(9);
+  });
+
+  it('a slow extra never delays a primary: a burst of primaries runs `concurrency` at a time', async () => {
+    const q = new TranslationQueue(3);
+    const slow = deferred<void>();
+    const started: string[] = [];
+    q.enqueue(async () => { started.push('slow-extra'); await slow.promise; }, 'extra');
+    const primaries = Array.from({ length: 6 }, () => deferred<void>());
+    primaries.forEach((d, i) => q.enqueue(async () => { started.push(`p${i}`); await d.promise; }));
+    await tick();
+    expect(started).toEqual(['slow-extra', 'p0', 'p1', 'p2']);
+    primaries[0]!.resolve();
+    await tick();
+    expect(started).toContain('p3'); // the next primary takes the freed primary slot, the extra still holds its own
+    primaries.forEach((d) => d.resolve());
+    slow.resolve();
+    await q.idle();
+  });
+
+  it('a waiting primary job starts before every waiting extra job, whatever the enqueue order', async () => {
+    const q = new TranslationQueue(2);
+    const { gate, started, job } = hold();
+    q.enqueue(job('p0'));
+    q.enqueue(job('p1'));
+    q.enqueue(job('p2')); // waits: both primary slots are taken
     q.enqueue(job('e1'), 'extra');
     q.enqueue(job('e2'), 'extra');
-    q.enqueue(job('p3'));
     await tick();
-    // concurrency 2: p0 runs, an extra needs a free slot AFTER it starts (so only one slot is left for primaries)
-    expect(started).toEqual(['p0', 'p3']);
+    // extras start only when no primary is waiting
+    expect(started).toEqual(['p0', 'p1']);
     gate.resolve();
     await q.idle();
-    expect(started).toEqual(['p0', 'p3', 'e1', 'e2']);
+    expect(started.slice(0, 3)).toEqual(['p0', 'p1', 'p2']);
+    expect(started).toHaveLength(5);
   });
 
-  it('extras never take the last free slot: a primary job that arrives while extras run starts at once', async () => {
-    const q = new TranslationQueue(3);
-    const gate = deferred<void>();
-    const started: string[] = [];
-    for (let i = 0; i < 6; i++) q.enqueue(async () => { started.push(`e${i}`); await gate.promise; }, 'extra');
-    await tick();
-    expect(started).toEqual(['e0', 'e1']); // 3 slots, extras stop at 2
-    expect(q.runningCount).toBe(2);
-    q.enqueue(async () => { started.push('p'); }); // primary
-    await tick();
-    expect(started).toContain('p'); // did not wait for an extra to finish
-    gate.resolve();
-    await q.idle();
-    expect(started).toHaveLength(7);
-  });
-
-  it('with concurrency 1 extras still run, but only on an idle queue and behind every primary', async () => {
+  it('with concurrency 1 extras still run (one at a time, own slot), and every primary goes first', async () => {
     const q = new TranslationQueue(1);
-    const started: string[] = [];
-    const gate = deferred<void>();
-    q.enqueue(async () => { started.push('e0'); await gate.promise; }, 'extra');
-    q.enqueue(async () => { started.push('e1'); }, 'extra');
-    q.enqueue(async () => { started.push('p'); });
+    const { gate, started, job } = hold();
+    q.enqueue(job('e0'), 'extra');
+    q.enqueue(job('e1'), 'extra');
+    q.enqueue(job('p0'));
+    q.enqueue(job('p1'));
     await tick();
-    expect(started).toEqual(['e0']);
+    expect(started).toEqual(['e0', 'p0']); // an extra on its own budget, the primary on its own
     gate.resolve();
     await q.idle();
-    expect(started).toEqual(['e0', 'p', 'e1']);
+    expect(started.indexOf('p1')).toBeLessThan(started.indexOf('e1'));
   });
 
   it('abortAll drops waiting extras too, and idle() resolves', async () => {
     const q = new TranslationQueue(1);
     const ran: string[] = [];
-    q.enqueue(async (signal) => { await new Promise((r) => signal.addEventListener('abort', r)); ran.push('p'); });
-    q.enqueue(async () => { ran.push('e'); }, 'extra');
+    const waitForAbort = (name: string) => async (signal: AbortSignal) => {
+      await new Promise((r) => signal.addEventListener('abort', r));
+      ran.push(name);
+    };
+    q.enqueue(waitForAbort('p'));
+    q.enqueue(waitForAbort('e0'), 'extra'); // runs on the extra budget
+    q.enqueue(async () => { ran.push('e1'); }, 'extra'); // waits behind e0
     await tick();
     q.abortAll();
     await q.idle();
-    expect(ran).toEqual(['p']);
+    expect(ran.sort()).toEqual(['e0', 'p']);
     expect(q.pending).toBe(0);
   });
 });

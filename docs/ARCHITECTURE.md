@@ -3540,9 +3540,12 @@ mid-meeting, back-filling a new language, shared glossaries, audio clips.
 - **Direction rule** (`extraPlans`, next to `planTranslation`): for a final with detected language `L`, the extras are
   every extra language `≠ L`; `L = null` → all of them. The source text is always the original sentence (never the
   primary translation). Primary skipped (one-way, `L` = target) does not skip the extras.
-- **Queue.** One job per (segment, language). `TranslationQueue.enqueue(job, priority = 'primary' | 'extra')`: a free slot
-  goes to a waiting primary job first, and extras may occupy at most `max(1, concurrency − 1)` slots, so with the default
-  `TRANSLATION_CONCURRENCY=3` one slot is always left for the primary job. Extras start only when no primary job waits.
+- **Queue.** One job per (segment, language). `TranslationQueue.enqueue(job, priority = 'primary' | 'extra')` with two
+  SEPARATE budgets: primary jobs run while fewer than `concurrency` primaries run; extra jobs run while fewer than
+  `max(1, concurrency − 1)` extras run, and only when no primary job waits. Extras never take capacity from primaries, so a
+  slow or retrying extra (up to ≈ 10 s: 4 s timeout + retry-after + 4 s) cannot delay the primary translation. Trade-off:
+  peak simultaneous provider calls are `2 × concurrency − 1` (5 with the default `TRANSLATION_CONCURRENCY=3`) instead of 3, so
+  the Anthropic rate limit of the key must allow it (one meeting rarely gets there; many parallel meetings multiply it).
   The primary keeps its ≤ 3 s budget (§7). Pipeline latency samples, `status.translation` health and the consecutive-failure
   counter use primary jobs only; extras count in the translation totals and in the usage ledger (they cost money).
 - **Messages.** `translation.partial/final` already carry `language`. `TranslationFailedMessage.language?` and

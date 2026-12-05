@@ -97,24 +97,25 @@ describe('extra target languages in the session pipeline', () => {
     expect(h.translator.calls).toHaveLength(1);
   });
 
-  it('a primary job is never queued behind extras: waiting primaries start before waiting extras', async () => {
+  it('extras use their own budget: in a burst every primary starts at once (3 slots) while extras run beside them', async () => {
     const h = await withExtras({ env: { TRANSLATION_CONCURRENCY: '3' } });
     for (let i = 1; i <= 4; i++) h.stt.current.final(`Cümle ${i}.`, 'tr', i * 1000, i * 1000 + 500);
     await tick();
     const started = () => h.translator.calls.map((c) => [c.request.segmentId, c.request.targetLanguage]);
-    // 3 slots: p1 runs, one extra of final 1 uses the spare capacity, the second extra has to wait, p2 takes the last slot
-    expect(started()).toEqual([['seg-000001', 'en'], ['seg-000001', 'de'], ['seg-000002', 'en']]);
-    h.translator.calls[0]!.succeed(); // frees a slot: the waiting primaries p3 go before the waiting extra (fr of final 1)
+    const primaries = () => started().filter(([, l]) => l === 'en').map(([id]) => id);
+    // The first three primaries run at once although extras exist; the fourth waits only for a PRIMARY slot.
+    expect(primaries()).toEqual(['seg-000001', 'seg-000002', 'seg-000003']);
+    // Extras run beside them on their own budget (max(1, 3 - 1) = 2), they do not take primary slots.
+    expect(started().filter(([, l]) => l !== 'en').length).toBeLessThanOrEqual(2);
+    expect(h.translator.calls.length).toBeLessThanOrEqual(5); // 2 x concurrency - 1 calls in flight
+    h.translator.calls[0]!.succeed(); // frees a primary slot: p4 starts (before any extra)
     await tick();
-    expect(started()[3]).toEqual(['seg-000003', 'en']);
+    expect(primaries()).toEqual(['seg-000001', 'seg-000002', 'seg-000003', 'seg-000004']);
     h.translator.calls[1]!.succeed();
+    h.translator.calls[2]!.succeed();
     await tick();
-    expect(started()[4]).toEqual(['seg-000004', 'en']);
     await settleAll(h);
-    const targets = started();
-    expect(targets).toHaveLength(12);
-    // every primary was started before the first extra that had to wait
-    expect(targets.findIndex(([, l]) => l === 'fr')).toBeGreaterThan(targets.findIndex(([id, l]) => id === 'seg-000004' && l === 'en'));
+    expect(started()).toHaveLength(12);
   });
 
   it('while extras run, a late primary still finds a free slot', async () => {
