@@ -124,11 +124,11 @@ export function MeetingRow({ meeting, api, onRenamed, onDelete, onNotice }: Meet
             </div>
           </form>
         ) : (
-          <h3 className="meetings-row__title">
+          <h2 className="meetings-row__title">
             <Link to={meetingPath(meeting.sessionId)} className="meetings-row__link">
               {title}
             </Link>
-          </h3>
+          </h2>
         )}
         <p className="meetings-row__meta">
           <time dateTime={meeting.startedAt}>{formatStarted(meeting.startedAt)}</time>

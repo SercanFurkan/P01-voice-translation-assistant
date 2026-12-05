@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router';
 import { useAuth } from '../auth/auth-context';
 import { Button } from '../components/Button';
@@ -40,6 +40,8 @@ export default function AccountPage() {
   const [fieldError, setFieldError] = useState<string | undefined>();
   const [formError, setFormError] = useState<string | null>(null);
 
+  const passwordInput = useRef<HTMLInputElement>(null);
+
   const runExport = async () => {
     if (exportState.kind === 'busy') return;
     setExportState({ kind: 'busy' });
@@ -72,6 +74,7 @@ export default function AccountPage() {
     if (busy) return;
     if (password.length === 0) {
       setFieldError(copy.account.passwordRequired);
+      passwordInput.current?.focus();
       return;
     }
     if (!understood) return;
@@ -84,7 +87,10 @@ export default function AccountPage() {
       setBusy(false);
       const status = statusOf(e);
       const wait = e instanceof MeetingsApiError ? e.retryAfterSec : undefined;
-      if (status === 403) setFieldError(copy.account.wrongPassword);
+      if (status === 403) {
+        setFieldError(copy.account.wrongPassword);
+        passwordInput.current?.focus();
+      }
       else if (status === 409) setFormError(e instanceof MeetingsApiError && e.info.message.includes('progress') ? copy.account.inProgress : copy.account.liveMeeting);
       else if (status === 429) setFormError(copy.account.rateLimited(wait));
       else if (status === 503) setFormError(copy.account.unavailable);
@@ -158,6 +164,7 @@ export default function AccountPage() {
               setPassword(e.target.value);
               setFieldError(undefined);
             }}
+            ref={passwordInput}
             data-autofocus=""
           />
           <label className="account-form__check">

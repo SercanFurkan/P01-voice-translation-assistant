@@ -3029,16 +3029,6 @@ one session. Cookie user required (401); db mode only (503); one export at a tim
 `RATE_LIMITED`, retryable, `Retry-After: 5`). No secrets or hashes in it. A ZIP form is issue #7's job, later.
 Log `info` `account exported {userId, sessions, bytes, durationMs}`.
 
-### 20.12a Past meetings screens (frontend, issue #15)
-Routes `/app/meetings` (list, filters, search; `?q=&from=&to=&language=`) and `/app/account` (export, delete account),
-code in `frontend/src/meetings/`. Search hits link to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and
-hits without a segment link to the plain meeting URL). `EndedView` reads `segment`: when that segment is among the
-loaded transcript rows it opens the transcript, scrolls to the row and marks it (`data-target`); otherwise it shows a
-short note with the `t` position (`m:ss`). A reopened meeting has no transcript rows yet because there is no JSON
-segments route; when `GET /api/sessions/:id/segments` exists, loading its rows into the meeting state in `loadEnded`
-is all that is needed for the scroll to work. Snippets are rendered as text with `<mark>` from the server ranges
-(UTF-16 units, never lower-cased or normalised on the client). Queries and transcript text are never logged.
-
 ### 20.13 Retention
 `SESSION_RETENTION_DAYS`: empty or `0` = off (default); otherwise an integer 1–3650 (only `^\d+$` is accepted). `backend/src/meetings/retention.ts`
 (api): `RetentionJob` with an injected clock `{now(): number; setTimeout; clearTimeout}` (test hook
@@ -3091,6 +3081,22 @@ and **api** (config, routes, deletion, account, retention, wiring in `app.ts`). 
 `tests/`. Full task list with files and acceptance: `docs/issues/backlog/06-meetings-db-plan.md`.
 
 ---
+
+### 20.16 Web UI for past meetings (issue #15)
+Frontend only; no backend change. Code in `frontend/src/meetings/`, API client `HttpMeetingsApi` over §20.10–§20.12.
+- **Routes:** `/app/meetings` (list, filters and search; state in the URL: `?q=&from=&to=&language=`) and `/app/account`
+  (export all data, delete account with password re-check and explicit confirmation, then logged out and sent to `/`).
+  Both are linked from the user menu. A 503 (files mode) shows a calm "not available here" state, any 401 logs out (§14.8).
+- **Open at segment:** a search hit links to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and hits
+  without a segment link to the plain meeting URL). `EndedView` opens the transcript, scrolls to the row and marks it
+  when that segment is among the loaded rows; otherwise it shows a short note with the `t` position (`m:ss`).
+- **Follow-up API gap:** there is no JSON route for the segments of a past meeting, so a reopened meeting has no
+  transcript rows and only the note is shown. When `GET /api/sessions/:id/segments` exists, loading its rows into the
+  meeting state in `loadEnded` is all the scroll needs.
+- **Snippets** are plain text; the client wraps `<mark>` from the server's UTF-16 ranges and never lower-cases or
+  normalises the text. Queries, snippets and passwords are never logged.
+- **Demo mode** (`vite build --mode demo`, no backend): an in-memory API; `?demo-meetings=empty|error|unavailable|many`
+  at load time picks the state it serves. Screenshots: `docs/screenshots/15/`, made by `frontend/scripts/shoot-meetings.mjs`.
 
 ## 21. Going online: HTTPS, limits, usage and cost, metrics, backups (issue #11)
 

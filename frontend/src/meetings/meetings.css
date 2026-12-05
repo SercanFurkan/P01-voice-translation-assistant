@@ -110,6 +110,20 @@
 }
 
 /* ---------- list ---------- */
+.meetings__title,
+.meetings-state__title,
+.account-card__title {
+  text-wrap: balance;
+}
+.meetings-row__meta,
+.meetings-hit__meta,
+.meetings-count {
+  font-variant-numeric: tabular-nums;
+}
+.meetings .mn-button,
+.meetings-icon-button {
+  touch-action: manipulation;
+}
 .meetings__results {
   min-height: 120px;
 }
@@ -410,4 +424,9 @@
     align-self: flex-end;
     margin-block-start: calc(-1 * var(--space-2));
   }
+}
+
+/* Scrolling inside a dialog must not scroll the page behind it. */
+.mn-dialog {
+  overscroll-behavior: contain;
 }

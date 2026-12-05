@@ -67,7 +67,7 @@ export const copy = {
     lead: 'Find, reopen, rename or delete the meetings you have had.',
     newMeeting: 'New meeting',
     searchLabel: 'Search your meetings',
-    searchPlaceholder: 'Words, titles or notes',
+    searchPlaceholder: 'Words, titles or notes…',
     searchSubmit: 'Search',
     searchClear: 'Clear search',
     searchTooLong: (max: number) => `Use ${max} characters or fewer.`,
