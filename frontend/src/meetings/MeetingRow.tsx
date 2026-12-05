@@ -138,7 +138,16 @@ export function MeetingRow({ meeting, api, onRenamed, onDelete, onNotice }: Meet
         <div className="meetings-row__chips">
           {live ? <StatusChip tone="live">{copy.meetings.live}</StatusChip> : null}
           {meeting.state === 'failed' ? <StatusChip tone="error">{copy.meetings.failed}</StatusChip> : null}
-          {!live ? <StatusChip tone={NOTES_TONE[meeting.notesStatus]}>{copy.meetings.notes[meeting.notesStatus]}</StatusChip> : null}
+          {/* "Ready" is the normal case: plain text. Chips are kept for states that need attention. */}
+          {!live && meeting.notesStatus === 'ready' ? (
+            <span className="meetings-row__notes-ready">
+              <Icon name="circle-check" size={16} />
+              {copy.meetings.notes.ready}
+            </span>
+          ) : null}
+          {!live && meeting.notesStatus !== 'ready' ? (
+            <StatusChip tone={NOTES_TONE[meeting.notesStatus]}>{copy.meetings.notes[meeting.notesStatus]}</StatusChip>
+          ) : null}
         </div>
         {meeting.speakerNames.length > 0 ? <p className="meetings-row__speakers">{copy.meetings.speakers(meeting.speakerNames.join(', '))}</p> : null}
       </div>

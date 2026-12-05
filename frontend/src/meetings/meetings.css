@@ -156,6 +156,10 @@
   overflow-wrap: anywhere;
 }
 .meetings-row__link {
+  /* 19px text alone is a poor touch target: pad the link to 44px without moving the layout. */
+  display: inline-block;
+  padding-block: 13px;
+  margin-block: -13px;
   color: var(--color-text);
   text-decoration: none;
 }
@@ -429,4 +433,13 @@
 /* Scrolling inside a dialog must not scroll the page behind it. */
 .mn-dialog {
   overscroll-behavior: contain;
+}
+
+.meetings-row__notes-ready {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--color-accent);
+  font-size: 0.875rem;
+  font-weight: 700;
 }
