@@ -12,6 +12,7 @@ import {
 import { errorInfo } from '../errors';
 import { isValidConsent } from '../consent/notices';
 import { resolveNotesLanguages } from '../session/notes-languages';
+import { checkExtraTargetLanguages } from '../session/translation-direction';
 import { checkLevelsShape } from '../speakers/levels';
 
 export type ParseResult =
@@ -56,6 +57,9 @@ function isShortString(v: unknown): v is string {
  *  - session.start with another audio format            -> fatal INVALID_AUDIO_FORMAT
  *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
  *  - audio.levels on a v2 connection or with a bad shape -> non-fatal INVALID_MESSAGE (§17.7)
+ *  - session.start config.extraTargetLanguages not an array of strings (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE;
+ *    a duplicate, more than MAX_TARGET_LANGUAGES - 1, an unknown code or the source/target language -> fatal
+ *    UNSUPPORTED_LANGUAGE (§22.1)
  *
  * `version` is the protocol version of the connection (2 until a session started as v3).
  */
@@ -88,9 +92,15 @@ export function parseClientMessage(text: string, version: ProtocolVersion = 2): 
       }
       return { ok: true, message: { type: 'auth', token: raw.token } };
 
-    case 'translation.retry':
+    case 'translation.retry': {
       if (!isShortString(raw.segmentId)) return fail('INVALID_MESSAGE', 'translation.retry.segmentId must be a string.');
+      // v3 only (§22.1); a v2 connection cannot have extra languages, so the key is ignored there.
+      if (version === 3 && raw.language !== undefined) {
+        if (!isLanguage(raw.language)) return fail('INVALID_MESSAGE', 'translation.retry.language must be a language code.');
+        return { ok: true, message: { type: 'translation.retry', segmentId: raw.segmentId, language: raw.language } };
+      }
       return { ok: true, message: { type: 'translation.retry', segmentId: raw.segmentId } };
+    }
 
     case 'session.resume': {
       if (!isProtocolVersion(raw.protocolVersion)) {
@@ -161,6 +171,11 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   if (diarization !== undefined && typeof diarization !== 'boolean') {
     return fail('INVALID_MESSAGE', 'config.diarization must be a boolean.');
   }
+  // v3 only, like diarization: ignored on a v2 start.
+  const extraRaw = version === 3 ? config.extraTargetLanguages : undefined;
+  if (extraRaw !== undefined && (!Array.isArray(extraRaw) || !extraRaw.every((l) => typeof l === 'string'))) {
+    return fail('INVALID_MESSAGE', 'config.extraTargetLanguages must be an array of language codes.');
+  }
   if (!Array.isArray(audioSources) || audioSources.length > 2 || !audioSources.every((s) => s === 'mic' || s === 'tab')) {
     return fail('INVALID_MESSAGE', 'config.audioSources must be an array of "mic" | "tab".');
   }
@@ -171,8 +186,10 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
   if (sourceLanguage === targetLanguage) {
     return fail('UNSUPPORTED_LANGUAGE', 'Source and target language must differ.', true);
   }
+  const extra = checkExtraTargetLanguages(extraRaw as string[] | undefined, sourceLanguage, targetLanguage);
+  if (!extra.ok) return fail('UNSUPPORTED_LANGUAGE', extra.reason, true);
   // Validated here; the default rule for omitted/empty values is applied when the session config is resolved.
-  const notes = resolveNotesLanguages(notesLanguages as string[] | undefined, { sourceLanguage, targetLanguage });
+  const notes = resolveNotesLanguages(notesLanguages as string[] | undefined, { sourceLanguage, targetLanguage }, extra.languages);
   if (!notes.ok) return fail('UNSUPPORTED_LANGUAGE', notes.reason, true);
 
   const audio = raw.audio;
@@ -194,6 +211,7 @@ function parseStart(raw: Record<string, unknown>): ParseResult {
         // An invalid consent is dropped here; the gateway rejects a missing one when REQUIRE_CONSENT=true (§16).
         ...(isValidConsent(consent) ? { consent: { noticeVersion: consent.noticeVersion, method: consent.method, confirmedAt: consent.confirmedAt } } : {}),
         ...(diarization !== undefined ? { diarization } : {}),
+        ...(extra.languages.length > 0 ? { extraTargetLanguages: extra.languages } : {}),
       },
       audio: { ...AUDIO_FORMAT },
     },

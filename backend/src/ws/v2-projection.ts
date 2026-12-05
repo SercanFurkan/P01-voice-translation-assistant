@@ -123,13 +123,23 @@ function downloads(d: TranscriptDownloads): TranscriptDownloads {
   return { markdown: d.markdown, text: d.text, notes: d.notes };
 }
 
+/** What the projection needs to know about the session behind the connection. */
+export interface V2Context {
+  /** `config.extraTargetLanguages` of the session (§22.1): messages about them are not part of the v2 stream. */
+  extraLanguages?: readonly string[];
+}
+
 /**
  * The v2 form of an outgoing message, or null when v2 clients must not receive it (every type that is not in
- * `V2_SERVER_MESSAGE_TYPES`, e.g. `speakers.update`).
+ * `V2_SERVER_MESSAGE_TYPES`, e.g. `speakers.update`, and translation messages about extra target languages, §22.1).
  */
-export function toV2(message: ServerMessageV3): ServerMessage | null {
+export function toV2(message: ServerMessageV3, context: V2Context = {}): ServerMessage | null {
   if (!V2_TYPES.has(message.type)) return null;
   const m = message as ServerMessage;
+  const extras = context.extraLanguages ?? [];
+  if ((m.type === 'translation.partial' || m.type === 'translation.final') && extras.includes(m.language)) return null;
+  // The primary translation.failed never carries `language`; only extra languages do.
+  if (m.type === 'translation.failed' && m.language !== undefined) return null;
   switch (m.type) {
     case 'session.started':
       return {

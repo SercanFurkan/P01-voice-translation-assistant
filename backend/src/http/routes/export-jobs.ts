@@ -15,6 +15,7 @@ import { sendApiError, sendJson } from '../respond';
 import type { RouteContext, Router } from '../router';
 import { accessibleSession } from '../session-access';
 import { answerIfDisabled } from './integrations';
+import { isSessionLanguage } from '../../session/notes-languages';
 
 const INCLUDES: readonly ExportInclude[] = ['notes', 'transcript'];
 const FOLDER_ID = /^[A-Za-z0-9_-]{1,200}$/;
@@ -94,8 +95,8 @@ export function registerExportJobRoutes(router: Router): void {
     if (!view) return;
 
     const { lang } = parsed;
-    if (lang !== 'all' && lang !== view.config.sourceLanguage && lang !== view.config.targetLanguage) {
-      sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be the source or the target language of the session.');
+    if (lang !== 'all' && !isSessionLanguage(view.config, lang)) {
+      sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be a language of the session (source, target or extra target).');
       return;
     }
     const hasNotes = selectNotes(view, lang) !== null;

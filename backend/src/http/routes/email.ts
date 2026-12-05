@@ -8,6 +8,7 @@ import { sendApiError, sendJson } from '../respond';
 import type { Router } from '../router';
 import { accessibleSession } from '../session-access';
 import { answerIfDisabled } from './integrations';
+import { isSessionLanguage } from '../../session/notes-languages';
 
 export function registerEmailRoutes(router: Router): void {
   router.post('/api/sessions/:id/email', async (ctx) => {
@@ -31,8 +32,8 @@ export function registerEmailRoutes(router: Router): void {
     const view = await accessibleSession(ctx);
     if (!view) return;
     const request = parsed.value;
-    if (request.lang !== view.config.sourceLanguage && request.lang !== view.config.targetLanguage) {
-      sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be the source or the target language of the session.');
+    if (!isSessionLanguage(view.config, request.lang)) {
+      sendApiError(ctx.res, 400, 'INVALID_MESSAGE', 'lang must be a language of the session (source, target or extra target).');
       return;
     }
     if (request.include.includes('notes') && selectNotes(view, request.lang) === null) {

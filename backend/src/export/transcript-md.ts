@@ -1,6 +1,6 @@
 import type { SessionView } from '../session/view';
 import { activeSpeakers, speakerIndex } from '../speakers/resolve';
-import { escapeMarkdown, formatClock, formatDateTime, languagePair, singleLine, translationLine, type RenderOptions } from './format';
+import { escapeMarkdown, extraTranslationLines, formatClock, formatDateTime, languagePair, singleLine, translationLine, type RenderOptions } from './format';
 import { renderNotesForTranscript } from './notes-md';
 
 /**
@@ -28,6 +28,7 @@ export function renderTranscriptMarkdown(view: SessionView, options: RenderOptio
     out.push(`**[${formatClock(s.startMs)}] ${who === undefined ? '' : `${escapeMarkdown(who)} `}(${lang})** ${singleLine(s.text)}`);
     const t = translationLine(s);
     if (t) out.push(`> **(${t.language})** ${t.text}`);
+    for (const x of extraTranslationLines(s)) out.push(`> **(${x.language})** ${x.text}`);
     out.push('');
   }
   return out.join('\n').trimEnd() + '\n';

@@ -16,6 +16,7 @@ import { errorInfo } from '../errors';
 import type { Logger } from '../log';
 import { attributeSegments } from '../speakers/resolve';
 import { NotesUsageTotals, runNotesCall } from './notes-call';
+import { isSessionLanguage } from './notes-languages';
 
 /** What the coordinator needs from its session. */
 export interface NotesHost {
@@ -217,7 +218,7 @@ export class NotesCoordinator {
   /** POST /notes/:lang: translate on demand, never twice (a ready variant makes no call). */
   requestLanguage(language: LanguageCode): LanguageRequestResult {
     const { config } = this.deps.host;
-    if (language !== config.sourceLanguage && language !== config.targetLanguage) return 'unsupported';
+    if (!isSessionLanguage(config, language)) return 'unsupported';
     const existing = this.variantFor(language);
     if (existing && existing.status === 'ready') return 'ready';
     if (existing && existing.status === 'pending') return 'started'; // already running or queued

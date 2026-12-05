@@ -88,6 +88,20 @@ export function translationLine(segment: TranscriptSegment): { language: Languag
   return { language: t.language, text: TRANSLATION_PENDING };
 }
 
+/**
+ * Lines of the translations into extra target languages (§22.1), config order. Same placeholders as the primary line,
+ * so a missing translation stays visible. Empty for a segment without extra translations.
+ */
+export function extraTranslationLines(segment: TranscriptSegment): Array<{ language: LanguageCode; text: string }> {
+  const lines: Array<{ language: LanguageCode; text: string }> = [];
+  for (const t of segment.extraTranslations ?? []) {
+    if (t.status === 'skipped') continue;
+    const text = t.status === 'done' && t.text !== null ? singleLine(t.text) : t.status === 'failed' ? TRANSLATION_UNAVAILABLE : TRANSLATION_PENDING;
+    lines.push({ language: t.language, text });
+  }
+  return lines;
+}
+
 /** `meeting-2026-11-20-1403-7f3c9a1b.md` */
 export function transcriptFilename(
   view: { startedAt: string; sessionId: string },

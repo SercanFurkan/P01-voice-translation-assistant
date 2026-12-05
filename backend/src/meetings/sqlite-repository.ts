@@ -168,7 +168,7 @@ export class SqliteMeetingRepository implements MeetingRepository {
   deleteSession(sessionId: SessionId): boolean {
     return withTransaction(this.db, () => {
       // Explicit, in dependency order; the foreign key cascades are only the safety net. legacy_imports stays.
-      for (const table of ['search_docs', 'translations', 'segments', 'notes', 'speakers', 'consent_records']) {
+      for (const table of ['search_docs', 'translations', 'extra_translations', 'segments', 'notes', 'speakers', 'consent_records']) {
         this.db.prepare(`DELETE FROM ${table} WHERE session_id = ?`).run(sessionId);
       }
       return Number(this.db.prepare('DELETE FROM sessions WHERE id = ?').run(sessionId).changes) > 0;

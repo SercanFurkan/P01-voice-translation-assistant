@@ -19,6 +19,7 @@ import {
   type SpeechServices,
   type SegmentId,
   type SegmentSource,
+  type SegmentTranslation,
   type SessionEndedMessage,
   type Speaker,
   type SpeakerId,
@@ -49,7 +50,7 @@ import { NotesUsageTotals } from './notes-call';
 import { LiveNotesScheduler, type Clock } from './live-notes-scheduler';
 import { resolveNotesLanguages } from './notes-languages';
 import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
-import { planTranslation } from './translation-direction';
+import { checkExtraTargetLanguages, extraLanguagesFor, planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
 import type { ClientSink } from './types';
 import type { SessionView } from './view';
@@ -108,7 +109,9 @@ export function resolveConfig(
   input: SessionConfigInput,
   flags: { translatePartials: boolean; liveNotes: boolean; diarization: boolean },
 ): SessionConfig {
-  const notes = resolveNotesLanguages(input.notesLanguages, input);
+  const extra = checkExtraTargetLanguages(input.extraTargetLanguages, input.sourceLanguage, input.targetLanguage);
+  if (!extra.ok) throw new AppError('UNSUPPORTED_LANGUAGE', extra.reason);
+  const notes = resolveNotesLanguages(input.notesLanguages, input, extra.languages);
   if (!notes.ok) throw new AppError('UNSUPPORTED_LANGUAGE', notes.reason);
   return {
     sourceLanguage: input.sourceLanguage,
@@ -120,6 +123,8 @@ export function resolveConfig(
     liveNotes: flags.liveNotes,
     // The per-session value only exists on v3 (the parser drops it on v2); otherwise the server default applies.
     diarization: input.diarization ?? flags.diarization,
+    // Present only when there are extras (§22.1), so configs of sessions without them stay as they were.
+    ...(extra.languages.length > 0 ? { extraTargetLanguages: extra.languages } : {}),
   };
 }
 
@@ -679,12 +684,17 @@ export class Session {
       finalizedAt: new Date().toISOString(),
       ...(speakerId !== undefined ? { speakerId } : {}),
     };
+    const extraLanguages = extraLanguagesFor(event.language, this.config);
+    if (extraLanguages.length > 0) {
+      segment.extraTranslations = extraLanguages.map((language) => ({ status: 'pending', language, text: null }));
+    }
     this.segments.push(segment);
     this.segmentsById.set(segment.id, segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
 
     if (plan) this.enqueueTranslation(segment);
+    for (const language of extraLanguages) this.enqueueExtraTranslation(segment, language);
   }
 
   /** True once levels arrived on a session that captures both the mic and the tab. */
@@ -792,6 +802,75 @@ export class Session {
     this.send({ type: 'translation.failed', segmentId: segment.id, error });
   }
 
+  /* ---- extra target languages (ARCHITECTURE §22.1): same segment, one job per language, always behind the primary ---- */
+
+  private extraEntry(segment: TranscriptSegment, language: LanguageCode): SegmentTranslation | undefined {
+    return segment.extraTranslations?.find((t) => t.language === language);
+  }
+
+  private setExtra(segment: TranscriptSegment, translation: SegmentTranslation): void {
+    const list = segment.extraTranslations ?? (segment.extraTranslations = []);
+    const at = list.findIndex((t) => t.language === translation.language);
+    if (at >= 0) list[at] = translation;
+    else list.push(translation);
+  }
+
+  private isExtraOpen(segment: TranscriptSegment, language: LanguageCode): boolean {
+    const st = this.extraEntry(segment, language)?.status;
+    return st === 'pending' || st === 'streaming';
+  }
+
+  private enqueueExtraTranslation(segment: TranscriptSegment, language: LanguageCode): void {
+    this.queue.enqueue((signal) => this.runExtraTranslation(segment, language, signal), 'extra');
+  }
+
+  private async runExtraTranslation(segment: TranscriptSegment, language: LanguageCode, signal: AbortSignal): Promise<void> {
+    if (!this.isExtraOpen(segment, language)) return;
+    const startedAt = Date.now();
+    let reported: NotesUsage | null = null;
+    const context = this.contextFor(segment);
+    const model = this.deps.services.translator.model;
+    try {
+      const result = await this.deps.services.translator.translate(
+        { segmentId: segment.id, text: segment.text, sourceLanguage: segment.language, targetLanguage: language, context },
+        {
+          signal,
+          onUsage: (u) => void (reported = u),
+          onPartial: (textSoFar) => {
+            if (!this.isExtraOpen(segment, language) || textSoFar === '') return;
+            this.setExtra(segment, { status: 'streaming', language, text: textSoFar });
+            this.send({ type: 'translation.partial', segmentId: segment.id, language, text: textSoFar });
+          },
+        },
+      );
+      this.meter()?.addTranslation(model, reported, estimateTranslationUsage(segment.text, context.map((c) => c.text), result.text));
+      if (!this.isExtraOpen(segment, language)) return;
+      const translationMs = Date.now() - startedAt;
+      const pipelineMs = Math.max(0, Date.now() - this.startedAt.getTime() - segment.endMs);
+      this.deps.metrics?.translation(true);
+      const done: SegmentTranslation = { status: 'done', language, text: result.text };
+      this.setExtra(segment, done);
+      void this.deps.store.appendExtraTranslation(this.id, segment.id, structuredClone(done));
+      this.send({ type: 'translation.final', segmentId: segment.id, language, text: result.text, translationMs, pipelineMs });
+    } catch (err) {
+      this.meter()?.addTranslation(model, reported, estimateTranslationUsage(segment.text, context.map((c) => c.text), ''));
+      if (!this.isExtraOpen(segment, language)) return;
+      const error = toErrorInfo(err, 'TRANSLATION_FAILED', 'Translation failed.');
+      this.failExtraTranslation(segment, language, error);
+      this.log.warn('extra translation failed', { segmentId: segment.id, language, code: error.code });
+    }
+  }
+
+  /** Mark an open extra translation failed and tell the client. It never touches the primary health counters. */
+  private failExtraTranslation(segment: TranscriptSegment, language: LanguageCode, error: ErrorInfo): void {
+    const failed: SegmentTranslation = { status: 'failed', language, text: this.extraEntry(segment, language)?.text ?? null, error };
+    this.setExtra(segment, failed);
+    void this.deps.store.appendExtraTranslation(this.id, segment.id, structuredClone(failed));
+    this.deps.metrics?.translation(false);
+    this.deps.metrics?.error(error.code);
+    this.send({ type: 'translation.failed', segmentId: segment.id, error, language });
+  }
+
   private noteTranslationOutcome(outcome: 'success' | 'failure' | 'auth' | 'neutral'): void {
     const before = this.translationHealth;
     if (outcome === 'success') {
@@ -808,21 +887,26 @@ export class Session {
     if (this.translationHealth !== before) this.sendStatus();
   }
 
-  /** User clicked "retry" on a failed translation. */
-  retryTranslation(segmentId: SegmentId): RetryResult {
+  /** User clicked "retry" on a failed translation. `language` (v3) names an extra target language; absent = primary. */
+  retryTranslation(segmentId: SegmentId, language?: LanguageCode): RetryResult {
     const segment = this.segmentsById.get(segmentId);
     if (this.state !== 'active') {
       return { ok: false, error: errorInfo('INVALID_STATE', 'Translations can only be retried while the session is running.') };
     }
-    const tr = segment?.translation;
+    const tr = language === undefined ? segment?.translation : segment?.extraTranslations?.find((t) => t.language === language);
     if (!segment || !tr || tr.status !== 'failed') {
       return { ok: false, error: errorInfo('INVALID_STATE', 'Segment not found or its translation has not failed.') };
     }
     if (tr.error && !tr.error.retryable) {
       return { ok: false, error: errorInfo('INVALID_STATE', 'This translation failure is not retryable.') };
     }
-    segment.translation = { status: 'pending', language: tr.language, text: null };
-    this.enqueueTranslation(segment);
+    if (language === undefined) {
+      segment.translation = { status: 'pending', language: tr.language, text: null };
+      this.enqueueTranslation(segment);
+    } else {
+      this.setExtra(segment, { status: 'pending', language, text: null });
+      this.enqueueExtraTranslation(segment, language);
+    }
     return { ok: true };
   }
 
@@ -903,6 +987,11 @@ export class Session {
       for (const segment of this.segments) {
         if (this.isTranslationOpen(segment)) {
           this.failTranslation(segment, errorInfo('TRANSLATION_TIMEOUT', 'Translation did not finish before the meeting ended.', true));
+        }
+        for (const extra of segment.extraTranslations ?? []) {
+          if (this.isExtraOpen(segment, extra.language)) {
+            this.failExtraTranslation(segment, extra.language, errorInfo('TRANSLATION_TIMEOUT', 'Translation did not finish before the meeting ended.', true));
+          }
         }
       }
       this.queue.abortAll();

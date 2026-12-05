@@ -115,6 +115,10 @@ export class DbSessionStore implements SessionStore {
     return this.run(id, 'write', () => this.putTranslation(id, segmentId, translation));
   }
 
+  appendExtraTranslation(id: SessionId, segmentId: string, translation: SegmentTranslation): Promise<boolean> {
+    return this.run(id, 'write', () => this.putExtraTranslation(id, segmentId, translation));
+  }
+
   rewriteSegments(id: SessionId, segments: readonly TranscriptSegment[]): Promise<boolean> {
     return this.run(id, 'recover', () => {
       // Replace in place: ids of unchanged segments and their docs survive, only leftovers go.
@@ -302,6 +306,9 @@ export class DbSessionStore implements SessionStore {
       language: m.language ?? null,
       body: m.text,
     });
+    // Extra target languages (§22.1): the rows follow the segment's current list.
+    if (replace) this.db.prepare('DELETE FROM extra_translations WHERE session_id = ? AND segment_id = ?').run(id, m.id);
+    for (const extra of m.extraTranslations ?? []) this.putExtraTranslation(id, m.id, extra);
     if (translation === null || (replace && translation === undefined)) {
       this.db.prepare('DELETE FROM translations WHERE session_id = ? AND segment_id = ?').run(id, m.id);
       this.syncTranslationDoc(id, m.id);
@@ -320,6 +327,18 @@ export class DbSessionStore implements SessionStore {
       )
       .run(id, segmentId, t.status, t.language, JSON.stringify(t));
     this.syncTranslationDoc(id, segmentId);
+  }
+
+  private putExtraTranslation(id: SessionId, segmentId: string, t: SegmentTranslation): void {
+    const seg = this.db.prepare('SELECT 1 AS x FROM segments WHERE session_id = ? AND id = ?').get(id, segmentId);
+    if (!seg) return; // unknown segment: ignored, like the file store
+    this.db
+      .prepare(
+        `INSERT INTO extra_translations (session_id, segment_id, language, status, translation_json) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (session_id, segment_id, language) DO UPDATE SET status = excluded.status,
+           translation_json = excluded.translation_json`,
+      )
+      .run(id, segmentId, t.language, t.status, JSON.stringify(t));
   }
 
   /** The translation doc exists only while the translation is `done` with text. */
@@ -394,10 +413,23 @@ export class DbSessionStore implements SessionStore {
     for (const t of this.db.prepare('SELECT segment_id, translation_json FROM translations WHERE session_id = ?').all(id)) {
       translations.set(str(t.segment_id), JSON.parse(str(t.translation_json)) as SegmentTranslation);
     }
+    const extras = new Map<string, SegmentTranslation[]>();
+    for (const t of this.db.prepare('SELECT segment_id, translation_json FROM extra_translations WHERE session_id = ?').all(id)) {
+      const list = extras.get(str(t.segment_id)) ?? [];
+      list.push(JSON.parse(str(t.translation_json)) as SegmentTranslation);
+      extras.set(str(t.segment_id), list);
+    }
+    const extraOrder = (JSON.parse(str(row.config_json)) as { extraTargetLanguages?: string[] }).extraTargetLanguages ?? [];
     for (const s of this.db.prepare('SELECT id, segment_json FROM segments WHERE session_id = ? ORDER BY idx').all(id)) {
       const segment = JSON.parse(str(s.segment_json)) as TranscriptSegment;
       const translation = translations.get(str(s.id));
       if (translation) segment.translation = translation;
+      const stored = extras.get(str(s.id));
+      if (stored) {
+        const byLanguage = new Map((segment.extraTranslations ?? []).map((t) => [t.language, t] as const));
+        for (const t of stored) byLanguage.set(t.language, t);
+        segment.extraTranslations = [...byLanguage.values()].sort((a, b) => extraOrder.indexOf(a.language) - extraOrder.indexOf(b.language));
+      }
       segments.push(segment);
     }
     normalizeSegments(segments);

@@ -211,7 +211,7 @@ class Connection implements ClientSink {
   send(message: ServerMessageV3): void {
     if (this.ws.readyState !== this.ws.OPEN) return;
     // v2 sockets get the whitelist projection (ARCHITECTURE §17.1); v3 sockets get the message unchanged.
-    const out = this.version === 3 ? message : toV2(message);
+    const out = this.version === 3 ? message : toV2(message, { extraLanguages: this.session?.config.extraTargetLanguages ?? [] });
     if (out === null) return;
     this.ws.send(JSON.stringify(out));
   }
@@ -335,7 +335,7 @@ class Connection implements ClientSink {
           this.sendError(errorInfo('INVALID_STATE', 'No session is running on this connection.'), false);
           return;
         }
-        const result = this.session.retryTranslation(msg.segmentId);
+        const result = this.session.retryTranslation(msg.segmentId, msg.language);
         if (!result.ok) this.sendError(result.error, false);
         return;
       }

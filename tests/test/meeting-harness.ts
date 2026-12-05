@@ -186,7 +186,7 @@ export class MeetingClient {
 export async function startMeeting(
   app: AppHandle,
   notesLanguages?: LanguageCode[],
-  { protocolVersion = PROTOCOL_VERSION, diarization, cookie }: { protocolVersion?: number; diarization?: boolean; cookie?: string } = {},
+  { protocolVersion = PROTOCOL_VERSION, diarization, cookie, config }: { protocolVersion?: number; diarization?: boolean; cookie?: string; config?: Record<string, unknown> } = {},
 ) {
   const client = await MeetingClient.connect(app, cookie ? { cookie } : {});
   client.send({
@@ -199,6 +199,7 @@ export async function startMeeting(
       bidirectional: true,
       audioSources: ['mic'],
       ...(notesLanguages ? { notesLanguages } : {}),
+      ...config,
     },
     audio: AUDIO_FORMAT,
   } as ClientMessage);
