@@ -82,6 +82,8 @@ export interface SessionDeps {
   timeouts?: Partial<{
     sttEndMs: number;
     translationDrainMs: number;
+    /** Grace for extra-language translations after the primaries drained (default EXTRA_DRAIN_GRACE_MS). */
+    extraDrainMs: number;
     /** Auto-end after this many ms (default MAX_SESSION_MINUTES). */
     maxDurationMs: number;
     /** A partial must stay unchanged this long before it is translated as a draft (default 700). */
@@ -98,6 +100,8 @@ export const TRANSLATION_CONTEXT_LINES = 3;
 export const STT_END_TIMEOUT_MS = 3000;
 /** Max wait for in-flight translations when ending. */
 export const TRANSLATION_DRAIN_TIMEOUT_MS = 5000;
+/** Extra-language translations get this much extra time after the primaries are done (ARCHITECTURE §22.1). */
+export const EXTRA_DRAIN_GRACE_MS = 1500;
 
 /** TRANSLATE_PARTIALS: minimum words before a partial is worth a draft translation. */
 export const DRAFT_MIN_WORDS = 6;
@@ -1087,8 +1091,11 @@ export class Session {
     // 1. Flush the STT stream (its last finals still arrive through the normal handlers).
     await this.closeStream();
 
-    // 2. Let in-flight translations finish; fail the leftovers.
-    if (!(await this.queue.drain(this.deps.timeouts?.translationDrainMs ?? TRANSLATION_DRAIN_TIMEOUT_MS))) {
+    // 2. Let in-flight translations finish; fail the leftovers. Only the primaries get the full budget; the extras get a
+    // short grace after them, so a slow extra never delays the end of the meeting (and with it the notes) by seconds.
+    const primariesDone = await this.queue.drain(this.deps.timeouts?.translationDrainMs ?? TRANSLATION_DRAIN_TIMEOUT_MS, 'primary');
+    const allDone = primariesDone && (await this.queue.drain(this.deps.timeouts?.extraDrainMs ?? EXTRA_DRAIN_GRACE_MS));
+    if (!allDone) {
       for (const segment of this.segments) {
         if (this.isTranslationOpen(segment)) {
           this.failTranslation(segment, errorInfo('TRANSLATION_TIMEOUT', 'Translation did not finish before the meeting ended.', true));

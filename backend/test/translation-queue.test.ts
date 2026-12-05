@@ -169,6 +169,22 @@ describe('TranslationQueue priorities (ARCHITECTURE §22.1)', () => {
     expect(started.indexOf('p1')).toBeLessThan(started.indexOf('e1'));
   });
 
+  it('drain and idle can wait for the primaries only: a running extra does not hold them up', async () => {
+    const q = new TranslationQueue(2);
+    const extraGate = deferred<void>();
+    const primaryGate = deferred<void>();
+    q.enqueue(async () => { await extraGate.promise; }, 'extra');
+    q.enqueue(async () => { await primaryGate.promise; });
+    await tick();
+    expect(await q.drain(20, 'primary')).toBe(false); // the primary is still running
+    primaryGate.resolve();
+    expect(await q.drain(200, 'primary')).toBe(true); // the extra still runs, the primaries are done
+    expect(q.pending).toBe(1);
+    expect(await q.drain(20)).toBe(false);
+    extraGate.resolve();
+    expect(await q.drain(200)).toBe(true);
+  });
+
   it('abortAll drops waiting extras too, and idle() resolves', async () => {
     const q = new TranslationQueue(1);
     const ran: string[] = [];

@@ -14,6 +14,8 @@
  */
 export type QueueJob = (signal: AbortSignal) => Promise<void>;
 export type QueuePriority = 'primary' | 'extra';
+/** `primary`: only primary jobs count; `all`: every job. */
+export type IdleScope = 'all' | 'primary';
 
 export class TranslationQueue {
   private readonly waiting: QueueJob[] = [];
@@ -22,7 +24,7 @@ export class TranslationQueue {
   private runningExtra = 0;
 
   private controller = new AbortController();
-  private idleResolvers: Array<() => void> = [];
+  private idleResolvers: Array<{ scope: IdleScope; resolve: () => void }> = [];
 
   constructor(private readonly concurrency: number) {
     if (!Number.isInteger(concurrency) || concurrency < 1) throw new RangeError('concurrency must be a positive integer');
@@ -42,21 +44,26 @@ export class TranslationQueue {
     this.pump();
   }
 
-  /** Resolves when no job is queued or running. */
-  idle(): Promise<void> {
-    if (this.pending === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idleResolvers.push(resolve));
+  /** Jobs of the scope that are queued or running. */
+  private pendingIn(scope: IdleScope): number {
+    return scope === 'all' ? this.pending : this.waiting.length + this.runningPrimary;
   }
 
-  /** Resolves true if the queue became idle within `timeoutMs`, false on timeout. */
-  async drain(timeoutMs: number): Promise<boolean> {
-    if (this.pending === 0) return true;
+  /** Resolves when no job (of the scope) is queued or running. */
+  idle(scope: IdleScope = 'all'): Promise<void> {
+    if (this.pendingIn(scope) === 0) return Promise.resolve();
+    return new Promise((resolve) => this.idleResolvers.push({ scope, resolve }));
+  }
+
+  /** Resolves true if the queue (of the scope) became idle within `timeoutMs`, false on timeout. */
+  async drain(timeoutMs: number, scope: IdleScope = 'all'): Promise<boolean> {
+    if (this.pendingIn(scope) === 0) return true;
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<false>((resolve) => {
       timer = setTimeout(() => resolve(false), timeoutMs);
     });
     try {
-      return await Promise.race([this.idle().then(() => true as const), timeout]);
+      return await Promise.race([this.idle(scope).then(() => true as const), timeout]);
     } finally {
       clearTimeout(timer);
     }
@@ -105,9 +112,9 @@ export class TranslationQueue {
   }
 
   private notifyIdleIfDone(): void {
-    if (this.pending !== 0) return;
-    const resolvers = this.idleResolvers;
-    this.idleResolvers = [];
-    for (const r of resolvers) r();
+    const ready = this.idleResolvers.filter((r) => this.pendingIn(r.scope) === 0);
+    if (ready.length === 0) return;
+    this.idleResolvers = this.idleResolvers.filter((r) => !ready.includes(r));
+    for (const r of ready) r.resolve();
   }
 }

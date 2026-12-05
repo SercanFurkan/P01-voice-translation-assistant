@@ -206,8 +206,24 @@ describe('extra target languages in the session pipeline', () => {
     h.session.dispose();
   });
 
+  it('ending: a slow extra costs only the short grace, a primary that finishes inside its budget is still waited for', async () => {
+    const h = await withExtras({ config: { extraTargetLanguages: ['de'] }, timeouts: { translationDrainMs: 3000, extraDrainMs: 60 } });
+    h.stt.current.final('Merhaba.', 'tr');
+    await tick();
+    const ending = h.session.end('user');
+    await new Promise((r) => setTimeout(r, 150)); // longer than the extra grace: the primary is still open, so the end waits
+    expect(h.session.hasEnded).toBe(false);
+    h.translator.calls[0]!.succeed(); // primary finishes late but inside its budget; the extra never answers
+    const started = Date.now();
+    await ending;
+    expect(Date.now() - started).toBeLessThan(1000); // about the grace (60 ms), not the 3 s primary budget
+    const seg = h.session.segments[0]!;
+    expect(seg.translation).toMatchObject({ status: 'done' });
+    expect(seg.extraTranslations![0]).toMatchObject({ status: 'failed', language: 'de', error: { code: 'TRANSLATION_TIMEOUT' } });
+  });
+
   it('ending: leftovers are failed with TRANSLATION_TIMEOUT per language; stored state is complete', async () => {
-    const h = await withExtras({ config: { extraTargetLanguages: ['de'] }, timeouts: { translationDrainMs: 20 } });
+    const h = await withExtras({ config: { extraTargetLanguages: ['de'] }, timeouts: { translationDrainMs: 20, extraDrainMs: 20 } });
     h.stt.current.final('Merhaba.', 'tr');
     await tick();
     h.translator.calls[0]!.succeed();

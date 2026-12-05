@@ -3546,6 +3546,9 @@ mid-meeting, back-filling a new language, shared glossaries, audio clips.
   slow or retrying extra (up to ≈ 10 s: 4 s timeout + retry-after + 4 s) cannot delay the primary translation. Trade-off:
   peak simultaneous provider calls are `2 × concurrency − 1` (5 with the default `TRANSLATION_CONCURRENCY=3`) instead of 3, so
   the Anthropic rate limit of the key must allow it (one meeting rarely gets there; many parallel meetings multiply it).
+  **At the end of the meeting** only the primaries are drained within the usual budget (5 s); the extras then get a short
+  grace of 1.5 s (`EXTRA_DRAIN_GRACE_MS`) and the leftovers fail with `TRANSLATION_TIMEOUT` (retryable), so the notes never wait
+  seconds for a slow extra.
   The primary keeps its ≤ 3 s budget (§7). Pipeline latency samples, `status.translation` health and the consecutive-failure
   counter use primary jobs only; extras count in the translation totals and in the usage ledger (they cost money).
 - **Messages.** `translation.partial/final` already carry `language`. `TranslationFailedMessage.language?` and
