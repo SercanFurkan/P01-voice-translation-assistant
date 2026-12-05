@@ -1,6 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createLogger } from '../src/log';
+import { utcDay } from '../src/usage/ledger';
 import { bootUsage, audio, speak, startSession, type UsageApp } from './helpers/usage-app';
 import { tick } from './helpers/fakes';
 
@@ -30,7 +31,7 @@ describe('usage recording', () => {
     const a = await startSession(h, h.accounts.ana!);
     a.session.writeAudio(audio(100));
     a.session.writeAudio(audio(250));
-    expect(session(h, a.session.id)).toMatchObject({ user_id: h.accounts.ana!.user.id, stt_audio_ms: 350, stt_model: 'stt-rt-v6', day: '2026-12-04' });
+    expect(session(h, a.session.id)).toMatchObject({ user_id: h.accounts.ana!.user.id, stt_audio_ms: 350, stt_model: 'stt-rt-v6', day: utcDay(a.session.startedAt.getTime()) }); // UTC day of the session's (real-clock) start
     expect(rows(h, 'SELECT * FROM usage_user_days')[0]).toMatchObject({ stt_audio_ms: 350, cost_micro_usd: 350 }); // 1 micro-USD / ms
     expect(rows(h, 'SELECT * FROM usage_global_days')[0]).toMatchObject({ stt_audio_ms: 350, sessions: 1 });
   });
