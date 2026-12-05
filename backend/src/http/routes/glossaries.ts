@@ -40,7 +40,6 @@ type Body = { name: string; entries: GlossaryEntry[] };
 
 /** Read and validate `{name, entries}` or `{name, csv}`. Answers and returns null on failure. */
 async function readWriteBody(ctx: RouteContext): Promise<Body | null> {
-  if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return null;
   const parsed = await readJsonBody(ctx.req, MAX_GLOSSARY_BODY_BYTES);
   if (!parsed.ok) {
     sendBodyError(ctx.req, ctx.res, parsed);
@@ -92,6 +91,8 @@ export function registerGlossaryRoutes(router: Router): void {
   });
 
   router.post('/api/glossaries', async (ctx) => {
+    // Origin first, before any lookup, so a foreign page learns nothing about which ids exist.
+    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     if (!assertAuthenticated(ctx)) return;
     const body = await readWriteBody(ctx);
     if (!body) return;
@@ -121,6 +122,8 @@ export function registerGlossaryRoutes(router: Router): void {
   });
 
   router.put('/api/glossaries/:id', async (ctx) => {
+    // Origin first, before any lookup, so a foreign page learns nothing about which ids exist.
+    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     if (!assertAuthenticated(ctx)) return;
     const existing = accessible(ctx);
     if (!existing) return;
@@ -133,10 +136,11 @@ export function registerGlossaryRoutes(router: Router): void {
   });
 
   router.delete('/api/glossaries/:id', (ctx) => {
+    // Origin first, before any lookup, so a foreign page learns nothing about which ids exist.
+    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     if (!assertAuthenticated(ctx)) return;
     const glossary = accessible(ctx);
     if (!glossary) return;
-    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     ctx.app.glossaries.delete(glossary.id);
     ctx.res.writeHead(204, { 'Cache-Control': 'no-store' });
     ctx.res.end();

@@ -268,4 +268,15 @@ describe('bookmark REST: access and validation', () => {
     expect((await del(app, id, b.id, ana, { Origin: 'https://evil.example' })).status).toBe(403);
     expect(((await list(app, id, ana)).json as BookmarksResponse).bookmarks).toEqual([b as Bookmark]);
   });
+
+  it('the Origin check comes before any lookup: a foreign Origin gets 403 for unknown meetings and bookmarks too, never a 404', async () => {
+    const { app, ana } = await boot();
+    const { id } = await running(app, ana);
+    const unknown = '99999999-9999-4999-8999-999999999999';
+    const evil = H(ana, { Origin: 'https://evil.example' });
+    expect((await post(app, unknown, ana, { clientId: 'e', atMs: 1 }, evil)).status).toBe(403);
+    expect((await patch(app, id, unknown, ana, { note: 'x' }, evil)).status).toBe(403);
+    expect((await del(app, id, unknown, ana, { Origin: 'https://evil.example' })).status).toBe(403);
+    expect((await del(app, unknown, unknown, ana, { Origin: 'https://evil.example' })).status).toBe(403);
+  });
 });

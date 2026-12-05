@@ -240,6 +240,14 @@ describe('glossary REST: request validation', () => {
     expect((await get(app, g.id, ana)).status).toBe(200); // still there
   });
 
+  it('the Origin check comes before any lookup: a foreign Origin gets 403 for unknown glossaries too, never a 404', async () => {
+    const { app, ana } = await boot();
+    const unknown = '99999999-9999-4999-8999-999999999999';
+    const evil = JSON_H(ana, { Origin: 'https://evil.example' });
+    expect((await put(app, unknown, ana, { name: 'a', entries: ENTRIES }, evil)).status).toBe(403);
+    expect((await del(app, unknown, ana, { Origin: 'https://evil.example' })).status).toBe(403);
+  });
+
   it('a user can have 20 glossaries; the 21st is 409 INVALID_STATE, another user is not affected, deleting makes room', async () => {
     const { app, ana, ben } = await boot();
     const ids: string[] = [];

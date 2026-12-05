@@ -125,12 +125,15 @@ export function cleanMoments(
     .map((m, i) => ({ m, i }))
     .sort((a, b) => a.m.atMs - b.m.atMs || a.i - b.i)
     .map((x) => x.m);
+  const indexOfId = new Map<string, number>();
+  for (const [index, segment] of segmentByIndex) indexOfId.set(segment.id, index);
   const merged: NoteMoment[] = [];
   const lastOfKind = new Map<MomentKind, NoteMoment>();
   for (const m of sorted) {
     const prev = lastOfKind.get(m.kind);
     if (prev && m.atMs - prev.atMs <= MOMENT_MERGE_WINDOW_MS) {
-      prev.sourceSegmentIds = [...new Set([...prev.sourceSegmentIds, ...m.sourceSegmentIds])];
+      // United sources stay in transcript order, whatever order the two moments listed them in.
+      prev.sourceSegmentIds = [...new Set([...prev.sourceSegmentIds, ...m.sourceSegmentIds])].sort((a, b) => (indexOfId.get(a) ?? 0) - (indexOfId.get(b) ?? 0));
       continue;
     }
     merged.push(m);

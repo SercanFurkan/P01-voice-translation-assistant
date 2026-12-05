@@ -5,7 +5,7 @@ const BIDI_RE = /[‪-‮⁦-⁩]/;
 const CONTROL_RE = /\p{Cc}/u;
 /** Invisible format characters (zero-width space, BOM, soft hyphen, word joiner, ...) except ZWNJ and ZWJ (Persian, emoji
  *  sequences). Bidi controls are the \p{Cf} subset rejected earlier with their own message. */
-const FORMAT_RE = /(?![‌‍])\p{Cf}/u;
+const FORMAT_RE = /(?![\u200C\u200D])\p{Cf}/u;
 /** A valid emoji tag sequence (subdivision flag such as England): WAVING BLACK FLAG, tag letters, CANCEL TAG. */
 const TAG_SEQUENCE_RE = /\u{1F3F4}[\u{E0020}-\u{E007E}]+\u{E007F}/gu;
 

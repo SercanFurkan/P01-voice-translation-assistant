@@ -35,7 +35,6 @@ function answerFailure(ctx: RouteContext, failure: BookmarkFailure): void {
 const storedTimeline = (view: SessionView) => ({ segments: view.segments, limitMs: view.durationMs });
 
 async function readBody(ctx: RouteContext, allowed: readonly string[], shape: string): Promise<Record<string, unknown> | null> {
-  if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return null;
   const parsed = await readJsonBody(ctx.req, MAX_BOOKMARK_BODY_BYTES);
   if (!parsed.ok) {
     sendBodyError(ctx.req, ctx.res, parsed);
@@ -58,6 +57,8 @@ export function registerBookmarkRoutes(router: Router): void {
   });
 
   router.post('/api/sessions/:id/bookmarks', async (ctx) => {
+    // Origin first, before any lookup, so a foreign page learns nothing about which ids exist.
+    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     const view = await accessibleSession(ctx);
     if (!view) return;
     const body = await readBody(ctx, ['clientId', 'atMs', 'note'], 'The body must be {"clientId"?: string, "atMs"?: number, "note"?: string | null}.');
@@ -81,6 +82,8 @@ export function registerBookmarkRoutes(router: Router): void {
   });
 
   router.patch('/api/sessions/:id/bookmarks/:bid', async (ctx) => {
+    // Origin first, before any lookup, so a foreign page learns nothing about which ids exist.
+    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     const view = await accessibleSession(ctx);
     if (!view) return;
     const bid = ctx.params.bid ?? '';
@@ -103,11 +106,12 @@ export function registerBookmarkRoutes(router: Router): void {
   });
 
   router.delete('/api/sessions/:id/bookmarks/:bid', async (ctx) => {
+    // Origin first, before any lookup, so a foreign page learns nothing about which ids exist.
+    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     const view = await accessibleSession(ctx);
     if (!view) return;
     const bid = ctx.params.bid ?? '';
     if (!BID_RE.test(bid)) return void sendApiError(ctx.res, 404, 'NOT_FOUND', 'Bookmark not found.');
-    if (!requireAllowedOrigin(ctx.req, ctx.res, ctx.app)) return;
     const live = ctx.app.sessions.get(view.sessionId);
     const removed = live ? live.deleteBookmark(bid) : ctx.app.bookmarks.delete(view.sessionId, bid);
     if (!removed) return void sendApiError(ctx.res, 404, 'NOT_FOUND', 'Bookmark not found.');

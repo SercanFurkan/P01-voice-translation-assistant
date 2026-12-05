@@ -81,6 +81,14 @@ describe('moments validation (ARCHITECTURE §22.3)', () => {
     ]);
   });
 
+  it('united sources are sorted by transcript order, not by the order the moments listed them', () => {
+    const out = moments([
+      { text: 'first', kind: 'decision', src: [9, 5] },
+      { text: 'second', kind: 'decision', src: [7] },
+    ])!;
+    expect(out).toEqual([{ text: 'first', kind: 'decision', atMs: 20_000, sourceSegmentIds: ['seg-5', 'seg-7', 'seg-9'] }]);
+  });
+
   it('the window is inclusive at exactly 10 s and different kinds never merge', () => {
     expect(MOMENT_MERGE_WINDOW_MS).toBe(10_000);
     const lines = [{ ...seg(1), startMs: 0 }, { ...seg(2), startMs: 10_000 }, { ...seg(3), startMs: 10_001 }];
