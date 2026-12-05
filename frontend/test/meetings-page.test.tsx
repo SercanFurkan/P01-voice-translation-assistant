@@ -129,14 +129,14 @@ describe('past meetings list', () => {
     expect(api.list.mock.calls.at(-1)![0].language).toBe('de');
     fireEvent.change(screen.getByLabelText('From'), { target: { value: '2026-11-01' } });
     fireEvent.change(screen.getByLabelText('To'), { target: { value: '2026-11-30' } });
-    await waitFor(() => expect(api.list.mock.calls.at(-1)![0]).toMatchObject({ language: 'de', from: '2026-11-01', to: '2026-11-30' }));
+    await waitFor(() => expect(api.list.mock.calls.at(-1)![0]).toMatchObject({ language: 'de', from: new Date(2026, 10, 1).toISOString(), to: new Date(2026, 10, 31).toISOString() }));
   });
 
   it('reads the filters from the URL and clears them', async () => {
     const api = spied([item(1), item(2, { sourceLanguage: 'de', targetLanguage: 'fr' })]);
     await renderAt(api, '/app/meetings?language=de&from=2026-11-01');
     await waitFor(() => expect(rows()).toHaveLength(1));
-    expect(api.list.mock.calls[0]![0]).toMatchObject({ language: 'de', from: '2026-11-01' });
+    expect(api.list.mock.calls[0]![0]).toMatchObject({ language: 'de', from: new Date(2026, 10, 1).toISOString() });
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
     await waitFor(() => expect(rows()).toHaveLength(2));
   });
@@ -217,7 +217,7 @@ describe('search', () => {
     await submit('istanbul');
     const link = await screen.findByRole('link', { name: /İstanbul planı/ });
     expect(link.getAttribute('href')).toBe('/app/meeting/s1?segment=seg-000004&t=95000');
-    expect(link.textContent).toContain('at 1:35');
+    expect(link.textContent).toContain('at 01:35');
     expect(link.textContent).toContain('Spoken');
     expect(Array.from(link.querySelectorAll('mark')).map((m) => m.textContent)).toEqual(['İstanbul']);
     expect(api.search.mock.calls[0]![0]).toMatchObject({ q: 'istanbul' });
@@ -252,7 +252,7 @@ describe('search', () => {
     const api = searchApi([hit({ snippet: '<img src=x onerror=alert(1)> İstanbul', highlights: [[27, 35]] })]);
     await renderAt(api);
     await screen.findByRole('link', { name: 'Meeting 1' });
-    await submit('x');
+    await submit('xx');
     await screen.findByRole('link', { name: /İstanbul planı/ });
     expect(document.querySelector('.meetings-hit img')).toBeNull();
     expect(document.querySelector('.meetings-hit q')?.textContent).toContain('<img src=x onerror=alert(1)>');

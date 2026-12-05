@@ -127,8 +127,8 @@ export class MockMeetingsApi implements MeetingsApi {
   async list(params: ListParams, signal?: AbortSignal): Promise<SessionListResponse> {
     await this.wait(signal);
     this.check();
-    const from = params.from ? Date.parse(`${params.from}T00:00:00Z`) : -Infinity;
-    const to = params.to ? Date.parse(`${params.to}T00:00:00Z`) + DAY : Infinity;
+    const from = params.from ? Date.parse(params.from) : -Infinity;
+    const to = params.to ? Date.parse(params.to) : Infinity;
     const all = this.meetings.filter((m) => {
       const t = Date.parse(m.startedAt);
       return t >= from && t < to && (!params.language || m.sourceLanguage === params.language || m.targetLanguage === params.language);

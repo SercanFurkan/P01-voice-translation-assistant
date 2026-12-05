@@ -3089,7 +3089,7 @@ Frontend only; no backend change. Code in `frontend/src/meetings/`, API client `
   Both are linked from the user menu. A 503 (files mode) shows a calm "not available here" state, any 401 logs out (§14.8).
 - **Open at segment:** a search hit links to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and hits
   without a segment link to the plain meeting URL). `EndedView` opens the transcript, scrolls to the row and marks it
-  when that segment is among the loaded rows; otherwise it shows a short note with the `t` position (`m:ss`).
+  when that segment is among the loaded rows; otherwise it shows a short note with the `t` position (`mm:ss`, the same format as the live transcript).
 - **Follow-up API gap:** there is no JSON route for the segments of a past meeting, so a reopened meeting has no
   transcript rows and only the note is shown. When `GET /api/sessions/:id/segments` exists, loading its rows into the
   meeting state in `loadEnded` is all the scroll needs.

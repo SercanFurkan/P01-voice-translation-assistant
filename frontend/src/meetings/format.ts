@@ -9,16 +9,6 @@ export function formatDuration(ms: number): string {
   return m === 0 ? `${h} h` : `${h} h ${m} min`;
 }
 
-/** "m:ss" or "h:mm:ss" position in a meeting. */
-export function formatOffset(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const ss = String(s).padStart(2, '0');
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
-}
-
 export function formatStarted(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return '';
@@ -27,3 +17,25 @@ export function formatStarted(iso: string): string {
 
 /** Code points, the unit the server's 1–120 title rule counts in. */
 export const codePointLength = (text: string): number => Array.from(text).length;
+
+/** True for a real calendar date written YYYY-MM-DD with a year of 1000 or later (the server's rule). */
+export function isValidDay(value: string): boolean {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!m) return false;
+  const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (y < 1000) return false;
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
+}
+
+/**
+ * Start of the user's local day (plus `addDays`) as an ISO instant. Rows show local times, so the
+ * date filters must cut at local midnight: a meeting at 01:30 on 5 Jan in Istanbul is 22:30Z on 4 Jan.
+ */
+export function localDayStartIso(day: string, addDays = 0): string {
+  const [y, m, d] = day.split('-').map(Number) as [number, number, number];
+  return new Date(y, m - 1, d + addDays).toISOString();
+}
+
+/** True when the query has a word the server's search can use (at least 2 letters or digits in a row). */
+export const isSearchable = (query: string): boolean => /[\p{L}\p{N}]{2,}/u.test(query);

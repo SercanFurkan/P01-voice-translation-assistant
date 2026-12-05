@@ -75,6 +75,11 @@ try {
       await page.waitForSelector('.meetings-hit mark');
       await shot('search');
 
+      await page.fill('input[type=search]', 'a');
+      await page.click('button:has-text("Search")');
+      await page.waitForSelector('text=Type at least 2 letters or digits.');
+      await shot('search-hint');
+
       await page.fill('input[type=search]', 'zzzz');
       await page.click('button:has-text("Search")');
       await page.waitForSelector('text=Nothing found');

@@ -28,7 +28,7 @@ async function renderAccount(api: MeetingsApi) {
   const router = createAppRouter({ services, auth, initialEntries: ['/app/account'] });
   render(<RouterProvider router={router} />);
   await screen.findByRole('heading', { level: 1, name: 'Account and data' });
-  return { router };
+  return { router, auth };
 }
 
 const fail = (status: number, code: string, message = 'x', retryAfter?: number) =>
@@ -66,6 +66,8 @@ describe('account export', () => {
     expect(await screen.findByText('Your export was downloaded.')).toBeTruthy();
     expect(names).toEqual(['minuvo-export-2026-01-05.json']);
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+    // The object URL stays valid long enough for slow browsers to start the download.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
   });
 
   it('shows progress and ignores a second click while it runs', async () => {
@@ -138,16 +140,18 @@ describe('account deletion', () => {
     expect(screen.queryByRole('heading', { name: 'Welcome back' })).toBeNull();
   });
 
-  it('explains a running meeting (409) and the in-progress case', async () => {
+  it('explains a running meeting or a deletion in progress with one neutral 409 text', async () => {
     const api = spied();
     api.deleteAccount.mockRejectedValueOnce(fail(409, 'INVALID_STATE', 'End your running meeting first.'));
     api.deleteAccount.mockRejectedValueOnce(fail(409, 'INVALID_STATE', 'Account deletion already in progress.'));
     await renderAccount(api);
     const dialog = openDialog();
     fillAndConfirm(dialog, 'correct horse');
-    expect((await within(dialog).findByRole('alert')).textContent).toContain('End your running meeting first');
+    const text = 'End your running meeting first, or wait for a deletion already in progress to finish.';
+    expect((await within(dialog).findByRole('alert')).textContent).toBe(text);
     fireEvent.click(within(dialog).getByRole('button', { name: 'Delete account for good' }));
-    await waitFor(() => expect(within(dialog).getByRole('alert').textContent).toContain('already being deleted'));
+    await waitFor(() => expect(api.deleteAccount).toHaveBeenCalledTimes(2));
+    expect(within(dialog).getByRole('alert').textContent).toBe(text);
   });
 
   it('tells the user when to retry after a 429', async () => {
@@ -161,10 +165,12 @@ describe('account deletion', () => {
 
   it('logs the user out and leaves /app after a successful deletion', async () => {
     const api = spied();
-    const { router } = await renderAccount(api);
+    const { router, auth } = await renderAccount(api);
     const dialog = openDialog();
     fillAndConfirm(dialog, 'correct horse');
     await waitFor(() => expect(router.state.location.pathname).toBe('/'));
+    // Demo accounts live in storage: the session must be gone after a reload too.
+    await waitFor(async () => expect(await auth.me()).toBeNull());
     expect(api.deleteAccount).toHaveBeenCalledWith('correct horse');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     // Logged out: the app area sends the user to the login page.

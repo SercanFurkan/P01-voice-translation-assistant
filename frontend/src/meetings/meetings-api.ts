@@ -21,9 +21,9 @@ import { apiFetch, retryAfterSec } from '../net/http';
 export interface ListParams {
   cursor?: string | null;
   limit?: number;
-  /** YYYY-MM-DD, inclusive. */
+  /** ISO instant, inclusive (the start of the user's local day). */
   from?: string;
-  /** YYYY-MM-DD, inclusive for the user (the server treats a date-only `to` as the end of that day). */
+  /** ISO instant, exclusive (the start of the day after the user's last day). */
   to?: string;
   language?: LanguageCode;
 }
@@ -199,9 +199,4 @@ export class HttpMeetingsApi implements MeetingsApi {
 function suffix(query: URLSearchParams): string {
   const text = query.toString();
   return text ? `?${text}` : '';
-}
-
-/** True for an error that means "storage is not in database mode" (503 from ARCHITECTURE §20.10). */
-export function isStorageUnavailable(error: unknown): boolean {
-  return error instanceof ApiError && error.status === 503;
 }

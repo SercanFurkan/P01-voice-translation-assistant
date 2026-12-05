@@ -37,7 +37,11 @@ beforeEach(() => {
     this.setAttribute('open', '');
   };
 });
-afterEach(() => vi.restoreAllMocks());
+const originalScroll = Element.prototype.scrollIntoView;
+afterEach(() => {
+  vi.restoreAllMocks();
+  Element.prototype.scrollIntoView = originalScroll;
+});
 
 describe('a search hit opening a meeting at a segment', () => {
   it('opens the transcript and scrolls to the sentence when its lines are loaded', async () => {
@@ -81,6 +85,11 @@ describe('a search hit opening a meeting at a segment', () => {
     expect(target?.getAttribute('data-segment-id')).toBe('seg-000002');
     expect(target?.textContent).toContain('line 1');
     expect(screen.queryByText(/Your search match is at/)).toBeNull();
+    // Leaving the hit removes the marker again.
+    await act(async () => {
+      await router.navigate('/app/meeting/s1');
+    });
+    await waitFor(() => expect(details.querySelector('[data-target]')).toBeNull());
   });
 
   it('explains where the sentence is when the meeting was reopened without its lines', async () => {

@@ -46,7 +46,10 @@ export function EndedView() {
       row.dataset.target = 'true';
       row.scrollIntoView?.({ block: 'center' });
     });
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      details.querySelectorAll<HTMLElement>('[data-target]').forEach((el) => delete el.dataset.target);
+    };
   }, [hasTarget, targetSegment]);
 
   const primaryLanguage: LanguageCode | null = info?.variants[0]?.language ?? sessionConfig?.notesLanguages[0] ?? null;

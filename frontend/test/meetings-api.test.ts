@@ -132,3 +132,21 @@ describe('demoMeetingsApi', () => {
     expect((await demoMeetingsApi('?demo-meetings=many').list({ limit: 100 })).items).toHaveLength(45);
   });
 });
+
+describe('a 401 from the meetings API', () => {
+  it('goes through the shared fetch and tells the auth listeners once (logout path)', async () => {
+    const { onUnauthorized } = await import('../src/net/http');
+    const heard = vi.fn();
+    const off = onUnauthorized(heard);
+    const real = globalThis.fetch;
+    globalThis.fetch = vi.fn(async () => new Response(JSON.stringify({ error: { code: 'UNAUTHENTICATED', message: 'x', retryable: false } }), { status: 401 })) as typeof fetch;
+    try {
+      const e = (await new HttpMeetingsApi().list({}).catch((x: unknown) => x)) as MeetingsApiError;
+      expect(e.status).toBe(401);
+      expect(heard).toHaveBeenCalledTimes(1);
+    } finally {
+      globalThis.fetch = real;
+      off();
+    }
+  });
+});

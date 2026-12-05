@@ -1,4 +1,4 @@
-import { useCallback, useId, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router';
 import { LANGUAGE_CODES, MAX_SEARCH_QUERY_LENGTH, SEARCH_DEFAULT_LIMIT, SESSION_LIST_DEFAULT_LIMIT, type LanguageCode, type SessionListItem } from '@p01/shared';
 import { Button } from '../components/Button';
@@ -9,15 +9,15 @@ import { copy, languageNames } from '../copy/copy';
 import { ButtonLink } from '../meeting/button-link';
 import { useMeetingServices } from '../meeting/meeting-context';
 import { DeleteMeetingDialog } from './DeleteMeetingDialog';
-import { isUnavailable } from './errors';
-import { codePointLength } from './format';
+import { isUnavailable, statusOf } from './errors';
+import { codePointLength, isSearchable, isValidDay, localDayStartIso } from './format';
 import { MeetingRow } from './MeetingRow';
 import { SearchHitItem } from './SearchResults';
 import { usePaged } from './use-paged';
 import './meetings.css';
 
 const isLanguage = (value: string | null): value is LanguageCode => LANGUAGE_CODES.includes(value as LanguageCode);
-const isDate = (value: string | null): value is string => !!value && /^\d{4}-\d{2}-\d{2}$/.test(value);
+const isDate = (value: string | null): value is string => !!value && isValidDay(value);
 
 function StateBlock({ icon, title, children, role }: { icon: IconName; title: string; children?: ReactNode; role?: 'alert' | 'status' }) {
   return (
@@ -61,9 +61,15 @@ export default function MeetingsPage() {
   const to = isDate(rawTo) ? rawTo : '';
   const language = isLanguage(rawLanguage) ? rawLanguage : '';
   const searching = query.length > 0;
+  const searchable = searching && isSearchable(query);
   const dateOrderError = from && to && from > to ? copy.meetings.dateOrder : undefined;
 
   const [draft, setDraft] = useState(query);
+  // Back/Forward or a menu click changes the URL query: the box follows it.
+  useEffect(() => setDraft(query), [query]);
+  const listRef = useRef<HTMLUListElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const [focusAt, setFocusAt] = useState<number | null>(null);
   const [queryError, setQueryError] = useState<string | undefined>();
   const [notice, setNotice] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<SessionListItem | null>(null);
@@ -73,10 +79,20 @@ export default function MeetingsPage() {
   const list = usePaged<SessionListItem>(listKey, (cursor, signal) =>
     searching || dateOrderError
       ? Promise.resolve({ items: [], nextCursor: null })
-      : api.list({ cursor, limit: SESSION_LIST_DEFAULT_LIMIT, from: from || undefined, to: to || undefined, language: language || undefined }, signal),
+      : api.list(
+          {
+            cursor,
+            limit: SESSION_LIST_DEFAULT_LIMIT,
+            // Local midnight to local midnight: rows show local times, so the filter must cut there.
+            from: from ? localDayStartIso(from) : undefined,
+            to: to ? localDayStartIso(to, 1) : undefined,
+            language: language || undefined,
+          },
+          signal,
+        ),
   );
-  const found = usePaged(searching ? `search|${query}` : '', (cursor, signal) =>
-    searching ? api.search({ q: query, cursor, limit: SEARCH_DEFAULT_LIMIT }, signal) : Promise.resolve({ items: [], nextCursor: null }),
+  const found = usePaged(searchable ? `search|${query}` : '', (cursor, signal) =>
+    searchable ? api.search({ q: query, cursor, limit: SEARCH_DEFAULT_LIMIT }, signal) : Promise.resolve({ items: [], nextCursor: null }),
   );
 
   const setFilter = useCallback(
@@ -97,6 +113,10 @@ export default function MeetingsPage() {
   const submitSearch = (event: FormEvent) => {
     event.preventDefault();
     const q = draft.trim();
+    if (q && !isSearchable(q)) {
+      setQueryError(copy.meetings.queryTooShort);
+      return;
+    }
     if (codePointLength(q) > MAX_SEARCH_QUERY_LENGTH) {
       setQueryError(copy.meetings.searchTooLong(MAX_SEARCH_QUERY_LENGTH));
       return;
@@ -123,15 +143,32 @@ export default function MeetingsPage() {
     });
   };
 
+  // Runs after the row is gone from the DOM, so the focus cannot land on the removed row.
+  const itemCount = list.state.items.length;
+  useEffect(() => {
+    if (focusAt === null) return;
+    const links = listRef.current?.querySelectorAll<HTMLElement>('.meetings-row__link');
+    const next = links && links.length > 0 ? links[Math.min(focusAt, links.length - 1)] : null;
+    (next ?? headingRef.current)?.focus();
+    setFocusAt(null);
+  }, [focusAt, itemCount]);
+
   const filtered = Boolean(from || to || language);
   const active = searching ? found : list;
   const unavailable = active.state.status === 'error' && isUnavailable(active.state.error);
 
+  const queryHint = (
+    <StateBlock icon="search" title={copy.meetings.queryTooShort} role="alert" />
+  );
+
   const body = (() => {
     const s = active.state;
     if (dateOrderError && !searching) return null;
+    if (searching && !searchable) return queryHint;
     if (s.status === 'loading') return <Skeleton label={searching ? copy.meetings.searching : copy.meetings.listLoading} />;
     if (s.status === 'error') {
+      // The server refused the query itself (400): say what to change instead of offering a retry that cannot work.
+      if (searching && statusOf(s.error) === 400) return queryHint;
       if (unavailable) {
         return (
           <StateBlock icon="database" title={copy.meetings.unavailableTitle} role="status">
@@ -177,7 +214,7 @@ export default function MeetingsPage() {
             {copy.meetings.resultCount(found.state.items.length, found.state.nextCursor !== null)}
           </p>
         ) : null}
-        <ul className="meetings-list" aria-label={searching ? 'Search results' : copy.meetings.title}>
+        <ul ref={listRef} className="meetings-list" aria-label={searching ? 'Search results' : copy.meetings.title}>
           {searching
             ? found.state.items.map((hit, i) => <SearchHitItem key={`${hit.sessionId}-${hit.kind}-${hit.segmentId ?? 'x'}-${i}`} hit={hit} />)
             : list.state.items.map((m) => (
@@ -211,7 +248,7 @@ export default function MeetingsPage() {
     <div className="meetings">
       <header className="meetings__head">
         <div>
-          <h1 className="meetings__title">{copy.meetings.title}</h1>
+          <h1 className="meetings__title" ref={headingRef} tabIndex={-1}>{copy.meetings.title}</h1>
           <p className="meetings__lead">{copy.meetings.lead}</p>
         </div>
         <ButtonLink to="/app/new" variant="primary">
@@ -314,8 +351,11 @@ export default function MeetingsPage() {
           onClose={() => setDeleting(null)}
           onDeleted={() => {
             const id = deleting.sessionId;
+            const at = list.state.items.findIndex((x) => x.sessionId === id);
             list.patch((items) => items.filter((x) => x.sessionId !== id));
             setDeleting(null);
+            // The delete button is gone: focus the next meeting (or the heading) so keyboard users keep their place.
+            setFocusAt(Math.max(at, 0));
             setNotice(copy.meetings.deleted);
           }}
         />

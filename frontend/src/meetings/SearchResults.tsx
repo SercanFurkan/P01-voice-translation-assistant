@@ -2,7 +2,8 @@ import { Link } from 'react-router';
 import type { SearchHit } from '@p01/shared';
 import { copy, languageNames } from '../copy/copy';
 import { meetingPath } from '../meeting/use-session-route';
-import { formatOffset, formatStarted } from './format';
+import { formatClock } from '../state/session-store';
+import { formatStarted } from './format';
 import { splitSnippet } from './highlight';
 
 /** `?segment=` (and `t=` ms) are read by the ended meeting view to scroll to that sentence. */
@@ -26,16 +27,8 @@ export function SearchHitItem({ hit }: { hit: SearchHit }) {
         </span>
         <span className="meetings-hit__meta">
           <time dateTime={hit.sessionStartedAt}>{formatStarted(hit.sessionStartedAt)}</time>
-          {hit.startMs !== null ? (
-            <>
-              <span>{copy.meetings.hitAt(formatOffset(hit.startMs))}</span>
-            </>
-          ) : null}
-          {hit.language ? (
-            <>
-              <span>{languageNames[hit.language]}</span>
-            </>
-          ) : null}
+          {hit.startMs !== null ? <span>{copy.meetings.hitAt(formatClock(hit.startMs))}</span> : null}
+          {hit.language ? <span>{languageNames[hit.language]}</span> : null}
         </span>
         <q className="meetings-hit__snippet" lang={hit.language ?? undefined} dir="auto">
           {parts.map((part, i) => (part.mark ? <mark key={i}>{part.text}</mark> : part.text))}

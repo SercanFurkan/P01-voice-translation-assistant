@@ -73,6 +73,11 @@ export function MeetingRow({ meeting, api, onRenamed, onDelete, onNotice }: Meet
       );
       return;
     }
+    // Nothing changed: do not turn an automatic title into a custom one.
+    if (check.value === meeting.title) {
+      stopEdit();
+      return;
+    }
     void save(check.value);
   };
 

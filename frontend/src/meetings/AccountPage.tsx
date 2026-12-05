@@ -22,7 +22,8 @@ function saveBlob(blob: Blob, filename: string): void {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Some browsers start the download after the click handler returns: keep the URL alive for a while.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 type ExportState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done' } | { kind: 'error'; message: string };
@@ -30,7 +31,7 @@ type ExportState = { kind: 'idle' } | { kind: 'busy' } | { kind: 'done' } | { ki
 /** /app/account: export everything, or delete the account (password re-check plus explicit confirmation). */
 export default function AccountPage() {
   const { meetings: api } = useMeetingServices();
-  const { user, clearSession } = useAuth();
+  const { user, mode, logout, clearSession } = useAuth();
   const navigate = useNavigate();
   const [exportState, setExportState] = useState<ExportState>({ kind: 'idle' });
   const [dialogOpen, setDialogOpen] = useState(false);
@@ -91,7 +92,7 @@ export default function AccountPage() {
         setFieldError(copy.account.wrongPassword);
         passwordInput.current?.focus();
       }
-      else if (status === 409) setFormError(e instanceof MeetingsApiError && e.info.message.includes('progress') ? copy.account.inProgress : copy.account.liveMeeting);
+      else if (status === 409) setFormError(copy.account.liveMeeting);
       else if (status === 429) setFormError(copy.account.rateLimited(wait));
       else if (status === 503) setFormError(copy.account.unavailable);
       else if (status === 0) setFormError(copy.account.network);
@@ -100,7 +101,9 @@ export default function AccountPage() {
     }
     // The server cleared the cookie: leave /app first so nothing re-requests with a dead session.
     navigate('/', { replace: true });
-    clearSession();
+    // Demo accounts live in this browser's storage: end that session too, or a reload would sign the user back in.
+    if (mode === 'mock') void logout().catch(() => clearSession());
+    else clearSession();
   };
 
   return (
