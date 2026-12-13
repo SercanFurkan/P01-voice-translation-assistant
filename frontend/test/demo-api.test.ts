@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { FetchLike } from '../src/net/api';
 import { DemoApiClient } from '../src/meetings/demo-api';
 
 describe('DemoApiClient', () => {
@@ -17,7 +18,12 @@ describe('DemoApiClient', () => {
     expect((await api.getNotes('demo-2')).finalNotes).toHaveLength(1);
   });
 
-  it('answers 404 for an unknown id', async () => {
-    await expect(api.getSegments('nope')).rejects.toMatchObject({ status: 404 });
+  it('sends a non-demo id to the real client', async () => {
+    const fetchImpl = vi.fn<FetchLike>(async () => new Response(JSON.stringify({ segments: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    const real = new DemoApiClient({ fetchImpl });
+    await expect(real.getSegments('real-1')).resolves.toEqual({ segments: [] });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/sessions/real-1/segments');
+    await real.getSegments('demo-1');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 });

@@ -1,7 +1,7 @@
 /**
  * Demo mode only (`vite build --mode demo`): an in-memory stand-in for the session routes a reopened past meeting
  * needs (session info, notes, speakers, segments), built from `demoMeetings()`. Every other route falls through to
- * the real client. Unknown ids answer 404 like the server does.
+ * the real client. Any other id falls through to the real client.
  */
 import type {
   LanguageCode,
@@ -12,7 +12,7 @@ import type {
   Speaker,
   TranscriptSegment,
 } from '@p01/shared';
-import { ApiClient, ApiError } from '../net/api';
+import { ApiClient } from '../net/api';
 import { demoMeetings, type MockMeeting } from './mock-meetings';
 
 const FILLER: Record<string, Array<[string, string]>> = {
@@ -82,9 +82,8 @@ export class DemoApiClient extends ApiClient {
     const match = /^\/sessions\/([^/]+)(?:\/(notes|segments|speakers))?$/.exec(path);
     if (method !== 'GET' || !match) return super.json<T>(method, path, outer, payload);
     const meeting = this.meetings.get(decodeURIComponent(match[1]!));
-    if (!meeting) {
-      throw new ApiError({ code: 'NOT_FOUND', message: 'Unknown meeting.', retryable: false }, 404);
-    }
+    // Only the known demo ids live in memory; any other id (e.g. a real meeting in `npm run dev`) goes to the server.
+    if (!meeting) return super.json<T>(method, path, outer, payload);
     const speakers = speakersFor(meeting);
     switch (match[2]) {
       case 'segments':
