@@ -65,10 +65,14 @@ export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BOD
   });
 }
 
-/** Answer a failed {@link readJsonBody}. After a 413 the connection is closed so the rest of the body is not read. */
-export function sendBodyError(req: IncomingMessage, res: ServerResponse, failure: Extract<JsonBodyResult, { ok: false }>): void {
+/**
+ * Answer a failed {@link readJsonBody}. After a 413 the connection is closed so the rest of the body is not read:
+ * with `Connection: close` Node ends the socket itself once the answer is flushed. Destroying the request on the
+ * response's 'finish' instead cut the socket before the answer had left it, so a client still sending its body got
+ * ECONNRESET and never saw the 413 (every time on Windows).
+ */
+export function sendBodyError(_req: IncomingMessage, res: ServerResponse, failure: Extract<JsonBodyResult, { ok: false }>): void {
   if (failure.status === 413) {
-    res.once('finish', () => req.destroy());
     sendApiError(res, 413, 'INVALID_MESSAGE', failure.message, false, { Connection: 'close' });
     return;
   }
