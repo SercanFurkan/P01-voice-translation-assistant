@@ -6,6 +6,9 @@ assignee: sertugser
 priority: P1
 depends_on: [02, 04]
 ---
+
+> Durum: GitHub issue #3 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su. Kapanırken açık kalan kısımlar: ARCHITECTURE §16.4.
+
 ## Why
 Diarization (issue 04) gives anonymous speakers ("Speaker 1"). The meeting page already shows who is in the call and who is talking at the moment. If the extension reports that, the backend can name the speakers, and action items get real owners. And because Minuvo now processes the voices and names of people who never installed it, participants must be told and the user's confirmation must be recorded (KVKK/GDPR).
 

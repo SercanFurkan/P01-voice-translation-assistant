@@ -6,6 +6,9 @@ assignee: none
 priority: P2
 depends_on: [05]
 ---
+
+> Durum: GitHub issue #11 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Minuvo runs locally today (`127.0.0.1`, plain HTTP, one process, files on disk). Putting it online with real users' meetings needs secure transport, protection against abuse and runaway API cost, a deployment that keeps WebSocket sessions working, and a clear privacy position under KVKK and GDPR. Nice-to-have for the demo; required before a public launch. No owner yet.
 

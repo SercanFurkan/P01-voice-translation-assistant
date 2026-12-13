@@ -6,6 +6,9 @@ assignee: SercanFurkan
 priority: P1
 depends_on: [05, 07]
 ---
+
+> Durum: GitHub issue #8 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Teams keep meeting notes in Notion or Google Docs. The frontend offers "Copy for Notion" on the clipboard, but users want one click that creates a real page in their workspace, with notes, action items and a link back to Minuvo. A Google Doc in Drive is also the easiest source to add to NotebookLM. Both destinations need the same plumbing (OAuth, encrypted tokens, background jobs), which this issue builds once.
 

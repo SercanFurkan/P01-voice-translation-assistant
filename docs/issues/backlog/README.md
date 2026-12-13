@@ -1,6 +1,6 @@
 # Backend backlog: live meeting integration, speakers, notes export
 
-Status: **draft, not posted.** Written by the architect on 2026-11-29. Posting to GitHub needs the lead's go-ahead.
+Durum: Bu listedeki issue'lar GitHub'da açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'ları.
 Goal (user's words, translated): Minuvo joins live Meet, Zoom and Teams meetings like an extension, tells the speakers
 apart, translates, takes notes and exports them.
 

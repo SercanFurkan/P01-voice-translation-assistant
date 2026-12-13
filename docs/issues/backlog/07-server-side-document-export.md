@@ -6,6 +6,9 @@ assignee: SercanFurkan
 priority: P1
 depends_on: []
 ---
+
+> Durum: GitHub issue #7 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Users want the notes Minuvo produces as real documents. The web app makes PDFs with the browser print dialog and builds NotebookLM files client-side, but that doesn't work for the extension side panel (issue 02), email attachments (issue 09), cloud exports (issue 08) or past meetings (issue 06), and print output differs per browser. One server-side export route with one shared document model gives the same result everywhere.
 

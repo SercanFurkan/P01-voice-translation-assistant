@@ -6,6 +6,9 @@ assignee: sertugser
 priority: P1
 depends_on: [05]
 ---
+
+> Durum: GitHub issue #6 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Meetings live as folders under `DATA_DIR` (ARCHITECTURE §9.4). That works for one local user, but owned meetings, a past-meetings list, search across meetings, speaker edits, export jobs and deletion on request (KVKK/GDPR) all need queryable storage. This issue moves meeting data onto the database introduced in issue 05 and adds the APIs the "geçmiş toplantılar" screen and the integrations need.
 

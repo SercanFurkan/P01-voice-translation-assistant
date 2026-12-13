@@ -1,5 +1,7 @@
 # Issue #11 plan: going online (HTTPS, limits, usage and cost, metrics, backups, privacy)
 
+> Durum: GitHub issue #11'in planı; issue olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 Contract: `docs/ARCHITECTURE.md` §21. Decisions: `docs/DECISIONS.md` §9. Operations: `docs/DEPLOY.md`. Privacy draft:
 `docs/PRIVACY-DRAFT.md`. Shared types (done by the architect, `shared/src/protocol.ts`): error codes
 `USAGE_LIMIT_REACHED`, `CAPACITY_REACHED`; `TranslateOptions.onUsage`; `LivenessResponse`, `ReadinessResponse`,

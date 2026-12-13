@@ -6,6 +6,9 @@ assignee: SercanFurkan
 priority: P2
 depends_on: [04, 05]
 ---
+
+> Durum: GitHub issue #10 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Four smaller improvements make the notes more useful in international meetings. They share the same code paths (translation queue, notes prompts, exports), so one person can own them together:
 - more than one output language (TR speakers, EN and DE readers);

@@ -6,6 +6,9 @@ assignee: sertugser
 priority: P0
 depends_on: []
 ---
+
+> Durum: GitHub issue #5 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Everything that leaves the local demo needs a real user: the extension must stream as someone (issue 02), meetings must belong to their owner (past meetings, exports, sharing), and integration tokens (Notion, Google) must be stored per user. Today the server has no auth and relies on the `127.0.0.1` bind and unguessable session ids (ARCHITECTURE §6.2). The web frontend already calls the §13 contract through `ApiAuthService`. This issue implements it, adds ownership, and gives the extension its own short-lived credential. It folds in `docs/issues/auth-backend.md` (parts 1 and 2), which stays as the detailed contract draft.
 

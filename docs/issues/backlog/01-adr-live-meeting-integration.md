@@ -6,6 +6,9 @@ assignee: sertugser
 priority: P0
 depends_on: []
 ---
+
+> Durum: GitHub issue #1 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Minuvo should work inside live Google Meet, Zoom and Teams meetings "like an extension": it listens to the speakers, transcribes, translates and takes notes. Today the web app runs in a second tab and needs the `getDisplayMedia` picker with "Share tab audio" ticked (ARCHITECTURE §4). There are three families of solutions (browser extension, meeting bot, official platform APIs), and they differ a lot in cost, approval effort, reach (desktop apps), speaker identity and legal exposure. One written decision, backed by short spikes, must exist before issues 02 and 03 build anything platform-specific.
 

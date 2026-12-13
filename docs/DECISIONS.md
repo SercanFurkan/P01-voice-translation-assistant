@@ -233,7 +233,7 @@ Thinking tokens are billed as output. All three models support `output_config.fo
   lines), output ≈ 1,000. That's 10 calls per 30 min and 20 per 60 min.
 - **Speaker-prefix token impact (v3, ARCHITECTURE §17.4):** estimate ≈ +45–60 tokens/min (+11–14% compact input), see
   §7.4. Measured by speech on the fixture (task KS3): chars/min Δ ≈ +78 (+783 chars over the 10 min fixture, +13.3% of 5,885), tokens/min Δ ≈ +20–22 at 3.5–4 chars/token (≈ +2 tokens per line; ≈ +30 at the 15 segments/min assumed above, the fixture has 10), fixed per call ≈ +150 tokens system prompt and ≈ +170 schema (+589 / +669 chars), fixture `speech/scripts/notes-eval-fixture.ts` (100 segments, 3 speakers), offline character measurement, 2026-12-02
-  (speech fills this line; with approval the real input-token delta from `notes-eval.ts --speakers` is added here).
+  **Measured with a real key (2026-12, `notes-eval.ts --speakers --yes` on the notes fixture, ≈ $0.05):** notes input tokens 4,323 → 5,484 (+26.9%), notes latency 7.1 s → 8.1 s, action-item owner correct 2/5 → 5/5. The measured delta is ≈ 2× the estimate above (+1,161 tokens on ~100 lines vs ≈ +550–650 predicted); the fixture's fixed overhead does not explain the gap alone. At the measured rate (≈ 8–9 tokens/line) a 60-min meeting (~900 lines) adds ≈ +7.9k input tokens to the final notes call, ≈ +$0.035 per meeting hour instead of +$0.02 (§7.4). Re-measure on a longer recording.
 
 - **Moments, glossary and bookmarks token impact (issue #10, §5.7):** see §5.7 below.
 
@@ -463,17 +463,32 @@ Sources: [diarization concept](https://docs.soniox.com/stt/concepts/speaker-diar
   web app sends `PROTOCOL_VERSION`, and it must not silently claim v3 before #14 teaches it v3. The v2 message unions
   stay unchanged because the web reducer's exhaustive switch would stop type-checking (ARCHITECTURE §17.10 D1, D2).
 
-### 7.4 Notes cost of speaker attribution (estimate; task KS3 measures it)
+### 7.4 Notes cost of speaker attribution (measured on the notes fixture 2026-12; cost table is an estimate)
 Assumptions from §5.1 (≈ 420 compact tokens/min, ≈ 15 lines/min). A prefix like `Ayşe: ` or `Speaker 2: ` adds
 ≈ 3–4 tokens per line, so ≈ +45–60 tokens/min (+11–14% input). The `<speakers>` block, prompt rules and the larger
 schema add ≈ 250 tokens per call; `ownerRef`/`speakerRefs` add ≈ 120 visible output tokens per final call.
 
+**Measured (2026-12, real key, `notes-eval.ts --speakers --yes`, notes fixture, ≈ $0.05):**
+
+| Metric | Without speakers | With speakers | Change |
+|---|---|---|---|
+| Notes input tokens | 4,323 | 5,484 | +26.9% |
+| Notes latency | 7.1 s | 8.1 s | +1.0 s |
+| Action-item owner correct | 2/5 | 5/5 | — |
+
+The measured delta is ≈ 2× the estimate: +1,161 tokens on ~100 lines, against ≈ +550–650 predicted (+3–4 tokens/line plus
+≈ 250 fixed). The short fixture's fixed overhead does not explain the gap alone; the measured per-line cost is ≈ 8–9
+tokens/line. The cost table below keeps the original estimate rows; the measured-rate row gives the corrected figure.
+Re-measure on a longer recording before relying on either number.
+
 | Item (60-min meeting) | Change |
 |---|---|
-| Final notes (Opus 5.5): input +3.0–3.9k × $4/MTok, output +0.12k × $20/MTok | ≈ +$0.015–0.018 |
+| Final notes (Opus 5.5): input +3.0–3.9k × $4/MTok, output +0.12k × $20/MTok (estimate) | ≈ +$0.015–0.018 |
+| Final notes at the measured rate (≈ 8–9 tokens/line × ≈ 900 lines ≈ +7.9k input, +0.12k output) | ≈ +$0.035 |
 | Live notes (Haiku 5.5, 20 calls × ≈ +360 input tokens) | ≈ +$0.001 |
 | STT (diarization included in the price) | $0 |
-| **Total** | **≈ +$0.02 per meeting hour** (meeting total ≈ $0.37 → ≈ $0.39) |
+| **Total (estimate)** | **≈ +$0.02 per meeting hour** (meeting total ≈ $0.37 → ≈ $0.39) |
+| **Total (measured rate)** | **≈ +$0.03–0.035 per meeting hour** (meeting total ≈ $0.37 → ≈ $0.40–0.41; to be re-measured on a longer recording) |
 
 With diarization off, every notes request is byte-identical to today, so the cost does not change.
 
@@ -586,8 +601,8 @@ Extra for every option: a domain (≈ $10–20/year), off-host backup storage (o
 the topology of DEPLOY.md and costs least); C if the user prefers not to manage a server.
 
 ### 9.4 Cost per meeting hour and the default cost limit
-From §5.4 and §7.4 (list prices): STT $0.12 + translation ≈ $0.03 + notes ≈ $0.22 + speaker attribution ≈ $0.02 ≈
-**$0.39 per meeting hour** (≈ $0.42 if US-only inference is chosen later: Anthropic charges 1.1× for
+From §5.4 and §7.4 (list prices): STT $0.12 + translation ≈ $0.03 + notes ≈ $0.22 + speaker attribution ≈ $0.02 (≈ $0.035 at the measured rate, §7.4) ≈
+**$0.39 per meeting hour** (≈ $0.41 at the measured rate; ≈ $0.42 if US-only inference is chosen later: Anthropic charges 1.1× for
 `inference_geo: "us"`, [docs](https://platform.claude.com/docs/en/manage-claude/data-residency)). Hosting at ≈ $25/month
 adds ≈ $0.08 per meeting hour at 300 meeting hours/month. Suggested start value `DAILY_COST_LIMIT_USD=20` (≈ 50
 meeting hours a day); the user sets the real value (it decides how much money can be spent per day).
