@@ -7,20 +7,32 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { AUDIO_FORMAT, WS_PATH, PROTOCOL_VERSION, type ServerMessageV3, type SessionInfoResponse } from '@p01/shared';
-import { afterEach, expect, it } from 'vitest';
+import { afterAll, afterEach, expect, it } from 'vitest';
 import { WebSocket } from 'ws';
 import { boot, getDownload, getJson, MeetingClient } from './meeting-harness';
 
 const MAIN = fileURLToPath(new URL('../../backend/src/main.ts', import.meta.url));
-const TSX = fileURLToPath(new URL('../../node_modules/tsx/dist/loader.mjs', import.meta.url));
+// `--import` takes a module specifier: a file URL, because a Windows path (C:\...) would be read as URL scheme "c:".
+const TSX = new URL('../../node_modules/tsx/dist/loader.mjs', import.meta.url).href;
 const ORIGIN = 'http://127.0.0.1:5173';
 const children = new Set<ChildProcess>();
 const dirs: string[] = [];
 
 afterEach(async () => {
-  for (const child of children) child.kill('SIGKILL');
+  // A child that is still running holds the database open; wait until it is gone, not just signalled.
+  await Promise.all([...children].map(async (child) => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, 'exit');
+    child.kill('SIGKILL');
+    await exited;
+  }));
   children.clear();
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+// After every afterEach: the harness's own afterEach closes the restarted in-process apps (and their database) first;
+// Windows cannot delete a folder with an open database in it.
+afterAll(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })));
 });
 
 async function freePort(): Promise<number> {
