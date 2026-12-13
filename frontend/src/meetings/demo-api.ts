@@ -47,10 +47,13 @@ function rowsFor(meeting: MockMeeting, speakers: Speaker[]): TranscriptSegment[]
   const last = Math.max(11, ...hits.keys()) + 2;
   const filler = FILLER[meeting.sourceLanguage] ?? FILLER.en!;
   const rows: TranscriptSegment[] = [];
+  let cursor = 0;
   for (let i = 0; i <= last; i += 1) {
     const hit = hits.get(i);
     const [fallbackText, fallbackTranslation] = filler[i % filler.length]!;
-    const startMs = hit?.startMs ?? i * 8_000;
+    // Keep the timeline increasing: a hit keeps its own time, filler rows follow the previous row.
+    const startMs = Math.max(hit?.startMs ?? 0, cursor);
+    cursor = startMs + 8_000;
     const speaker = speakers.length > 0 ? speakers[i % speakers.length] : undefined;
     rows.push({
       id: idFor(i),
