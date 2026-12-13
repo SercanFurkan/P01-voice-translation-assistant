@@ -11,7 +11,7 @@ import type { SessionView } from '../src/session/view';
 import { SpeakerRegistry } from '../src/speakers/registry';
 import { DbSessionStore } from '../src/storage/db-session-store';
 import type { SessionStore } from '../src/storage/session-store';
-import { openBackend, seedUser } from './helpers/store-backends';
+import { openBackend, openTestDatabase, seedUser } from './helpers/store-backends';
 import { makeTmpDir } from './helpers/tmp';
 import { READY_INFO, SAMPLE_ID, SAMPLE_LIVE, SAMPLE_NOTES_EN, SAMPLE_NOTES_TR, SAMPLE_SEGMENTS, sampleView } from './helpers/sample';
 
@@ -178,7 +178,7 @@ describe('DbSessionStore writes', () => {
   it('write failure resolves false, marks dirty and calls the hook; rewrite repairs', async () => {
     const root = makeTmpDir();
     const onWriteError = vi.fn();
-    const db = openDatabase(join(root, 'm.db'));
+    const db = openTestDatabase(join(root, 'm.db'));
     const store = new DbSessionStore(db, silentLogger, { onWriteError });
     await store.init(sampleView());
     // a violated CHECK constraint makes the next write fail
@@ -213,7 +213,7 @@ describe('DbSessionStore: init failure', () => {
   it('later writes report failure, and writeRecord / rewriteSegments recreate the meeting', async () => {
     const onWriteError = vi.fn();
     const root = makeTmpDir();
-    const db = openDatabase(join(root, 'm.db'));
+    const db = openTestDatabase(join(root, 'm.db'));
     const store = new DbSessionStore(db, silentLogger, { onWriteError });
     const consent = { noticeVersion: 'v1', method: 'user_confirmed', confirmedAt: '2026-11-20T14:02:00.000Z', userId: 'late', recordedAt: '2026-11-20T14:03:00.000Z' } as const;
     const view = sampleView({ state: 'active', endedAt: null, ownerId: 'late', consent });
@@ -358,12 +358,12 @@ describe('DbSessionStore crash safety', () => {
   it('a second connection sees every committed write of a connection that never closed', async () => {
     const root = makeTmpDir();
     const path = join(root, 'crash.db');
-    const first = openDatabase(path);
+    const first = openTestDatabase(path);
     const store = new DbSessionStore(first, silentLogger);
     await store.init(sampleView({ state: 'active', endedAt: null, durationMs: 0 }));
     for (const s of SAMPLE_SEGMENTS.slice(0, 5)) await store.appendSegment(SAMPLE_ID, s); // seg 5 stays pending
     // no close: this is what a killed process leaves behind
-    const second = openDatabase(path);
+    const second = openTestDatabase(path);
     const view = (await new DbSessionStore(second, silentLogger).load(SAMPLE_ID))!;
     expect(view.segments).toHaveLength(5);
     expect(view.state).toBe('failed');

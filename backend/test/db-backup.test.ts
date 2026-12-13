@@ -4,15 +4,17 @@ import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it } from 'vitest';
 import { BACKUP_NAME_RE, backupFileName, BackupError, pruneBackups, takeBackup, verifyDatabase } from '../src/db/backup';
-import { migrate, openDatabase, readMigrations } from '../src/db/database';
+import { migrate, readMigrations } from '../src/db/database';
+import { openTestDatabase } from './helpers/store-backends';
 import { makeTmpDir } from './helpers/tmp';
 
 const BACKEND = resolve(__dirname, '..');
-const TSX = resolve(BACKEND, '..', 'node_modules', '.bin', 'tsx');
+// tsx's JS entry run by this node: `node_modules/.bin/tsx` is a shell script that Windows cannot spawn directly.
+const TSX_CLI = resolve(BACKEND, '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 function liveDb(dir: string): { db: DatabaseSync; path: string } {
   const path = join(dir, 'minuvo.db');
-  const db = openDatabase(path);
+  const db = openTestDatabase(path);
   db.exec('PRAGMA journal_mode = WAL');
   db.prepare('INSERT INTO users (id, name, email, password_hash, created_at) VALUES (?, ?, ?, ?, ?)').run('u1', 'A', 'a@x.test', 'h', 1);
   return { db, path };
@@ -50,7 +52,10 @@ describe('takeBackup', () => {
     expect(copy.prepare("SELECT id FROM users WHERE id = 'late'").get()).toBeUndefined();
     copy.close();
     db.close();
-    expect(statSync(r.file).mode & 0o777).toBe(0o600);
+    // Windows has no POSIX permission bits (chmod only toggles read-only and stat reports 0o666 or 0o444), so the
+    // owner-only check exists on POSIX alone; on Windows the file must at least have stayed a normal writable file.
+    if (process.platform !== 'win32') expect(statSync(r.file).mode & 0o777).toBe(0o600);
+    else expect(statSync(r.file).mode & 0o777).toBe(0o666);
     expect(readdirSync(join(dir, 'backups'))).toEqual(['minuvo-20260101-000000Z.db']); // no leftover .tmp
   });
 
@@ -148,7 +153,7 @@ describe('verifyDatabase', () => {
 
 describe('CLIs', () => {
   const run = (script: string, args: string[], env: Record<string, string>) =>
-    spawnSync(TSX, [join(BACKEND, 'src', 'cli', script), ...args], {
+    spawnSync(process.execPath, [TSX_CLI, join(BACKEND, 'src', 'cli', script), ...args], {
       cwd: BACKEND, encoding: 'utf8', env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...env }, timeout: 60_000,
     });
 

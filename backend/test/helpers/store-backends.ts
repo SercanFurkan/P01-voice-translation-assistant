@@ -4,7 +4,7 @@ import { openDatabase } from '../../src/db/database';
 import { silentLogger, type Logger } from '../../src/log';
 import { DbSessionStore } from '../../src/storage/db-session-store';
 import { FileSessionStore, type SessionStore, type StoreHooks } from '../../src/storage/session-store';
-import { makeTmpDir } from './tmp';
+import { closeBeforeCleanup, makeTmpDir } from './tmp';
 
 export type BackendName = 'files' | 'db';
 
@@ -16,6 +16,22 @@ export interface StoreHandle {
   root: string;
   /** Database of the db backend. */
   db: Database | null;
+}
+
+/**
+ * `openDatabase` on a test file, closed again before the temp folders are removed (Windows cannot delete an open
+ * database or its -wal/-shm files). Closing it earlier in the test is fine.
+ */
+export function openTestDatabase(path: string): Database {
+  const db = openDatabase(path);
+  closeBeforeCleanup(() => {
+    try {
+      db.close();
+    } catch (err) {
+      if ((err as { code?: string }).code !== 'ERR_INVALID_STATE') throw err; // already closed by the test
+    }
+  });
+  return db;
 }
 
 /** Every store implementation; backend-neutral tests run through `describe.each(BACKENDS)`. */
@@ -33,14 +49,14 @@ export function openBackend(name: BackendName, opts: { hooks?: StoreHooks; log?:
       reopen: (hooks) => new FileSessionStore(root, log, hooks),
     };
   }
-  const db = openDatabase(join(root, 'minuvo.db'));
+  const db = openTestDatabase(join(root, 'minuvo.db'));
   return {
     name,
     root,
     db,
     store: new DbSessionStore(db, log, opts.hooks),
     // A NEW connection to the same file: "after a restart" cases prove the data is persisted, not just cached.
-    reopen: (hooks) => new DbSessionStore(openDatabase(join(root, 'minuvo.db')), log, hooks),
+    reopen: (hooks) => new DbSessionStore(openTestDatabase(join(root, 'minuvo.db')), log, hooks),
   };
 }
 
