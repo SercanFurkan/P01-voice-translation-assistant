@@ -53,7 +53,7 @@ export function registerSessionRoutes(router: Router): void {
     });
   });
 
-  // Registered after the fixed `/api/sessions/search`-style paths; `:id/segments` has its own depth, no clash.
+  // `/api/sessions/search` is registered earlier (routes/index.ts, before the session routes); `:id/segments` has an extra path segment, so it never matches `/api/sessions/:id` or `/search`.
   router.get('/api/sessions/:id/segments', async (ctx) => {
     const view = await accessibleSession(ctx);
     if (!view) return;

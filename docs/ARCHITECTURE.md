@@ -286,7 +286,7 @@ All JSON errors use the `ApiErrorResponse` shape. Accounts and login are in §14
 | `GET /api/config` | 200 `ConfigResponse` | Languages, defaults, audio format, feature flags, limits |
 | `GET /api/sessions/:id` | 200 `SessionInfoResponse` / 404 `NOT_FOUND` | Works for in-memory sessions and for sessions rebuilt from `DATA_DIR` |
 | `GET /api/sessions/:id/transcript?format=md\|txt` | 200 `text/markdown; charset=utf-8` or `text/plain; charset=utf-8`, `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>.<ext>"` / 400 / 404 | Available **during** (current state) and after the session. Includes the summary section if ready |
-| `GET /api/sessions/:id/segments` | 200 `SegmentsResponse` (`{segments: TranscriptSegment[]}`: final segments in `index` order, as stored, with translation and v3 `speakerId`; no partials; `[]` for an empty meeting) / 401 / 404 | Live and ended sessions, `db` and `files` storage; same ownership rule as the other session routes (§14.4) |
+| `GET /api/sessions/:id/segments` | 200 `SegmentsResponse` (`{segments: TranscriptSegment[]}`: final segments in `index` order, as stored, with translation, v3 `speakerId` and `extraTranslations` when present (§22.1); no partials; `[]` for an empty meeting) / 401 / 404 | Live and ended sessions, `db` and `files` storage; same ownership rule as the other session routes (§14.4); no pagination yet; a future `?after=&limit=` if very long meetings need it |
 | `GET /api/sessions/:id/export?format=pdf\|docx\|zip&lang=<code\|all>&include=notes,transcript[&preset=notebooklm]` | 200 `application/pdf` / `application/vnd.openxmlformats-officedocument.wordprocessingml.document` / `application/zip` attachment / 400 `INVALID_MESSAGE` / 404 / 409 `INVALID_STATE` / 503 `INTERNAL_ERROR` | Server-side export, any session state. See §13 |
 | `GET /api/sessions/:id/summary` | 200 `SummaryResponse` (`ready` or `failed`), 202 (`not_started` or `pending`), 404 | JSON. → v2: removed, use `GET /notes` (§12.6) |
 | `GET /api/sessions/:id/summary?format=md` | 200 `text/markdown` attachment / 404 if not ready | → v2: removed, use `GET /notes?format=md` |
@@ -3086,19 +3086,19 @@ and **api** (config, routes, deletion, account, retention, wiring in `app.ts`). 
 ---
 
 ### 20.16 Web UI for past meetings (issue #15)
-Frontend only; no backend change. Code in `frontend/src/meetings/`, API client `HttpMeetingsApi` over §20.10–§20.12.
+Frontend, plus one small backend route (`GET /api/sessions/:id/segments`, below). Code in `frontend/src/meetings/`, API client `HttpMeetingsApi` over §20.10–§20.12.
 - **Routes:** `/app/meetings` (list, filters and search; state in the URL: `?q=&from=&to=&language=`) and `/app/account`
   (export all data, delete account with password re-check and explicit confirmation, then logged out and sent to `/`).
   Both are linked from the user menu. A 503 (files mode) shows a calm "not available here" state, any 401 logs out (§14.8).
 - **Open at segment:** a search hit links to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and hits
   without a segment link to the plain meeting URL). `EndedView` opens the transcript, scrolls to the row and marks it
   when that segment is among the loaded rows; otherwise it shows a short note with the `t` position (`mm:ss`, the same format as the live transcript).
-- **Follow-up API gap (closed):** `GET /api/sessions/:id/segments` now exists (§8 route table, `SegmentsResponse`).
+- **Follow-up API gap (closed):** `GET /api/sessions/:id/segments` now exists (§6.2 route table, `SegmentsResponse`).
   Loading its rows into the meeting state in `loadEnded` is all the reopened view and the scroll-to-hit need.
 - **Snippets** are plain text; the client wraps `<mark>` from the server's UTF-16 ranges and never lower-cases or
   normalises the text. Queries, snippets and passwords are never logged.
 - **Demo mode** (`vite build --mode demo`, no backend): an in-memory API; `?demo-meetings=empty|error|unavailable|many`
-  at load time picks the state it serves. Screenshots: `docs/screenshots/15/`, made by `frontend/scripts/shoot-meetings.mjs`.
+  at load time picks the state it serves. A `DemoApiClient` serves only the demo meeting ids from memory; every other id goes to the real server. Screenshots: `docs/screenshots/15/`, made by `frontend/scripts/shoot-meetings.mjs`.
 
 ## 21. Going online: HTTPS, limits, usage and cost, metrics, backups (issue #11)
 
