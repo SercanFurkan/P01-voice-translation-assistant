@@ -40,6 +40,13 @@ describe('ApiClient', () => {
     await expect(api.getNotes('s1')).resolves.toEqual(body);
   });
 
+  it('reads the transcript rows and encodes the id', async () => {
+    const fetchImpl = vi.fn<FetchLike>(async () => jsonResponse({ segments: [] }));
+    const api = new ApiClient({ fetchImpl });
+    await expect(api.getSegments('a/b')).resolves.toEqual({ segments: [] });
+    expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/sessions/a%2Fb/segments');
+  });
+
   it('surfaces a stale /summary route as a 404 ApiError', async () => {
     const api = new ApiClient({
       fetchImpl: async () => jsonResponse({ error: { code: 'NOT_FOUND', message: 'x', retryable: false } }, 404),

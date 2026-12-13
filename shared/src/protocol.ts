@@ -1182,6 +1182,11 @@ export type NotesDownloadLanguage = LanguageCode | 'all';
 
 export type TranscriptFormat = 'md' | 'txt';
 
+/** GET /api/sessions/:id/segments: final segments in `index` order, as stored (translation and v3 speakerId included). */
+export interface SegmentsResponse {
+  segments: TranscriptSegment[];
+}
+
 /* ---- Speakers REST (v3, ARCHITECTURE §17.5) ---- */
 
 /** GET /api/sessions/:id/speakers — all speakers incl. merged ones, ordinal order. */

@@ -21,6 +21,7 @@ export interface Harness {
     getConfig: ReturnType<typeof vi.fn>;
     getSession: ReturnType<typeof vi.fn>;
     getNotes: ReturnType<typeof vi.fn>;
+    getSegments: ReturnType<typeof vi.fn>;
     requestNotes: ReturnType<typeof vi.fn>;
     requestNotesLanguage: ReturnType<typeof vi.fn>;
   };
@@ -46,6 +47,9 @@ export function harness(over: { browser?: BrowserSupport; captureStart?: () => P
       throw new Error('offline');
     }),
     getNotes: vi.fn(async () => {
+      throw new Error('offline');
+    }),
+    getSegments: vi.fn(async () => {
       throw new Error('offline');
     }),
     requestNotes: vi.fn(async () => ({ notes: pendingInfo })),

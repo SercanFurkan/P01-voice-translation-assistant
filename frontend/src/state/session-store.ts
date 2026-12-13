@@ -153,7 +153,9 @@ export type LocalAction =
   /** REST answer of PATCH / merge: the new full list and whether the notes are now out of date. */
   | { type: 'local/speakers-changed'; sessionId: SessionId; speakers: Speaker[]; notesStale: boolean; keepList?: boolean }
   /** REST answer of GET /speakers (a session opened without a live connection). */
-  | { type: 'local/speakers-loaded'; sessionId: SessionId; speakers: Speaker[] };
+  | { type: 'local/speakers-loaded'; sessionId: SessionId; speakers: Speaker[] }
+  /** Rows of a reopened past meeting (REST). Ignored for another session. */
+  | { type: 'local/segments-loaded'; sessionId: SessionId; segments: TranscriptSegment[] };
 
 export type SessionAction = ServerMessage | SpeakersUpdateMessage | LocalAction;
 
@@ -234,6 +236,12 @@ function isTranslationSettled(s: TranscriptSegment): boolean {
 /* ------------------------------------------------------------------ */
 /* reducer                                                             */
 /* ------------------------------------------------------------------ */
+
+/** REST loads of a reopened meeting apply only to that session, and never while a meeting is starting or running. */
+function isReopenedMeeting(state: SessionViewState, sessionId: SessionId): boolean {
+  if (state.sessionId === null || state.sessionId !== sessionId) return false;
+  return state.phase !== 'starting' && state.phase !== 'live' && state.phase !== 'ending';
+}
 
 export function sessionReducer(state: SessionViewState, action: SessionAction): SessionViewState {
   switch (action.type) {
@@ -370,8 +378,12 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       return { ...state, speakers: action.keepList ? state.speakers : action.speakers, notesStale: action.notesStale };
 
     case 'local/speakers-loaded':
-      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      if (!isReopenedMeeting(state, action.sessionId)) return state;
       return { ...state, speakers: action.speakers };
+
+    case 'local/segments-loaded':
+      if (!isReopenedMeeting(state, action.sessionId)) return state;
+      return { ...state, segments: [...action.segments].sort((a, b) => a.index - b.index) };
 
     /* ------------ server ------------ */
     case 'speakers.update':

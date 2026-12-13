@@ -116,4 +116,47 @@ describe('a search hit opening a meeting at a segment', () => {
     await screen.findByRole('heading', { level: 1 });
     expect(screen.queryByText(/Your search match is at/)).toBeNull();
   });
+
+  describe('a reopened meeting with rows from the server', () => {
+    const reopen = (path: string, rows = [0, 1, 2, 3].map((i) => segment(i, { text: `line ${i}` }))) => {
+      const scroll = vi.fn();
+      Element.prototype.scrollIntoView = scroll;
+      const h = harness();
+      h.api.getSession.mockResolvedValue({
+        sessionId: 's1', state: 'ended', config: sessionConfig, startedAt: '2026-11-20T14:00:00.000Z',
+        endedAt: '2026-11-20T14:30:00.000Z', durationMs: 1_800_000, segmentCount: rows.length, notes: readyInfo, downloads,
+      });
+      h.api.getNotes.mockResolvedValue({ notes: readyInfo, finalNotes: [notes], liveNotes: null });
+      h.api.getSegments.mockResolvedValue({ segments: rows });
+      renderRoutes(h, path);
+      return scroll;
+    };
+
+    it('shows the rows, opens the transcript, marks and scrolls to the hit', async () => {
+      const scroll = reopen('/app/meeting/s1?segment=seg-000003&t=6000');
+      await screen.findByRole('heading', { level: 1 });
+      const details = (await screen.findByText('Meeting transcript')).closest('details')!;
+      await waitFor(() => expect(details.open).toBe(true));
+      await waitFor(() => expect(scroll).toHaveBeenCalledTimes(1));
+      expect(details.querySelectorAll('[data-segment-id]')).toHaveLength(4);
+      const target = details.querySelector('[data-target="true"]');
+      expect(target?.getAttribute('data-segment-id')).toBe('seg-000003');
+      expect(target?.textContent).toContain('line 2');
+      expect(screen.queryByText(/Your search match is at/)).toBeNull();
+    });
+
+    it('lists the rows without a target and leaves the transcript closed', async () => {
+      reopen('/app/meeting/s1');
+      const details = (await screen.findByText('Meeting transcript')).closest('details')!;
+      expect(details.querySelectorAll('[data-segment-id]')).toHaveLength(4);
+      expect(details.open).toBe(false);
+      expect(details.querySelector('[data-target]')).toBeNull();
+    });
+
+    it('shows the position note when the hit is not among the rows', async () => {
+      reopen('/app/meeting/s1?segment=seg-000099&t=95000');
+      const note = await screen.findByText(/Your search match is at/);
+      expect(note.textContent).toContain('at 01:35 in the transcript');
+    });
+  });
 });
