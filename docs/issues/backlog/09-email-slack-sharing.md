@@ -6,6 +6,9 @@ assignee: SercanFurkan
 priority: P2
 depends_on: [05, 07, 08]
 ---
+
+> Durum: GitHub issue #9 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 After a meeting the usual next step is "send the notes to everyone" or "post the decisions in our channel". The owner should do this from Minuvo in the chosen language, without copy-pasting, and teams should be able to plug Minuvo into their own tools (Zapier, n8n, internal systems) through a webhook.
 

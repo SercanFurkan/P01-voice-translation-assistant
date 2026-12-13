@@ -6,6 +6,9 @@ assignee: sertugser
 priority: P0
 depends_on: []
 ---
+
+> Durum: GitHub issue #4 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 Notes are much more useful when they say who said what: "Ayşe will send the budget on Friday" instead of "someone will send it". Soniox real-time STT can label each token with a speaker, but diarization is off today (ARCHITECTURE §6.3) and protocol v2 has no speaker field. This issue delivers speakers from the STT stream to the screen, the exports and the notes, without breaking v2 clients. It works in the web app and in the extension (issue 02).
 

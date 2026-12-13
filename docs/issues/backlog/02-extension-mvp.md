@@ -6,6 +6,9 @@ assignee: sertugser
 priority: P0
 depends_on: [01, 05]
 ---
+
+> Durum: GitHub issue #2 olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 ## Why
 This is the "works like an extension" experience. With one click on a Meet, Teams web or Zoom web tab, Minuvo captures the meeting audio (and optionally the mic), streams it to the existing backend, and shows live captions, translations and notes in the Chrome side panel next to the meeting. The user doesn't need the screen-share picker or a second Minuvo tab. The backend pipeline (STT → translation → notes → export) is reused unchanged.
 

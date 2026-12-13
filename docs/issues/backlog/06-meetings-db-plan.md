@@ -1,5 +1,7 @@
 # Issue #6 plan: meetings on the database, past meetings, search, deletion
 
+> Durum: GitHub issue #6'nın planı; issue olarak açıldı ve kapatıldı (2026-12). Bu dosya arşivdir; güncel kaynak GitHub issue'su.
+
 Contract: `docs/ARCHITECTURE.md` §20. Decisions: `docs/DECISIONS.md` §8. Shared types (done by the architect):
 `SessionListItem`, `SessionListResponse`, `SearchHit`, `SearchHitKind`, `SearchNotesField`, `SearchResponse`,
 `SessionTitleRequest`, `SessionTitleResponse`, `AccountDeleteRequest`, `AccountExportFile`, `AccountExportSession`,
