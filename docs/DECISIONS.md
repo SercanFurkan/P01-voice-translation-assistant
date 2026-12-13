@@ -233,7 +233,7 @@ Thinking tokens are billed as output. All three models support `output_config.fo
   lines), output ≈ 1,000. That's 10 calls per 30 min and 20 per 60 min.
 - **Speaker-prefix token impact (v3, ARCHITECTURE §17.4):** estimate ≈ +45–60 tokens/min (+11–14% compact input), see
   §7.4. Measured by speech on the fixture (task KS3): chars/min Δ ≈ +78 (+783 chars over the 10 min fixture, +13.3% of 5,885), tokens/min Δ ≈ +20–22 at 3.5–4 chars/token (≈ +2 tokens per line; ≈ +30 at the 15 segments/min assumed above, the fixture has 10), fixed per call ≈ +150 tokens system prompt and ≈ +170 schema (+589 / +669 chars), fixture `speech/scripts/notes-eval-fixture.ts` (100 segments, 3 speakers), offline character measurement, 2026-12-02
-  (speech fills this line; with approval the real input-token delta from `notes-eval.ts --speakers` is added here).
+  **Measured with a real key (2026-12, `notes-eval.ts --speakers --yes` on the notes fixture, ≈ $0.05):** notes input tokens 4,323 → 5,484 (+26.9%), notes latency 7.1 s → 8.1 s, action-item owner correct 2/5 → 5/5. The measured increase is higher than the +11–14% estimate above because the fixture is short, so the per-call fixed overhead (speakers block, rules, schema) weighs more on it.
 
 - **Moments, glossary and bookmarks token impact (issue #10, §5.7):** see §5.7 below.
 
@@ -463,10 +463,21 @@ Sources: [diarization concept](https://docs.soniox.com/stt/concepts/speaker-diar
   web app sends `PROTOCOL_VERSION`, and it must not silently claim v3 before #14 teaches it v3. The v2 message unions
   stay unchanged because the web reducer's exhaustive switch would stop type-checking (ARCHITECTURE §17.10 D1, D2).
 
-### 7.4 Notes cost of speaker attribution (estimate; task KS3 measures it)
+### 7.4 Notes cost of speaker attribution (measured on the notes fixture 2026-12; cost table is an estimate)
 Assumptions from §5.1 (≈ 420 compact tokens/min, ≈ 15 lines/min). A prefix like `Ayşe: ` or `Speaker 2: ` adds
 ≈ 3–4 tokens per line, so ≈ +45–60 tokens/min (+11–14% input). The `<speakers>` block, prompt rules and the larger
 schema add ≈ 250 tokens per call; `ownerRef`/`speakerRefs` add ≈ 120 visible output tokens per final call.
+
+**Measured (2026-12, real key, `notes-eval.ts --speakers --yes`, notes fixture, ≈ $0.05):**
+
+| Metric | Without speakers | With speakers | Change |
+|---|---|---|---|
+| Notes input tokens | 4,323 | 5,484 | +26.9% |
+| Notes latency | 7.1 s | 8.1 s | +1.0 s |
+| Action-item owner correct | 2/5 | 5/5 | — |
+
+On this short fixture the relative increase is higher than the +11–14% estimate, because the fixed per-call overhead
+weighs more on it. The per-hour estimate in the cost table below stays ≈ +$0.02.
 
 | Item (60-min meeting) | Change |
 |---|---|
