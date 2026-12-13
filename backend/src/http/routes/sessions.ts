@@ -1,4 +1,4 @@
-import type { SessionInfoResponse, TranscriptFormat } from '@p01/shared';
+import type { SegmentsResponse, SessionInfoResponse, TranscriptFormat } from '@p01/shared';
 import { renderTranscriptMarkdown } from '../../export/transcript-md';
 import { renderTranscriptText } from '../../export/transcript-txt';
 import { transcriptFilename } from '../../export/format';
@@ -51,5 +51,13 @@ export function registerSessionRoutes(router: Router): void {
     sendText(ctx.res, 200, type, body, {
       'Content-Disposition': `attachment; filename="${transcriptFilename(view, format)}"`,
     });
+  });
+
+  // Registered after the fixed `/api/sessions/search`-style paths; `:id/segments` has its own depth, no clash.
+  router.get('/api/sessions/:id/segments', async (ctx) => {
+    const view = await accessibleSession(ctx);
+    if (!view) return;
+    const body: SegmentsResponse = { segments: [...view.segments].sort((a, b) => a.index - b.index) };
+    sendJson(ctx.res, 200, body);
   });
 }

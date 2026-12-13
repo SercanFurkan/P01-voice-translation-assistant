@@ -286,6 +286,7 @@ All JSON errors use the `ApiErrorResponse` shape. Accounts and login are in §14
 | `GET /api/config` | 200 `ConfigResponse` | Languages, defaults, audio format, feature flags, limits |
 | `GET /api/sessions/:id` | 200 `SessionInfoResponse` / 404 `NOT_FOUND` | Works for in-memory sessions and for sessions rebuilt from `DATA_DIR` |
 | `GET /api/sessions/:id/transcript?format=md\|txt` | 200 `text/markdown; charset=utf-8` or `text/plain; charset=utf-8`, `Content-Disposition: attachment; filename="meeting-<yyyy-mm-dd-hhmm>-<id8>.<ext>"` / 400 / 404 | Available **during** (current state) and after the session. Includes the summary section if ready |
+| `GET /api/sessions/:id/segments` | 200 `SegmentsResponse` (`{segments: TranscriptSegment[]}`: final segments in `index` order, as stored, with translation and v3 `speakerId`; no partials; `[]` for an empty meeting) / 401 / 404 | Live and ended sessions, `db` and `files` storage; same ownership rule as the other session routes (§14.4) |
 | `GET /api/sessions/:id/export?format=pdf\|docx\|zip&lang=<code\|all>&include=notes,transcript[&preset=notebooklm]` | 200 `application/pdf` / `application/vnd.openxmlformats-officedocument.wordprocessingml.document` / `application/zip` attachment / 400 `INVALID_MESSAGE` / 404 / 409 `INVALID_STATE` / 503 `INTERNAL_ERROR` | Server-side export, any session state. See §13 |
 | `GET /api/sessions/:id/summary` | 200 `SummaryResponse` (`ready` or `failed`), 202 (`not_started` or `pending`), 404 | JSON. → v2: removed, use `GET /notes` (§12.6) |
 | `GET /api/sessions/:id/summary?format=md` | 200 `text/markdown` attachment / 404 if not ready | → v2: removed, use `GET /notes?format=md` |
@@ -1760,6 +1761,8 @@ export interface ConfigResponse {
   features: { translatePartials: boolean; liveNotes: boolean; /** Server default (DIARIZATION). */ diarization?: boolean };
   // ...rest unchanged
 }
+/** GET /api/sessions/:id/segments: final segments in `index` order, as stored. */
+export interface SegmentsResponse { segments: TranscriptSegment[] }
 /** GET /api/sessions/:id/speakers */
 export interface SpeakersResponse { speakers: Speaker[] }
 /** PATCH /api/sessions/:id/speakers/:speakerId. null = reset to the automatic name. */
@@ -3090,9 +3093,8 @@ Frontend only; no backend change. Code in `frontend/src/meetings/`, API client `
 - **Open at segment:** a search hit links to `/app/meeting/:id?segment=<segmentId>&t=<startMs>` (title hits and hits
   without a segment link to the plain meeting URL). `EndedView` opens the transcript, scrolls to the row and marks it
   when that segment is among the loaded rows; otherwise it shows a short note with the `t` position (`mm:ss`, the same format as the live transcript).
-- **Follow-up API gap:** there is no JSON route for the segments of a past meeting, so a reopened meeting has no
-  transcript rows and only the note is shown. When `GET /api/sessions/:id/segments` exists, loading its rows into the
-  meeting state in `loadEnded` is all the scroll needs.
+- **Follow-up API gap (closed):** `GET /api/sessions/:id/segments` now exists (§8 route table, `SegmentsResponse`).
+  Loading its rows into the meeting state in `loadEnded` is all the reopened view and the scroll-to-hit need.
 - **Snippets** are plain text; the client wraps `<mark>` from the server's UTF-16 ranges and never lower-cases or
   normalises the text. Queries, snippets and passwords are never logged.
 - **Demo mode** (`vite build --mode demo`, no backend): an in-memory API; `?demo-meetings=empty|error|unavailable|many`
