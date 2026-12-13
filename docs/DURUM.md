@@ -2,7 +2,7 @@
 
 Son güncelleme 2026-12-13. main = 9ec9bd0.
 
-- Kapalı issue'lar: #1–#18 hepsi kapalı. Merge edilen PR'lar: #24 (yeni tasarım), #25 ve #30 (konuşmacı ayrımı #4), #31 (#13 eşleştirme + gerçek giriş), #32 (#14 konuşmacılar arayüzde, UB-07 testi), #33 (#6 veritabanı), #34 (#11 canlıya hazırlık), #35–#37 (Sercan: test düzeltmesi, #15 geçmiş toplantılar, #10 notlar/diller).
+- Kapalı issue'lar: #1–#18 hepsi kapalı. Bu dönemde (2026-11-29'dan beri) merge edilen PR'lar: ekip PR'ları #19–#23 (eklenti, hesaplar, export, onay), #24 (yeni tasarım), #25 ve #30 (konuşmacı ayrımı #4), #26 (package-lock düzeltmesi), #27 (pdfjs-dist 6.x), #28 (#8 Notion/Google), #29 (#9 paylaşım), #31 (#13 eşleştirme + gerçek giriş), #32 (#14 konuşmacılar arayüzde, UB-07 testi), #33 (#6 veritabanı), #34 (#11 canlıya hazırlık), #35–#37 (test düzeltmesi, #15 geçmiş toplantılar, #10 notlar/diller).
 - UB-07 kapandı (yapısal düzeltme + `TranscriptStream` ResizeObserver testi).
 - Açık kalanlar: #4 gerçek konuşmacı ayrımı ölçümü yapılmadı (`DIARIZATION=false`); #3'te platform betikleri ve gerçek isim eşleme eksik (ARCHITECTURE §16.4); #7–#10 ve onay (consent) için web arayüzü bağlantısı yok; `/app/integrations`, `/app/sessions/<id>`, `/report-misuse` sayfaları yok; #11 lansman kontrol listesi (DEPLOY.md §12) kullanıcı onayı bekliyor; `GET /api/sessions/:id/segments` ekleniyor.
 - Gerçek servis testleri (mikrofon, Meet/Teams/Zoom) henüz yapılmadı.
