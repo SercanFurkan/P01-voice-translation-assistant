@@ -26,7 +26,7 @@ export interface CaptureHandlers {
 }
 
 export interface MeetingServices {
-  api: Pick<ApiClient, 'getConfig' | 'getSession' | 'getNotes' | 'requestNotes' | 'requestNotesLanguage'>;
+  api: Pick<ApiClient, 'getConfig' | 'getSession' | 'getNotes' | 'getSegments' | 'requestNotes' | 'requestNotesLanguage'>;
   /** Speaker routes (rename, merge, list). */
   speakers: Pick<SpeakersApi, 'list' | 'rename' | 'merge'>;
   /** Past meetings, search, rename, delete and the account data routes. */

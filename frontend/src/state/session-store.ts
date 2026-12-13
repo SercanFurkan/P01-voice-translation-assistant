@@ -153,7 +153,9 @@ export type LocalAction =
   /** REST answer of PATCH / merge: the new full list and whether the notes are now out of date. */
   | { type: 'local/speakers-changed'; sessionId: SessionId; speakers: Speaker[]; notesStale: boolean; keepList?: boolean }
   /** REST answer of GET /speakers (a session opened without a live connection). */
-  | { type: 'local/speakers-loaded'; sessionId: SessionId; speakers: Speaker[] };
+  | { type: 'local/speakers-loaded'; sessionId: SessionId; speakers: Speaker[] }
+  /** Rows of a reopened past meeting (REST). Ignored for another session. */
+  | { type: 'local/segments-loaded'; sessionId: SessionId; segments: TranscriptSegment[] };
 
 export type SessionAction = ServerMessage | SpeakersUpdateMessage | LocalAction;
 
@@ -372,6 +374,10 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
     case 'local/speakers-loaded':
       if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
       return { ...state, speakers: action.speakers };
+
+    case 'local/segments-loaded':
+      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      return { ...state, segments: [...action.segments].sort((a, b) => a.index - b.index) };
 
     /* ------------ server ------------ */
     case 'speakers.update':

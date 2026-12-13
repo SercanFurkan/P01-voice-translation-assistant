@@ -14,6 +14,7 @@ import type {
   SessionId,
   Speaker,
   SpeakerId,
+  TranscriptSegment,
 } from '@p01/shared';
 import { CaptureError } from '../audio/capture';
 import { peakLevel } from '../audio/dsp';
@@ -355,14 +356,21 @@ export function useMeeting(services: MeetingServices): Meeting {
         (speakers) => speakers,
         () => null,
       );
+      // Rows are optional too: an older server has no /segments route (404) and the page then shows notes only.
+      const segmentsCall = services.api.getSegments(id).then(
+        (response) => response.segments,
+        () => null,
+      );
       let info;
       let notesResponse;
       let speakers: Speaker[] | null;
+      let segments: TranscriptSegment[] | null;
       try {
-        [info, notesResponse, speakers] = await Promise.all([
+        [info, notesResponse, speakers, segments] = await Promise.all([
           services.api.getSession(id),
           services.api.getNotes(id),
           speakersCall,
+          segmentsCall,
         ]);
       } catch (e) {
         if (e instanceof ApiError && e.status === 404) return 'not-found';
@@ -379,6 +387,9 @@ export function useMeeting(services: MeetingServices): Meeting {
       dispatch({ type: 'local/notes-polled', response: notesResponse });
       if (speakers) {
         dispatch({ type: 'local/speakers-loaded', sessionId: id, speakers });
+      }
+      if (segments) {
+        dispatch({ type: 'local/segments-loaded', sessionId: id, segments });
       }
       return 'ended';
     },

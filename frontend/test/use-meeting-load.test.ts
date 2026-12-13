@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionInfoResponse, SessionState } from '@p01/shared';
 import { ApiError } from '../src/net/api';
 import { useMeeting } from '../src/state/use-meeting';
-import { downloads, notes, readyInfo, sessionConfig } from './fixtures';
+import { deferred, downloads, notes, readyInfo, segment, sessionConfig } from './fixtures';
 import { harness } from './meeting-harness';
 
 const info = (state: SessionState, over: Partial<SessionInfoResponse> = {}): SessionInfoResponse => ({
@@ -92,5 +92,91 @@ describe('useMeeting.loadEnded', () => {
     });
     expect(hook.result.current.state.sessionId).toBe('s2');
     expect(hook.result.current.state.ended?.segmentCount).toBe(3);
+  });
+
+  describe('transcript rows', () => {
+    it('loads the rows in index order', async () => {
+      const { h, hook } = setup(info('ended'));
+      h.api.getSegments.mockResolvedValue({ segments: [segment(2), segment(0), segment(1)] });
+      await act(async () => {
+        expect(await hook.result.current.loadEnded('s1')).toBe('ended');
+      });
+      expect(h.api.getSegments).toHaveBeenCalledWith('s1');
+      expect(hook.result.current.state.segments.map((s) => s.index)).toEqual([0, 1, 2]);
+    });
+
+    it('still shows the meeting without rows when the route is missing (404)', async () => {
+      const { h, hook } = setup(info('ended'));
+      h.api.getSegments.mockRejectedValue(
+        new ApiError({ code: 'NOT_FOUND', message: 'no route', retryable: false }, 404),
+      );
+      await act(async () => {
+        expect(await hook.result.current.loadEnded('s1')).toBe('ended');
+      });
+      expect(hook.result.current.state.phase).toBe('ended');
+      expect(hook.result.current.state.finalNotes.tr).toEqual(notes);
+      expect(hook.result.current.state.segments).toEqual([]);
+    });
+
+    it('still shows the meeting without rows on a network error', async () => {
+      const { h, hook } = setup(info('ended'));
+      h.api.getSegments.mockRejectedValue(new Error('offline'));
+      await act(async () => {
+        expect(await hook.result.current.loadEnded('s1')).toBe('ended');
+      });
+      expect(hook.result.current.state.phase).toBe('ended');
+      expect(hook.result.current.state.segments).toEqual([]);
+    });
+
+    it('keeps not-found when the session itself is unknown', async () => {
+      const { h, hook } = setup(new ApiError({ code: 'SESSION_NOT_FOUND', message: 'x', retryable: false }, 404));
+      h.api.getSegments.mockResolvedValue({ segments: [segment(0)] });
+      await act(async () => {
+        expect(await hook.result.current.loadEnded('nope')).toBe('not-found');
+      });
+      expect(hook.result.current.state.segments).toEqual([]);
+    });
+
+    it('ignores the rows of a load that a newer load replaced', async () => {
+      const { h, hook } = setup(info('ended'));
+      const slow = deferred<{ segments: ReturnType<typeof segment>[] }>();
+      h.api.getSegments.mockImplementationOnce(() => slow.promise);
+      let first!: Promise<string>;
+      act(() => {
+        first = hook.result.current.loadEnded('s1');
+      });
+      h.api.getSession.mockImplementation(async () => info('ended', { sessionId: 's2' }));
+      h.api.getSegments.mockResolvedValue({ segments: [segment(5, { text: 'second meeting' })] });
+      await act(async () => {
+        await hook.result.current.loadEnded('s2');
+      });
+      await act(async () => {
+        slow.resolve({ segments: [segment(0, { text: 'first meeting' })] });
+        await first;
+      });
+      expect(hook.result.current.state.sessionId).toBe('s2');
+      expect(hook.result.current.state.segments.map((s) => s.text)).toEqual(['second meeting']);
+    });
+
+    it('does not clobber a live meeting', async () => {
+      const { h, hook } = setup(info('ended'));
+      h.api.getSegments.mockResolvedValue({ segments: [segment(0, { text: 'old meeting' })] });
+      await act(async () => {
+        void hook.result.current.start({
+          sourceLanguage: 'tr',
+          targetLanguage: 'en',
+          bidirectional: true,
+          mic: true,
+          tab: false,
+          notesLanguage: null,
+        });
+      });
+      expect(['starting', 'live']).toContain(hook.result.current.state.phase);
+      await act(async () => {
+        expect(await hook.result.current.loadEnded('s1')).toBe('live-elsewhere');
+      });
+      expect(h.api.getSegments).not.toHaveBeenCalled();
+      expect(hook.result.current.state.segments).toEqual([]);
+    });
   });
 });

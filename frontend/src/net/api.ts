@@ -14,6 +14,7 @@ import {
   type LanguageCode,
   type NotesRequestAccepted,
   type NotesResponse,
+  type SegmentsResponse,
   type TranscriptFormat,
 } from '@p01/shared';
 import { apiFetch } from './http';
@@ -72,6 +73,11 @@ export class ApiClient {
   /** Notes state plus every ready final variant and the latest live draft. Always 200 for a known session. */
   getNotes(id: SessionId, signal?: AbortSignal): Promise<NotesResponse> {
     return this.json<NotesResponse>('GET', `/sessions/${encodeURIComponent(id)}/notes`, signal);
+  }
+
+  /** Final transcript rows of a finished or running session, in `index` order (with translations and speakers). */
+  getSegments(id: SessionId, signal?: AbortSignal): Promise<SegmentsResponse> {
+    return this.json<SegmentsResponse>('GET', `/sessions/${encodeURIComponent(id)}/segments`, signal);
   }
 
   /** (Re)generate the primary notes; the other languages are re-translated afterwards. Answers 202. */
