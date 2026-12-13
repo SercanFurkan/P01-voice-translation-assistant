@@ -125,6 +125,7 @@ describe('route order', () => {
     const { id } = await meeting(app, stt);
     expect((await fetch(`${app.url}/api/sessions/${id}`)).status).toBe(200);
     const search = await fetch(`${app.url}/api/sessions/search?q=Merhaba`);
-    expect(search.status).not.toBe(404);
+    expect(search.status).toBe(200);
+    expect(await search.json()).toMatchObject({ items: expect.any(Array), nextCursor: null });
   });
 });
