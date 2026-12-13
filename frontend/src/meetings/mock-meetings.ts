@@ -211,10 +211,12 @@ export function demoMeetingsApi(search: string): MockMeetingsApi {
   if (mode === 'empty') return new MockMeetingsApi({ ...base, meetings: [] });
   if (mode === 'error') return new MockMeetingsApi({ ...base, failWith: 'network' });
   if (mode === 'unavailable') return new MockMeetingsApi({ ...base, failWith: 'unavailable' });
-  if (mode === 'many') {
-    const seed = demoMeetings();
-    const meetings = Array.from({ length: 45 }, (_, i) => ({ ...seed[i % seed.length]!, sessionId: `demo-many-${i}`, startedAt: new Date(Date.parse(seed[0]!.startedAt) - i * 86_400_000).toISOString() }));
-    return new MockMeetingsApi({ ...base, meetings });
-  }
-  return new MockMeetingsApi(base);
+  return new MockMeetingsApi({ ...base, meetings: demoMeetingSet(search) });
+}
+
+/** The meetings `demoMeetingsApi(search)` lists, so the demo session routes can open every one of them. */
+export function demoMeetingSet(search: string): MockMeeting[] {
+  const seed = demoMeetings();
+  if (new URLSearchParams(search).get('demo-meetings') !== 'many') return seed;
+  return Array.from({ length: 45 }, (_, i) => ({ ...seed[i % seed.length]!, sessionId: `demo-many-${i}`, startedAt: new Date(Date.parse(seed[0]!.startedAt) - i * 86_400_000).toISOString() }));
 }

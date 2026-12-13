@@ -8,7 +8,7 @@ import './styles/base.css';
 import { ApiAuthService } from './auth/api-auth';
 import { MockAuthService } from './auth/mock-auth';
 import { DemoApiClient } from './meetings/demo-api';
-import { demoMeetingsApi } from './meetings/mock-meetings';
+import { demoMeetingSet, demoMeetingsApi } from './meetings/mock-meetings';
 import { createAppRouter } from './router';
 import { SpeakersApi } from './speakers/speakers-api';
 import { createDefaultServices } from './state/services';
@@ -23,7 +23,7 @@ const services = createDefaultServices();
 if (authMode === 'mock') {
   services.meetings = demoMeetingsApi(window.location.search);
   // A reopened demo meeting reads its session, notes, speakers and rows from memory too.
-  const demoApi = new DemoApiClient();
+  const demoApi = new DemoApiClient({}, demoMeetingSet(window.location.search));
   services.api = demoApi;
   services.speakers = new SpeakersApi({}, demoApi);
 }

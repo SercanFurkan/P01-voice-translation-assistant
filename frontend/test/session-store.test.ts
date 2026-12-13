@@ -630,7 +630,8 @@ describe('speakers', () => {
     expect(state.speakers[0]?.displayName).toBe('Ayşe');
     expect(state.notesStale).toBe(true);
 
-    state = sessionReducer(state, { type: 'local/speakers-loaded', sessionId: 's1', speakers: [speaker(1), speaker(2)] });
+    // speakers-loaded only applies to a reopened (not running) meeting
+    state = sessionReducer({ ...state, phase: 'ended' }, { type: 'local/speakers-loaded', sessionId: 's1', speakers: [speaker(1), speaker(2)] });
     expect(state.speakers).toHaveLength(2);
     expect(state.notesStale).toBe(true); // loading does not change it
 
@@ -644,3 +645,29 @@ describe('speakers', () => {
     expect(run([startedMessage], state).speakers).toEqual([]);
   });
 });
+
+describe('REST loads of a reopened meeting', () => {
+  const ended = { ...initialSessionState, sessionId: 's1', phase: 'ended' as const };
+  const rows = [segment(1), segment(0)];
+
+  it('applies rows and speakers to the ended session, sorted', () => {
+    let state = sessionReducer(ended, { type: 'local/segments-loaded', sessionId: 's1', segments: rows });
+    expect(state.segments.map((x) => x.index)).toEqual([0, 1]);
+    state = sessionReducer(state, { type: 'local/speakers-loaded', sessionId: 's1', speakers: [speaker(1)] });
+    expect(state.speakers).toHaveLength(1);
+  });
+
+  it.each(['starting', 'live', 'ending'] as const)('ignores them while the phase is %s', (phase) => {
+    const busy = { ...ended, phase };
+    expect(sessionReducer(busy, { type: 'local/segments-loaded', sessionId: 's1', segments: rows })).toBe(busy);
+    expect(sessionReducer(busy, { type: 'local/speakers-loaded', sessionId: 's1', speakers: [speaker(1)] })).toBe(busy);
+  });
+
+  it('ignores them without a session id or for another session', () => {
+    const empty = { ...initialSessionState, phase: 'starting' as const };
+    expect(sessionReducer(empty, { type: 'local/segments-loaded', sessionId: 's1', segments: rows })).toBe(empty);
+    expect(sessionReducer(ended, { type: 'local/segments-loaded', sessionId: 's2', segments: rows })).toBe(ended);
+    expect(sessionReducer(ended, { type: 'local/speakers-loaded', sessionId: 's2', speakers: [speaker(1)] })).toBe(ended);
+  });
+});
+

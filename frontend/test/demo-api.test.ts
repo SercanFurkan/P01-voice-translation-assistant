@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FetchLike } from '../src/net/api';
 import { DemoApiClient } from '../src/meetings/demo-api';
+import { demoMeetingSet } from '../src/meetings/mock-meetings';
 
 describe('DemoApiClient', () => {
   const api = new DemoApiClient();
@@ -25,5 +26,10 @@ describe('DemoApiClient', () => {
     expect(fetchImpl.mock.calls[0]?.[0]).toBe('/api/sessions/real-1/segments');
     await real.getSegments('demo-1');
     expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('opens every meeting of the "many" demo list', async () => {
+    const many = new DemoApiClient({}, demoMeetingSet('?demo-meetings=many'));
+    expect((await many.getSession('demo-many-30')).state).toBe('ended');
   });
 });

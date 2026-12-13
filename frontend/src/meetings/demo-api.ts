@@ -1,7 +1,7 @@
 /**
  * Demo mode only (`vite build --mode demo`): an in-memory stand-in for the session routes a reopened past meeting
- * needs (session info, notes, speakers, segments), built from `demoMeetings()`. Every other route falls through to
- * the real client. Any other id falls through to the real client.
+ * needs (session info, notes, speakers, segments), built from the demo meetings list. Any other id and every other
+ * route fall through to the real client (`npm run dev` also uses the demo auth mode, with a real backend).
  */
 import type {
   LanguageCode,
@@ -12,7 +12,7 @@ import type {
   Speaker,
   TranscriptSegment,
 } from '@p01/shared';
-import { ApiClient } from '../net/api';
+import { ApiClient, type ApiClientOptions } from '../net/api';
 import { demoMeetings, type MockMeeting } from './mock-meetings';
 
 const FILLER: Record<string, Array<[string, string]>> = {
@@ -36,7 +36,7 @@ function speakersFor(meeting: MockMeeting): Speaker[] {
     ordinal: i + 1,
     label: `Speaker ${i + 1}`,
     displayName: name,
-    origin: 'diarization' as Speaker['origin'],
+    origin: 'diarization',
     mergedInto: null,
   }));
 }
@@ -76,7 +76,12 @@ function rowsFor(meeting: MockMeeting, speakers: Speaker[]): TranscriptSegment[]
 }
 
 export class DemoApiClient extends ApiClient {
-  private readonly meetings = new Map(demoMeetings().map((m) => [m.sessionId, m]));
+  private readonly meetings: Map<string, MockMeeting>;
+
+  constructor(options: ApiClientOptions = {}, meetings: MockMeeting[] = demoMeetings()) {
+    super(options);
+    this.meetings = new Map(meetings.map((m) => [m.sessionId, m]));
+  }
 
   override async json<T>(method: 'GET' | 'POST' | 'PATCH', path: string, outer?: AbortSignal, payload?: unknown): Promise<T> {
     const match = /^\/sessions\/([^/]+)(?:\/(notes|segments|speakers))?$/.exec(path);

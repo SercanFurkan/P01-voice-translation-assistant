@@ -237,6 +237,12 @@ function isTranslationSettled(s: TranscriptSegment): boolean {
 /* reducer                                                             */
 /* ------------------------------------------------------------------ */
 
+/** REST loads of a reopened meeting apply only to that session, and never while a meeting is starting or running. */
+function isReopenedMeeting(state: SessionViewState, sessionId: SessionId): boolean {
+  if (state.sessionId === null || state.sessionId !== sessionId) return false;
+  return state.phase !== 'starting' && state.phase !== 'live' && state.phase !== 'ending';
+}
+
 export function sessionReducer(state: SessionViewState, action: SessionAction): SessionViewState {
   switch (action.type) {
     /* ------------ local ------------ */
@@ -372,11 +378,11 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       return { ...state, speakers: action.keepList ? state.speakers : action.speakers, notesStale: action.notesStale };
 
     case 'local/speakers-loaded':
-      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      if (!isReopenedMeeting(state, action.sessionId)) return state;
       return { ...state, speakers: action.speakers };
 
     case 'local/segments-loaded':
-      if (state.sessionId !== null && action.sessionId !== state.sessionId) return state;
+      if (!isReopenedMeeting(state, action.sessionId)) return state;
       return { ...state, segments: [...action.segments].sort((a, b) => a.index - b.index) };
 
     /* ------------ server ------------ */

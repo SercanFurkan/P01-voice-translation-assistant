@@ -158,6 +158,26 @@ describe('useMeeting.loadEnded', () => {
       expect(hook.result.current.state.segments.map((s) => s.text)).toEqual(['second meeting']);
     });
 
+    it('returns live-elsewhere when a meeting starts while the rows are still loading', async () => {
+      const { h, hook } = setup(info('ended'));
+      const slow = deferred<{ segments: ReturnType<typeof segment>[] }>();
+      h.api.getSegments.mockImplementation(() => slow.promise);
+      let load!: Promise<string>;
+      act(() => {
+        load = hook.result.current.loadEnded('s1');
+      });
+      await act(async () => {
+        void hook.result.current.start({
+          sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, mic: true, tab: false, notesLanguage: null,
+        });
+      });
+      await act(async () => {
+        slow.resolve({ segments: [segment(0, { text: 'old meeting' })] });
+        expect(await load).toBe('live-elsewhere');
+      });
+      expect(hook.result.current.state.segments).toEqual([]);
+    });
+
     it('does not clobber a live meeting', async () => {
       const { h, hook } = setup(info('ended'));
       h.api.getSegments.mockResolvedValue({ segments: [segment(0, { text: 'old meeting' })] });
