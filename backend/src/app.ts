@@ -237,6 +237,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   const server = createServer((req, res) => {
     // A request pipelined behind a 413 + `Connection: close` (sent during its lingering close) is never processed.
     if (isClosingAfterBodyError(req.socket)) {
+      log.warn('request after 413 dropped', { kind: 'http' }); // no path, headers or body
       req.socket.destroy();
       return;
     }

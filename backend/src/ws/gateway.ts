@@ -1,4 +1,5 @@
 import type { IncomingMessage, Server } from 'node:http';
+import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { WebSocketServer, type RawData, type WebSocket } from 'ws';
 import {
@@ -17,6 +18,7 @@ import type { AppContext } from '../context';
 import { errorInfo, toErrorInfo } from '../errors';
 import { consentRecord } from '../consent/notices';
 import { canAccessSession } from '../http/access';
+import { isClosingAfterBodyError } from '../http/body';
 import { clientIp, ipLimitKey, userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
 import type { ClientSink } from '../session/types';
@@ -106,6 +108,13 @@ export class WsGateway {
   }
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    // An upgrade pipelined behind a 413 + `Connection: close` (sent during its lingering close) is dropped before any
+    // check, log line or metric: it is not a real connection attempt. One body-free line, like the HTTP guard in app.ts.
+    if (isClosingAfterBodyError(socket as Socket)) {
+      this.app.log.warn('request after 413 dropped', { kind: 'upgrade' });
+      socket.destroy();
+      return;
+    }
     let path = '';
     try {
       path = new URL(req.url ?? '/', 'http://localhost').pathname;

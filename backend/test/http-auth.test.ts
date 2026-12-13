@@ -336,6 +336,49 @@ describe('oversized bodies close the connection (auth and extension routes)', ()
     expect(closeAfterHeadMs).toBeLessThan(BODY_ERROR_LINGER_MS + 2000); // the body is not read to its end
   });
 
+  /**
+   * Raw socket: an oversized chunked body to /api/auth/login, then, as soon as the 413 arrived (inside the linger),
+   * `0\r\n\r\n` and `second` on the same socket. Resolves with everything the server sent.
+   */
+  async function pipelineBehindOversized(url: string, second: (host: string) => string): Promise<string> {
+    const { connect } = await import('node:net');
+    const u = new URL(url);
+    return new Promise<string>((resolve, reject) => {
+      // not half-open: the socket ends with the server's FIN; the second request was written before that
+      const socket = connect(Number(u.port), u.hostname);
+      let received = '';
+      let sawHead = false;
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error('the server kept the socket open'));
+      }, 10_000);
+      socket.on('data', (d) => {
+        received += d.toString('latin1');
+        if (sawHead) return;
+        sawHead = true;
+        socket.write(`0\r\n\r\n${second(u.host)}`);
+      });
+      socket.on('close', () => {
+        clearTimeout(timer);
+        if (!sawHead) reject(new Error('closed without a response'));
+        else resolve(received);
+      });
+      socket.on('error', () => undefined);
+      const chunk = 'a'.repeat(8192);
+      socket.write(`POST /api/auth/login HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
+      for (let i = 0; i < 3; i++) socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`); // 24 KB > 16 KB
+    });
+  }
+
+  const logged = (lines: string[], msg: string): Array<Record<string, unknown>> =>
+    lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((e) => e.msg === msg);
+
+  /** The drop line is logged once the server has read the pipelined request; wait for it instead of sleeping. */
+  const waitForDrop = async (lines: string[]): Promise<void> => {
+    await expect.poll(() => logged(lines, 'request after 413 dropped').length, { timeout: 3000, interval: 20 }).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 100)); // a handler that did run would have logged by now
+  };
+
   it('a request pipelined behind an oversized body during the linger is never processed', async () => {
     const lines: string[] = [];
     const app = await boot({}, lines);
@@ -350,46 +393,41 @@ describe('oversized bodies close the connection (auth and extension routes)', ()
       }
     };
     const sessionsBefore = sessionCount();
-    const loginsLogged = (): number =>
-      lines.map((l) => (JSON.parse(l) as { msg?: string }).msg).filter((m) => m === 'login' || m === 'login rejected').length;
-
-    const { connect } = await import('node:net');
-    const u = new URL(app.url);
     const valid = JSON.stringify({ email: 'ana@example.com', password: 'password-123' });
-    const second = `POST /api/auth/login HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(valid)}\r\n\r\n${valid}`;
-    const received = await new Promise<string>((resolve, reject) => {
-      // not half-open: the socket ends with the server's FIN; the second request was written before that
-      const socket = connect(Number(u.port), u.hostname);
-      let received = '';
-      let headAt: number | null = null;
-      const timer = setTimeout(() => {
-        socket.destroy();
-        reject(new Error('the server kept the socket open'));
-      }, 10_000);
-      socket.on('data', (d) => {
-        received += d.toString('latin1');
-        if (headAt !== null) return;
-        headAt = Date.now();
-        // inside the linger window: end the chunked body, then a complete, valid second request on the same socket
-        socket.write(`0\r\n\r\n${second}`);
-      });
-      socket.on('close', () => {
-        clearTimeout(timer);
-        if (headAt === null) reject(new Error('closed without a response'));
-        else resolve(received);
-      });
-      socket.on('error', () => undefined);
-      const chunk = 'a'.repeat(8192);
-      socket.write(`POST /api/auth/login HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
-      for (let i = 0; i < 3; i++) socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`); // 24 KB > 16 KB
-    });
+    const received = await pipelineBehindOversized(
+      app.url,
+      (host) => `POST /api/auth/login HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(valid)}\r\n\r\n${valid}`,
+    );
 
     expect(received).toMatch(/^HTTP\/1\.1 413 /);
     expect(received.match(/HTTP\/1\.1 \d{3} /g)).toHaveLength(1); // exactly one response on the socket
     expect(received.toLowerCase()).not.toContain('set-cookie');
-    await new Promise((resolve) => setTimeout(resolve, 100)); // a handler that did run would have logged by now
-    expect(loginsLogged()).toBe(0); // the login handler was never reached
+    await waitForDrop(lines);
+    // the second request really reached the server and was dropped there, exactly once, without any request detail
+    expect(logged(lines, 'request after 413 dropped')).toEqual([expect.objectContaining({ level: 'warn', kind: 'http' })]);
+    expect(lines.join('\n')).not.toContain('password-123');
+    expect(logged(lines, 'login').length + logged(lines, 'login rejected').length).toBe(0); // handler never reached
     expect(sessionCount()).toBe(sessionsBefore); // and no session was created
+  });
+
+  it('a websocket upgrade pipelined behind an oversized body is dropped before origin checks, logs and metrics', async () => {
+    const lines: string[] = [];
+    const app = await boot({}, lines);
+    const rejectedBefore = { ...app.context.metrics.snapshot().ws.rejectedTotal };
+    const received = await pipelineBehindOversized(
+      app.url,
+      (host) =>
+        `GET /ws HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://evil.example\r\n\r\n',
+    );
+
+    expect(received).toMatch(/^HTTP\/1\.1 413 /);
+    expect(received.match(/HTTP\/1\.1 \d{3} /g)).toHaveLength(1); // no 403, and above all no 101
+    await waitForDrop(lines);
+    expect(logged(lines, 'request after 413 dropped')).toEqual([expect.objectContaining({ level: 'warn', kind: 'upgrade' })]);
+    expect(logged(lines, 'ws origin rejected')).toHaveLength(0); // dropped before the origin check
+    expect(app.context.metrics.snapshot().ws.rejectedTotal).toEqual(rejectedBefore);
+    expect(app.gateway.connectionCount).toBe(0);
   });
 
   it.each(['declared', 'chunked'] as const)('POST /api/auth/login with a %s oversized body answers 413 and closes the socket', async (mode) => {
