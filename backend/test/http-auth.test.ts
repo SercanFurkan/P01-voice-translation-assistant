@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, AuthUserResponse, ExtensionPairPollResponse, ExtensionPairStartResponse, ExtensionTokenResponse } from '@p01/shared';
 import type { RunningApp } from '../src/app';
+import { BODY_ERROR_LINGER_MS } from '../src/http/body';
 import { createLogger } from '../src/log';
 import { startTestApp } from './helpers/app';
 import { cookieOf, post, signup } from './helpers/auth';
@@ -275,6 +276,62 @@ describe('oversized bodies close the connection (auth and extension routes)', ()
       }
     });
   }
+
+  /**
+   * Raw-socket chunked POST that keeps sending after the 413 arrived, as a slow client would. Resolves with the head
+   * and the time from the 413 to the server's close; rejects when the server keeps the socket open (reads the body).
+   */
+  async function oversizedStreaming(url: string, path: string): Promise<{ head: string; closeAfterHeadMs: number; sentAfterHead: number }> {
+    const { connect } = await import('node:net');
+    const u = new URL(url);
+    return new Promise((resolve, reject) => {
+      const socket = connect(Number(u.port), u.hostname);
+      const chunk = 'a'.repeat(8192);
+      const frame = `${chunk.length.toString(16)}\r\n${chunk}\r\n`;
+      let received = '';
+      let headAt: number | null = null;
+      let sentAfterHead = 0;
+      const pump = setInterval(() => {
+        if (socket.destroyed || !socket.writable) return;
+        socket.write(frame);
+        if (headAt !== null) sentAfterHead += frame.length;
+      }, 2);
+      const timer = setTimeout(() => {
+        clearInterval(pump);
+        socket.destroy();
+        reject(new Error('the server kept the socket open while the client kept sending'));
+      }, 10_000);
+      socket.on('data', (d) => {
+        received += d.toString('latin1');
+        if (headAt === null) {
+          headAt = Date.now();
+          // at least one more chunk right after the 413, the interval keeps sending until the server closes
+          if (socket.writable) {
+            socket.write(frame);
+            sentAfterHead += frame.length;
+          }
+        }
+      });
+      socket.on('close', () => {
+        clearInterval(pump);
+        clearTimeout(timer);
+        if (headAt === null) reject(new Error('closed without a response'));
+        else resolve({ head: received, closeAfterHeadMs: Date.now() - headAt, sentAfterHead });
+      });
+      socket.on('error', () => undefined); // a reset while still sending is expected
+      socket.write(`POST ${path} HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
+    });
+  }
+
+  it('a client that keeps sending after the 413 still gets the 413, and the server closes the socket after its short linger', async () => {
+    const app = await boot();
+    const { head, closeAfterHeadMs, sentAfterHead } = await oversizedStreaming(app.url, '/api/auth/login');
+    expect(head).toMatch(/^HTTP\/1\.1 413 /);
+    expect(head.toLowerCase()).toContain('connection: close');
+    expect(head).toContain('INVALID_MESSAGE');
+    expect(sentAfterHead).toBeGreaterThan(0); // the client really was still sending
+    expect(closeAfterHeadMs).toBeLessThan(BODY_ERROR_LINGER_MS + 2000); // bounded: the body is not read to its end
+  });
 
   it.each(['declared', 'chunked'] as const)('POST /api/auth/login with a %s oversized body answers 413 and closes the socket', async (mode) => {
     const app = await boot();

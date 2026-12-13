@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Socket } from 'node:net';
 import type { AppContext } from '../context';
 import { sendApiError } from './respond';
 
@@ -65,14 +66,34 @@ export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BOD
   });
 }
 
+/** How long the socket keeps draining (and discarding) a body after a 413 before it is cut (lingering close). */
+export const BODY_ERROR_LINGER_MS = 1000;
+
 /**
- * Answer a failed {@link readJsonBody}. After a 413 the connection is closed so the rest of the body is not read:
- * with `Connection: close` Node ends the socket itself once the answer is flushed. Destroying the request on the
- * response's 'finish' instead cut the socket before the answer had left it, so a client still sending its body got
- * ECONNRESET and never saw the 413 (every time on Windows).
+ * Lingering close: when Node ends the socket after a `Connection: close` answer, send FIN but keep reading (and
+ * discarding) for at most `lingerMs` before destroying it. Closing a socket that still has unread incoming data makes
+ * the OS answer with a TCP reset, and a client that is still sending then loses the answer it had not read yet
+ * (Windows drops it every time). `destroySoon` is what Node's HTTP server calls after a response marked `close`; if a
+ * Node version stops calling it, this degrades to Node's normal close.
  */
-export function sendBodyError(_req: IncomingMessage, res: ServerResponse, failure: Extract<JsonBodyResult, { ok: false }>): void {
+function lingerOnClose(socket: Socket, lingerMs: number): void {
+  (socket as Socket & { destroySoon?: () => void }).destroySoon = () => {
+    socket.end();
+    socket.resume();
+    const timer = setTimeout(() => socket.destroy(), lingerMs);
+    timer.unref();
+    socket.once('close', () => clearTimeout(timer));
+  };
+}
+
+/**
+ * Answer a failed {@link readJsonBody}. After a 413 the connection is closed so the rest of the body is never
+ * buffered: `Connection: close`, then a lingering close of at most {@link BODY_ERROR_LINGER_MS}, so a client that is
+ * still sending its body receives the 413 instead of a reset.
+ */
+export function sendBodyError(req: IncomingMessage, res: ServerResponse, failure: Extract<JsonBodyResult, { ok: false }>): void {
   if (failure.status === 413) {
+    lingerOnClose(req.socket, BODY_ERROR_LINGER_MS);
     sendApiError(res, 413, 'INVALID_MESSAGE', failure.message, false, { Connection: 'close' });
     return;
   }
