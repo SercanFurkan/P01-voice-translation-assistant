@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ApiErrorResponse, AuthUserResponse, ExtensionPairPollResponse, ExtensionPairStartResponse, ExtensionTokenResponse } from '@p01/shared';
 import type { RunningApp } from '../src/app';
+import { BODY_ERROR_LINGER_MS } from '../src/http/body';
 import { createLogger } from '../src/log';
 import { startTestApp } from './helpers/app';
 import { cookieOf, post, signup } from './helpers/auth';
@@ -275,6 +276,159 @@ describe('oversized bodies close the connection (auth and extension routes)', ()
       }
     });
   }
+
+  /**
+   * Raw-socket chunked POST that keeps sending after the 413 arrived, as a slow client would. Resolves with the head
+   * and the time from the 413 to the server's close; rejects when the server keeps the socket open (reads the body).
+   */
+  async function oversizedStreaming(url: string, path: string): Promise<{ head: string; closeAfterHeadMs: number; sentAfterHead: number }> {
+    const { connect } = await import('node:net');
+    const u = new URL(url);
+    return new Promise((resolve, reject) => {
+      // half-open: the server's FIN does not end our side, so only the server's destroy closes this socket
+      const socket = connect({ port: Number(u.port), host: u.hostname, allowHalfOpen: true });
+      const chunk = 'a'.repeat(8192);
+      const frame = `${chunk.length.toString(16)}\r\n${chunk}\r\n`;
+      let received = '';
+      let headAt: number | null = null;
+      let sentAfterHead = 0;
+      const pump = setInterval(() => {
+        if (socket.destroyed || !socket.writable) return;
+        socket.write(frame);
+        if (headAt !== null) sentAfterHead += frame.length;
+      }, 2);
+      const timer = setTimeout(() => {
+        clearInterval(pump);
+        socket.destroy();
+        reject(new Error('the server kept the socket open while the client kept sending'));
+      }, 10_000);
+      socket.on('data', (d) => {
+        received += d.toString('latin1');
+        if (headAt === null) {
+          headAt = Date.now();
+          // at least one more chunk right after the 413, the interval keeps sending until the server closes
+          if (socket.writable) {
+            socket.write(frame);
+            sentAfterHead += frame.length;
+          }
+        }
+      });
+      socket.on('close', () => {
+        clearInterval(pump);
+        clearTimeout(timer);
+        if (headAt === null) reject(new Error('closed without a response'));
+        else resolve({ head: received, closeAfterHeadMs: Date.now() - headAt, sentAfterHead });
+      });
+      socket.on('error', () => undefined); // a reset while still sending is expected
+      socket.write(`POST ${path} HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
+    });
+  }
+
+  it('a client that keeps sending after the 413 still gets the 413, and the server closes the socket after its short linger', async () => {
+    const app = await boot();
+    const { head, closeAfterHeadMs, sentAfterHead } = await oversizedStreaming(app.url, '/api/auth/login');
+    expect(head).toMatch(/^HTTP\/1\.1 413 /);
+    expect(head.toLowerCase()).toContain('connection: close');
+    expect(head).toContain('INVALID_MESSAGE');
+    expect(sentAfterHead).toBeGreaterThan(0); // the client really was still sending
+    // The linger really happened (the destroySoon hook is in place on every OS) and is bounded.
+    expect(closeAfterHeadMs).toBeGreaterThanOrEqual(BODY_ERROR_LINGER_MS * 0.5);
+    expect(closeAfterHeadMs).toBeLessThan(BODY_ERROR_LINGER_MS + 2000); // the body is not read to its end
+  });
+
+  /**
+   * Raw socket: an oversized chunked body to /api/auth/login, then, as soon as the 413 arrived (inside the linger),
+   * `0\r\n\r\n` and `second` on the same socket. Resolves with everything the server sent.
+   */
+  async function pipelineBehindOversized(url: string, second: (host: string) => string): Promise<string> {
+    const { connect } = await import('node:net');
+    const u = new URL(url);
+    return new Promise<string>((resolve, reject) => {
+      // not half-open: the socket ends with the server's FIN; the second request was written before that
+      const socket = connect(Number(u.port), u.hostname);
+      let received = '';
+      let sawHead = false;
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error('the server kept the socket open'));
+      }, 10_000);
+      socket.on('data', (d) => {
+        received += d.toString('latin1');
+        if (sawHead) return;
+        sawHead = true;
+        socket.write(`0\r\n\r\n${second(u.host)}`);
+      });
+      socket.on('close', () => {
+        clearTimeout(timer);
+        if (!sawHead) reject(new Error('closed without a response'));
+        else resolve(received);
+      });
+      socket.on('error', () => undefined);
+      const chunk = 'a'.repeat(8192);
+      socket.write(`POST /api/auth/login HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
+      for (let i = 0; i < 3; i++) socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`); // 24 KB > 16 KB
+    });
+  }
+
+  const logged = (lines: string[], msg: string): Array<Record<string, unknown>> =>
+    lines.map((l) => JSON.parse(l) as Record<string, unknown>).filter((e) => e.msg === msg);
+
+  /** The drop line is logged once the server has read the pipelined request; wait for it instead of sleeping. */
+  const waitForDrop = async (lines: string[]): Promise<void> => {
+    await expect.poll(() => logged(lines, 'request after 413 dropped').length, { timeout: 3000, interval: 20 }).toBeGreaterThan(0);
+    await new Promise((resolve) => setTimeout(resolve, 100)); // a handler that did run would have logged by now
+  };
+
+  it('a request pipelined behind an oversized body during the linger is never processed', async () => {
+    const lines: string[] = [];
+    const app = await boot({}, lines);
+    await signup(app.url, 'Ana', 'ana@example.com', 'password-123');
+    const { DatabaseSync } = await import('node:sqlite');
+    const sessionCount = (): number => {
+      const db = new DatabaseSync(app.config.databasePath);
+      try {
+        return Number(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get()!.n);
+      } finally {
+        db.close();
+      }
+    };
+    const sessionsBefore = sessionCount();
+    const valid = JSON.stringify({ email: 'ana@example.com', password: 'password-123' });
+    const received = await pipelineBehindOversized(
+      app.url,
+      (host) => `POST /api/auth/login HTTP/1.1\r\nHost: ${host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(valid)}\r\n\r\n${valid}`,
+    );
+
+    expect(received).toMatch(/^HTTP\/1\.1 413 /);
+    expect(received.match(/HTTP\/1\.1 \d{3} /g)).toHaveLength(1); // exactly one response on the socket
+    expect(received.toLowerCase()).not.toContain('set-cookie');
+    await waitForDrop(lines);
+    // the second request really reached the server and was dropped there, exactly once, without any request detail
+    expect(logged(lines, 'request after 413 dropped')).toEqual([expect.objectContaining({ level: 'warn', kind: 'http' })]);
+    expect(lines.join('\n')).not.toContain('password-123');
+    expect(logged(lines, 'login').length + logged(lines, 'login rejected').length).toBe(0); // handler never reached
+    expect(sessionCount()).toBe(sessionsBefore); // and no session was created
+  });
+
+  it('a websocket upgrade pipelined behind an oversized body is dropped before origin checks, logs and metrics', async () => {
+    const lines: string[] = [];
+    const app = await boot({}, lines);
+    const rejectedBefore = { ...app.context.metrics.snapshot().ws.rejectedTotal };
+    const received = await pipelineBehindOversized(
+      app.url,
+      (host) =>
+        `GET /ws HTTP/1.1\r\nHost: ${host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nOrigin: https://evil.example\r\n\r\n',
+    );
+
+    expect(received).toMatch(/^HTTP\/1\.1 413 /);
+    expect(received.match(/HTTP\/1\.1 \d{3} /g)).toHaveLength(1); // no 403, and above all no 101
+    await waitForDrop(lines);
+    expect(logged(lines, 'request after 413 dropped')).toEqual([expect.objectContaining({ level: 'warn', kind: 'upgrade' })]);
+    expect(logged(lines, 'ws origin rejected')).toHaveLength(0); // dropped before the origin check
+    expect(app.context.metrics.snapshot().ws.rejectedTotal).toEqual(rejectedBefore);
+    expect(app.gateway.connectionCount).toBe(0);
+  });
 
   it.each(['declared', 'chunked'] as const)('POST /api/auth/login with a %s oversized body answers 413 and closes the socket', async (mode) => {
     const app = await boot();

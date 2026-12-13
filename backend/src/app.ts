@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net';
 import type { SpeechServices } from '@p01/shared';
 import { defaultAllowedOrigins, parseConfig, type AppConfig, type Env } from './config';
 import type { AppContext } from './context';
+import { isClosingAfterBodyError } from './http/body';
 import { createStaticHandler } from './http/static';
 import { buildSecurityHeaders, setHeaders } from './http/security-headers';
 import { checkProduction } from './production-check';
@@ -234,6 +235,12 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
   router.setFallback(createStaticHandler(config.frontendDistDir, { htmlHeaders: securityHeaders.html, assetHeaders: securityHeaders.asset, blockSourceMaps: config.production }));
 
   const server = createServer((req, res) => {
+    // A request pipelined behind a 413 + `Connection: close` (sent during its lingering close) is never processed.
+    if (isClosingAfterBodyError(req.socket)) {
+      log.warn('request after 413 dropped', { kind: 'http' }); // no path, headers or body
+      req.socket.destroy();
+      return;
+    }
     setHeaders(res, securityHeaders.api);
     res.on('finish', () => metrics.http(res.statusCode));
     void router.handle(req, res, context);

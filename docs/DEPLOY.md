@@ -232,6 +232,11 @@ WantedBy=timers.target
 `VACUUM INTO` from its own process (the server keeps running), runs with `umask 077`, fsyncs the temp file before the rename, verifies it and keeps the newest `BACKUP_KEEP`.
 Exit code 1 = failed: let the timer's failure reach you (e.g. `OnFailure=` to a mail/notification unit).
 
+**Windows hosts:** `umask 077` and the `chmod 600` / `0o700` modes do not apply on Windows (no POSIX permission bits;
+the backup files stay readable by anyone who can read the folder). Protect `BACKUP_DIR` with NTFS ACLs instead:
+owner-only (the service account, plus SYSTEM/Administrators if required), inheritance disabled, e.g.
+`icacls <BACKUP_DIR> /inheritance:r /grant:r "<service account>:(OI)(CI)F"`.
+
 ### 6.2 Off-host copy
 Copy the newest file off the server daily, **encrypted** (e.g. `restic backup /var/lib/minuvo/backups` to the
 storage the user approves, or `age` + `rclone`). Keep 30 daily + 12 monthly. Backups contain meetings, names and

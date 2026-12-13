@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BOOKMARK_LINK_WINDOW_MS, MAX_BOOKMARKS_PER_SESSION, MAX_BOOKMARK_NOTE_LENGTH, type TranscriptSegment } from '@p01/shared';
 import { MemoryBookmarkRepository, SqliteBookmarkRepository, type BookmarkRepository } from '../src/bookmarks/repository';
 import { BookmarkService, isBookmarkClientId, isBookmarkTime, linkSegments, parseBookmarkNote } from '../src/bookmarks/service';
-import { openDatabase } from '../src/db/database';
+import { openTestDatabase } from './helpers/store-backends';
 import { makeTmpDir } from './helpers/tmp';
 
 const SESSION = '7f3c9a1b-0000-4000-8000-000000000001';
@@ -23,7 +23,7 @@ const TIMELINE = { segments: SEGMENTS, limitMs: 600_000 };
 
 const REPOSITORIES: ReadonlyArray<[string, () => BookmarkRepository]> = [
   ['memory', () => new MemoryBookmarkRepository()],
-  ['sqlite', () => new SqliteBookmarkRepository(openDatabase(makeTmpDir('p01-bm-') + '/app.db'))],
+  ['sqlite', () => new SqliteBookmarkRepository(openTestDatabase(makeTmpDir('p01-bm-') + '/app.db'))],
 ];
 
 describe.each(REPOSITORIES)('BookmarkService on %s', (_name, open) => {

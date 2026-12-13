@@ -5,10 +5,11 @@ import { describe, expect, it } from 'vitest';
 import { api, boot, runMeeting, signup } from './meeting-harness';
 
 const BACKEND = resolve(__dirname, '..', '..', 'backend');
-const TSX = resolve(BACKEND, '..', 'node_modules', '.bin', 'tsx');
+// tsx's JS entry run by this node: `node_modules/.bin/tsx` is a shell script that Windows cannot spawn directly.
+const TSX_CLI = resolve(BACKEND, '..', 'node_modules', 'tsx', 'dist', 'cli.mjs');
 
 function cli(script: string, args: string[], env: Record<string, string>) {
-  const r = spawnSync(TSX, [join(BACKEND, 'src', 'cli', script), ...args], {
+  const r = spawnSync(process.execPath, [TSX_CLI, join(BACKEND, 'src', 'cli', script), ...args], {
     cwd: BACKEND,
     env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', ...env },
     encoding: 'utf8',
