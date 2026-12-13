@@ -601,8 +601,8 @@ Extra for every option: a domain (≈ $10–20/year), off-host backup storage (o
 the topology of DEPLOY.md and costs least); C if the user prefers not to manage a server.
 
 ### 9.4 Cost per meeting hour and the default cost limit
-From §5.4 and §7.4 (list prices): STT $0.12 + translation ≈ $0.03 + notes ≈ $0.22 + speaker attribution ≈ $0.02 ≈
-**$0.39 per meeting hour** (≈ $0.42 if US-only inference is chosen later: Anthropic charges 1.1× for
+From §5.4 and §7.4 (list prices): STT $0.12 + translation ≈ $0.03 + notes ≈ $0.22 + speaker attribution ≈ $0.02 (≈ $0.035 at the measured rate, §7.4) ≈
+**$0.39 per meeting hour** (≈ $0.41 at the measured rate; ≈ $0.42 if US-only inference is chosen later: Anthropic charges 1.1× for
 `inference_geo: "us"`, [docs](https://platform.claude.com/docs/en/manage-claude/data-residency)). Hosting at ≈ $25/month
 adds ≈ $0.08 per meeting hour at 300 meeting hours/month. Suggested start value `DAILY_COST_LIMIT_USD=20` (≈ 50
 meeting hours a day); the user sets the real value (it decides how much money can be spent per day).
