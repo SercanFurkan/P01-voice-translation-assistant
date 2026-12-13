@@ -285,7 +285,8 @@ describe('oversized bodies close the connection (auth and extension routes)', ()
     const { connect } = await import('node:net');
     const u = new URL(url);
     return new Promise((resolve, reject) => {
-      const socket = connect(Number(u.port), u.hostname);
+      // half-open: the server's FIN does not end our side, so only the server's destroy closes this socket
+      const socket = connect({ port: Number(u.port), host: u.hostname, allowHalfOpen: true });
       const chunk = 'a'.repeat(8192);
       const frame = `${chunk.length.toString(16)}\r\n${chunk}\r\n`;
       let received = '';
@@ -330,7 +331,65 @@ describe('oversized bodies close the connection (auth and extension routes)', ()
     expect(head.toLowerCase()).toContain('connection: close');
     expect(head).toContain('INVALID_MESSAGE');
     expect(sentAfterHead).toBeGreaterThan(0); // the client really was still sending
-    expect(closeAfterHeadMs).toBeLessThan(BODY_ERROR_LINGER_MS + 2000); // bounded: the body is not read to its end
+    // The linger really happened (the destroySoon hook is in place on every OS) and is bounded.
+    expect(closeAfterHeadMs).toBeGreaterThanOrEqual(BODY_ERROR_LINGER_MS * 0.5);
+    expect(closeAfterHeadMs).toBeLessThan(BODY_ERROR_LINGER_MS + 2000); // the body is not read to its end
+  });
+
+  it('a request pipelined behind an oversized body during the linger is never processed', async () => {
+    const lines: string[] = [];
+    const app = await boot({}, lines);
+    await signup(app.url, 'Ana', 'ana@example.com', 'password-123');
+    const { DatabaseSync } = await import('node:sqlite');
+    const sessionCount = (): number => {
+      const db = new DatabaseSync(app.config.databasePath);
+      try {
+        return Number(db.prepare('SELECT COUNT(*) AS n FROM auth_sessions').get()!.n);
+      } finally {
+        db.close();
+      }
+    };
+    const sessionsBefore = sessionCount();
+    const loginsLogged = (): number =>
+      lines.map((l) => (JSON.parse(l) as { msg?: string }).msg).filter((m) => m === 'login' || m === 'login rejected').length;
+
+    const { connect } = await import('node:net');
+    const u = new URL(app.url);
+    const valid = JSON.stringify({ email: 'ana@example.com', password: 'password-123' });
+    const second = `POST /api/auth/login HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(valid)}\r\n\r\n${valid}`;
+    const received = await new Promise<string>((resolve, reject) => {
+      // not half-open: the socket ends with the server's FIN; the second request was written before that
+      const socket = connect(Number(u.port), u.hostname);
+      let received = '';
+      let headAt: number | null = null;
+      const timer = setTimeout(() => {
+        socket.destroy();
+        reject(new Error('the server kept the socket open'));
+      }, 10_000);
+      socket.on('data', (d) => {
+        received += d.toString('latin1');
+        if (headAt !== null) return;
+        headAt = Date.now();
+        // inside the linger window: end the chunked body, then a complete, valid second request on the same socket
+        socket.write(`0\r\n\r\n${second}`);
+      });
+      socket.on('close', () => {
+        clearTimeout(timer);
+        if (headAt === null) reject(new Error('closed without a response'));
+        else resolve(received);
+      });
+      socket.on('error', () => undefined);
+      const chunk = 'a'.repeat(8192);
+      socket.write(`POST /api/auth/login HTTP/1.1\r\nHost: ${u.host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n`);
+      for (let i = 0; i < 3; i++) socket.write(`${chunk.length.toString(16)}\r\n${chunk}\r\n`); // 24 KB > 16 KB
+    });
+
+    expect(received).toMatch(/^HTTP\/1\.1 413 /);
+    expect(received.match(/HTTP\/1\.1 \d{3} /g)).toHaveLength(1); // exactly one response on the socket
+    expect(received.toLowerCase()).not.toContain('set-cookie');
+    await new Promise((resolve) => setTimeout(resolve, 100)); // a handler that did run would have logged by now
+    expect(loginsLogged()).toBe(0); // the login handler was never reached
+    expect(sessionCount()).toBe(sessionsBefore); // and no session was created
   });
 
   it.each(['declared', 'chunked'] as const)('POST /api/auth/login with a %s oversized body answers 413 and closes the socket', async (mode) => {

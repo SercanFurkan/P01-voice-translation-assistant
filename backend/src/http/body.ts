@@ -69,20 +69,50 @@ export async function readJsonBody(req: IncomingMessage, maxBytes = MAX_JSON_BOD
 /** How long the socket keeps draining (and discarding) a body after a 413 before it is cut (lingering close). */
 export const BODY_ERROR_LINGER_MS = 1000;
 
+type LingerSocket = Socket & { destroySoon?: () => void };
+
+/** Sockets that answered a 413 with `Connection: close`: nothing more is processed on them (see {@link isClosingAfterBodyError}). */
+const closingSockets = new WeakSet<Socket>();
+
+/**
+ * True when `socket` already answered a 413 with `Connection: close`. A request pipelined behind it (for example
+ * sent during the linger) must never reach a handler; the HTTP server entry destroys the socket instead.
+ */
+export function isClosingAfterBodyError(socket: Socket | null | undefined): boolean {
+  return socket !== null && socket !== undefined && closingSockets.has(socket);
+}
+
 /**
  * Lingering close: when Node ends the socket after a `Connection: close` answer, send FIN but keep reading (and
  * discarding) for at most `lingerMs` before destroying it. Closing a socket that still has unread incoming data makes
  * the OS answer with a TCP reset, and a client that is still sending then loses the answer it had not read yet
- * (Windows drops it every time). `destroySoon` is what Node's HTTP server calls after a response marked `close`; if a
- * Node version stops calling it, this degrades to Node's normal close.
+ * (Windows drops it every time).
+ *
+ * Relies on an undocumented Node internal: `socket.destroySoon()`, whose only HTTP server call site is
+ * `resOnFinish` in `lib/_http_server.js` (Node 24: called when the finished response is the last one, `res._last`,
+ * which a `Connection: close` header sets). The override is installed only if that method exists, once per socket,
+ * and runs once; if Node stops calling it, this degrades to Node's normal close. Pinned by `test/http-auth.test.ts`
+ * ("keeps sending after the 413": the close comes after the linger, not at once; "pipelined behind an oversized
+ * body": no second request is processed) and `test/http-glossaries.test.ts` (413 over 256 KB through `node:http`).
  */
 function lingerOnClose(socket: Socket, lingerMs: number): void {
-  (socket as Socket & { destroySoon?: () => void }).destroySoon = () => {
-    socket.end();
-    socket.resume();
-    const timer = setTimeout(() => socket.destroy(), lingerMs);
-    timer.unref();
-    socket.once('close', () => clearTimeout(timer));
+  const target = socket as LingerSocket;
+  closingSockets.add(socket);
+  const original = target.destroySoon;
+  if (typeof original !== 'function' || Object.prototype.hasOwnProperty.call(target, 'destroySoon')) return;
+  let started = false;
+  target.destroySoon = () => {
+    if (started) return;
+    started = true;
+    try {
+      socket.end();
+      socket.resume();
+      const timer = setTimeout(() => socket.destroy(), lingerMs);
+      timer.unref();
+      socket.once('close', () => clearTimeout(timer));
+    } catch {
+      original.call(socket); // Node's own close
+    }
   };
 }
 
