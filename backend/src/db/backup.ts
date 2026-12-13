@@ -132,7 +132,8 @@ export function takeBackup(options: BackupOptions): BackupResult {
     rmSync(tmpPath, { force: true });
     throw new BackupError(`verification failed (${verified.problems.join(', ')})`);
   }
-  const fd = openSync(tmpPath, 'r');
+  // 'r+', not 'r': Windows flushes (FlushFileBuffers) only through a handle with write access; 'r' fails with EPERM.
+  const fd = openSync(tmpPath, 'r+');
   try {
     fsyncSync(fd); // the bytes are on disk before the name appears
   } finally {
