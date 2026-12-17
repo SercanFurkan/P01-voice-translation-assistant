@@ -319,6 +319,7 @@ export function sessionReducer(state: SessionViewState, action: SessionAction): 
       // The HTTP answer can arrive after newer WebSocket messages: never downgrade a variant that is already ready.
       const current = state.notes?.variants ?? [];
       const notes: NotesInfo = {
+        ...(action.notes.speakerPass ? { speakerPass: action.notes.speakerPass } : {}),
         variants: action.notes.variants.map((incoming) => {
           const known = current.find((variant) => variant.language === incoming.language);
           return known?.status === 'ready' && incoming.status !== 'ready' ? known : incoming;

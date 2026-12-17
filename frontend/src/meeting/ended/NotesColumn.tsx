@@ -19,6 +19,8 @@ export interface NotesColumnProps {
   languages?: readonly LanguageInfo[];
   /** Transcript, for speaker chips on note items. */
   segments?: readonly TranscriptSegment[];
+  /** The post-meeting speaker pass is running: shown instead of the plain "writing notes" status. */
+  speakerPass?: boolean;
   onJumpToSegment?(id: SegmentId): void;
   onRegenerate(): void;
   onRetryLanguage(language: LanguageCode): void;
@@ -93,6 +95,7 @@ export function NotesColumn({
   liveNotes,
   languages,
   segments,
+  speakerPass = false,
   onJumpToSegment,
   onRegenerate,
   onRetryLanguage,
@@ -127,7 +130,8 @@ export function NotesColumn({
     );
   }
 
-  if (variant === null || variant.status === 'not_started') {
+  // While the speaker pass runs the primary notes have not started yet, but they are about to.
+  if ((variant === null || variant.status === 'not_started') && !(speakerPass && isPrimary)) {
     if (isPrimary) {
       return (
         <div className="nidle">
@@ -158,7 +162,8 @@ export function NotesColumn({
         <p className="npending">
           <Icon name="loader-circle" size={18} className="mn-spinner" />
           <span>
-            <strong>{copy.notes.pending}</strong> {copy.notes.draftHint}
+            <strong>{speakerPass ? copy.notes.speakerPass : copy.notes.pending}</strong>{' '}
+            {speakerPass ? copy.notes.speakerPassHint : copy.notes.draftHint}
           </span>
         </p>
         <Draft notes={liveNotes} segments={segments} onJumpToSegment={onJumpToSegment} />
@@ -170,8 +175,8 @@ export function NotesColumn({
       <p className="npending">
         <Icon name="loader-circle" size={18} className="mn-spinner" />
         <span>
-          <strong>{isPrimary ? copy.notes.pending : copy.notes.generatingLanguage(name)}</strong>
-          {isPrimary ? <> {copy.notes.pendingHint}</> : null}
+          <strong>{isPrimary ? (speakerPass ? copy.notes.speakerPass : copy.notes.pending) : copy.notes.generatingLanguage(name)}</strong>
+          {isPrimary ? <> {speakerPass ? copy.notes.speakerPassHint : copy.notes.pendingHint}</> : null}
         </span>
       </p>
       <Skeleton />

@@ -103,6 +103,7 @@ export function EndedView() {
     sessionConfig && sessionConfig.sourceLanguage !== sessionConfig.targetLanguage
       ? `${languageLabel(sessionConfig.sourceLanguage, languages)} ${sessionConfig.bidirectional ? '⇄' : '→'} ${languageLabel(sessionConfig.targetLanguage, languages)}`
       : null;
+  const speakerPass = info?.speakerPass === 'running';
   const ready = primary?.status === 'ready' && !anyPending;
 
   // Print view: mounted only while printing, so it never doubles the notes in the page.
@@ -183,7 +184,7 @@ export function EndedView() {
       />
 
       <p className="visually-hidden" role="status">
-        {ready ? copy.notes.ready : anyPending ? copy.notes.pendingAnnouncement : ''}
+        {ready ? copy.notes.ready : speakerPass ? copy.notes.speakerPassAnnouncement : anyPending ? copy.notes.pendingAnnouncement : ''}
       </p>
 
       {meeting.speakers.roots.length > 0 ? (
@@ -196,7 +197,7 @@ export function EndedView() {
           strength="strong"
           className="ended__notes"
           aria-labelledby={notesTitleId}
-          aria-busy={anyPending}
+          aria-busy={anyPending || speakerPass}
         >
           <div className="ended__notes-head">
             <h2 id={notesTitleId}>{copy.notes.title}</h2>
@@ -239,6 +240,7 @@ export function EndedView() {
                   liveNotes={state.liveNotes}
                   languages={languages}
                   segments={state.segments}
+                  speakerPass={speakerPass && language === primaryLanguage}
                   onJumpToSegment={jumpToSegment}
                   onRegenerate={meeting.regenerateNotes}
                   onRetryLanguage={meeting.requestNotesLanguage}
