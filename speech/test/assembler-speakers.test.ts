@@ -2,7 +2,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { TokenAssembler, majoritySpeaker, resolveSpeakers } from '../src/stt/soniox/assembler';
+import { DEFAULT_TURN_GAP_MS, TokenAssembler, isSelfContainedReply, majoritySpeaker, resolveSpeakers } from '../src/stt/soniox/assembler';
 import type { AssemblerEvent } from '../src/stt/soniox/assembler';
 import type { SonioxToken } from '../src/stt/soniox/messages';
 
@@ -181,59 +181,92 @@ describe('assembler: speakers', () => {
   });
 });
 
-describe('assembler: short turns after a pause (DEFAULT_TURN_GAP_MS)', () => {
-  it('a short reply of another speaker after a pause, at the end of a sentence, is its own segment (each kind of close)', () => {
-    // "...the plan" (1) [pause 500 ms] "Yes." (2, 300 ms) with no punctuation between the turns.
-    const head = [fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' the', 700, 900, '1'), fin(' plan', 900, 1300, '1')];
-    const sentence = finals(run([[...head, fin(' Yes', 1800, 2100, '2'), fin('.', 2100, 2110)]]));
+describe('assembler: short replies after a pause (DEFAULT_TURN_GAP_MS)', () => {
+  const head = [fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' the', 700, 900, '1'), fin(' plan', 900, 1300, '1')];
+
+  it('the default gap is 650 ms', () => expect(DEFAULT_TURN_GAP_MS).toBe(650));
+
+  it('a short answer of another speaker after a pause, at the end of a segment, is its own segment (each kind of close)', () => {
+    // "...the plan" (1) [pause 700 ms] "Yes." (2, 300 ms) with no punctuation between the turns.
+    const sentence = finals(run([[...head, fin(' Yes', 2000, 2300, '2'), fin('.', 2300, 2310)]]));
     expect(sentence.map((f) => [f.text, f.speaker, f.startMs, f.endMs])).toEqual([
       ['That is the plan', '1', 0, 1300],
-      ['Yes.', '2', 1800, 2110],
+      ['Yes.', '2', 2000, 2310],
     ]);
     for (const closer of [END, FIN]) {
-      const out = finals(run([[...head, fin(' yes', 1800, 2100, '2'), closer]]));
-      expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is the plan', '1'], ['yes', '2']]);
+      const out = finals(run([[...head, fin(' tamam', 2000, 2300, '2'), closer]]));
+      expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is the plan', '1'], ['tamam', '2']]);
     }
     const a = new TokenAssembler();
-    a.push([...head, fin(' yes', 1800, 2100, '2')]);
+    a.push([...head, fin(' HAYIR', 2000, 2300, '2')]);
     expect(finals(a.flush(true)).map((f) => f.speaker)).toEqual(['1', '2']);
   });
 
-  it('the same short run without a pause (a label flip) stays in the segment, as before', () => {
-    const out = finals(run([[fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' it', 700, 1000, '1'), fin(' yes', 1300, 1600, '2'), fin('.', 1600, 1610)]]));
-    expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is it yes.', '1']]);
+  it('reported case: "[1] We ship on / [2] Friday." stays one segment (not a short answer)', () => {
+    const ev = run([[fin('We', 0, 300, '1'), fin(' ship', 300, 600, '1'), fin(' on', 600, 800, '1'), fin(' Friday', 1500, 1900, '2'), fin('.', 1900, 1910)]]);
+    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['We ship on Friday.', '1']]);
   });
 
-  it('a run that starts inside a word (no leading space) is never a turn, even after a gap', () => {
-    const out = finals(run([[fin('Bi', 0, 400, '1'), fin('cy', 400, 800, '1'), fin('cle', 1400, 1600, '2'), fin('.', 1600, 1610)]]));
-    expect(out).toHaveLength(1);
+  it('reported case: "[1] I think / [2] maybe / [1] we should ship." stays one segment', () => {
+    const ev = run([[
+      fin('I', 0, 200, '1'), fin(' think', 200, 600, '1'),
+      fin(' maybe', 1300, 1700, '2'),
+      fin(' we', 2400, 2600, '1'), fin(' should', 2600, 2900, '1'), fin(' ship', 2900, 3300, '1'), fin('.', 3300, 3310),
+    ]]);
+    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['I think maybe we should ship.', '1']]);
   });
 
-  it('a short leading turn after a pause is not absorbed into the following run', () => {
-    // "Right." (1, 300 ms) [pause 600 ms] "So we ship it" (2, long)
-    const ev = run([[fin('Right', 0, 300, '1'), fin(' so', 900, 1300, '2'), fin(' we', 1300, 1600, '2'), fin(' ship', 1600, 2000, '2'), fin('.', 2000, 2010)]]);
-    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['Right', '1'], ['so we ship.', '2']]);
-  });
-
-  it('a fast exchange without punctuation keeps every turn with its own speaker', () => {
+  it('fast exchange without punctuation: "[1] You ride a bike / [2] yes / [1] really?" still splits', () => {
     const ev = run([[
       fin('You', 0, 200, '1'), fin(' ride', 200, 400, '1'), fin(' a', 400, 500, '1'), fin(' bike', 500, 800, '1'),
-      fin(' yes', 1300, 1450, '2'),
-      fin(' really', 1900, 2300, '1'), fin('?', 2300, 2310),
+      fin(' yes', 1500, 1650, '2'),
+      fin(' really', 2350, 2750, '1'), fin('?', 2750, 2760),
     ]]);
     expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['You ride a bike', '1'], ['yes', '2'], ['really?', '1']]);
   });
 
-  it('a short interjection needs a pause on both sides to split; otherwise the majority rule stays', () => {
-    const onlyBefore = run([[fin('We', 0, 700, '1'), fin(' mm', 1200, 1400, '2'), fin(' agree', 1400, 2200, '1'), fin('.', 2200, 2210)]]);
-    expect(finals(onlyBefore).map((f) => [f.text, f.speaker])).toEqual([['We mm agree.', '1']]);
-    const onlyAfter = run([[fin('We', 0, 700, '1'), fin(' mm', 700, 900, '2'), fin(' agree', 1400, 2200, '1'), fin('.', 2200, 2210)]]);
-    expect(finals(onlyAfter).map((f) => [f.text, f.speaker])).toEqual([['We mm agree.', '1']]);
+  it('a short answer needs the pause: below the gap, or without a pause, it stays in the segment', () => {
+    const below = finals(run([[...head, fin(' yes', 1900, 2200, '2'), fin('.', 2200, 2210)]])); // 600 ms < 650 ms
+    expect(below.map((f) => [f.text, f.speaker])).toEqual([['That is the plan yes.', '1']]);
+    const none = finals(run([[...head, fin(' yes', 1300, 1600, '2'), fin('.', 1600, 1610)]]));
+    expect(none).toHaveLength(1);
   });
 
-  it('turnGapMs: Infinity restores the old behaviour', () => {
-    const head = [fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' the', 700, 900, '1'), fin(' plan', 900, 1300, '1')];
-    const out = finals(run([[...head, fin(' Yes', 1800, 2100, '2'), fin('.', 2100, 2110)]], { turnGapMs: Infinity }));
-    expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is the plan Yes.', '1']]);
+  it('a mid-segment interjection needs a pause on both sides', () => {
+    const onlyBefore = run([[fin('We', 0, 700, '1'), fin(' yes', 1400, 1600, '2'), fin(' agree', 1600, 2400, '1'), fin('.', 2400, 2410)]]);
+    expect(finals(onlyBefore).map((f) => [f.text, f.speaker])).toEqual([['We yes agree.', '1']]);
+    const onlyAfter = run([[fin('We', 0, 700, '1'), fin(' yes', 700, 900, '2'), fin(' agree', 1600, 2400, '1'), fin('.', 2400, 2410)]]);
+    expect(finals(onlyAfter).map((f) => [f.text, f.speaker])).toEqual([['We yes agree.', '1']]);
+  });
+
+  it('a run that starts inside a word (no leading space) is never a turn, even after a gap', () => {
+    const out = finals(run([[fin('Ye', 0, 400, '1'), fin('s', 400, 800, '1'), fin('okay', 1600, 1800, '2'), fin('.', 1800, 1810)]]));
+    expect(out).toHaveLength(1);
+  });
+
+  it('a short leading answer after a pause is not absorbed; an ordinary leading word still is', () => {
+    const answer = run([[fin('Right', 0, 300, '1'), fin(' so', 1000, 1400, '2'), fin(' we', 1400, 1700, '2'), fin(' ship', 1700, 2100, '2'), fin('.', 2100, 2110)]]);
+    expect(finals(answer).map((f) => [f.text, f.speaker])).toEqual([['Right', '1'], ['so we ship.', '2']]);
+    const word = run([[fin('Then', 0, 300, '1'), fin(' so', 1000, 1400, '2'), fin(' we', 1400, 1700, '2'), fin(' ship', 1700, 2100, '2'), fin('.', 2100, 2110)]]);
+    expect(finals(word).map((f) => [f.text, f.speaker])).toEqual([['Then so we ship.', '2']]);
+  });
+
+  it('turnGapMs 0 / Infinity disable the rule (old behaviour)', () => {
+    for (const turnGapMs of [0, Infinity, -5]) {
+      const out = finals(run([[...head, fin(' Yes', 2000, 2300, '2'), fin('.', 2300, 2310)]], { turnGapMs }));
+      expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is the plan Yes.', '1']]);
+    }
+  });
+});
+
+describe('isSelfContainedReply', () => {
+  const toks = (text: string) => text.split(/(?= )/u).map((t, i) => fin(t, i * 100, i * 100 + 90));
+  it('short answers in English and Turkish, any case, at most 3 words', () => {
+    for (const t of ['Yes', 'okay, sure.', 'Evet', 'HAYIR', 'RIGHT', 'mm-hmm', 'tamam tamam', 'sağ ol']) expect(isSelfContainedReply(toks(t), false), t).toBe(true);
+    for (const t of ['Friday.', 'maybe', 'oh no', 'yes yes yes yes', '...', '']) expect(isSelfContainedReply(toks(t), false), t).toBe(false);
+  });
+  it('sentence punctuation counts only when asked (mid-segment)', () => {
+    expect(isSelfContainedReply(toks('Sounds good.'), true)).toBe(true);
+    expect(isSelfContainedReply(toks('Sounds good.'), false)).toBe(false);
   });
 });

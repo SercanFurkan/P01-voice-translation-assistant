@@ -30,6 +30,7 @@ function createRealStt(env: SpeechEnv): SpeechServices['stt'] {
     wsUrl: env.sonioxWsUrl,
     ...(env.endpointSensitivity !== undefined ? { endpointSensitivity: env.endpointSensitivity } : {}),
     ...(env.endpointLatencyLevel !== undefined ? { endpointLatencyLevel: env.endpointLatencyLevel } : {}),
+    turnGapMs: env.turnGapMs,
   });
 }
 function createRealTranslator(env: SpeechEnv): SpeechServices['translator'] {

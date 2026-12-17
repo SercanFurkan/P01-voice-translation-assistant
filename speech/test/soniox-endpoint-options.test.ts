@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AUDIO_FORMAT, type SttStreamOptions } from '@p01/shared';
+import { AUDIO_FORMAT, type SttFinalEvent, type SttStreamOptions } from '@p01/shared';
+import { DEFAULT_TURN_GAP_MS } from '../src/stt/soniox/assembler';
 import { parseSpeechEnv } from '../src/env';
 import { buildStartMessage } from '../src/stt/soniox/messages';
 import { SonioxSttProvider } from '../src/stt/soniox/provider';
-import { FakeSoniox } from './helpers/fake-soniox';
+import { FakeSoniox, waitUntil } from './helpers/fake-soniox';
 
 const base = { model: 'stt-rt-v6', languageHints: ['en'], maxEndpointDelayMs: 1000, clientReferenceId: 'sess', diarization: true };
 
@@ -60,5 +61,46 @@ describe('SonioxSttProvider sends the configured endpoint options', () => {
     expect(second).toMatchObject({ endpoint_sensitivity: -0.5, endpoint_latency_adjustment_level: 1 });
     plain.abort();
     tuned.abort();
+  });
+});
+
+describe('STT_TURN_GAP_MS (assembler short-reply pause, ARCHITECTURE §17.4)', () => {
+  it('parses: unset/invalid -> default, 0/off/false -> 0 (disabled), else 100..5000', () => {
+    expect(parseSpeechEnv({}).turnGapMs).toBe(DEFAULT_TURN_GAP_MS);
+    for (const off of ['0', 'off', 'OFF', 'false']) expect(parseSpeechEnv({ STT_TURN_GAP_MS: off }).turnGapMs).toBe(0);
+    expect(parseSpeechEnv({ STT_TURN_GAP_MS: '900' }).turnGapMs).toBe(900);
+    for (const bad of ['50', '9000', 'abc', '1.5']) expect(parseSpeechEnv({ STT_TURN_GAP_MS: bad }).turnGapMs).toBe(DEFAULT_TURN_GAP_MS);
+  });
+
+  describe('reaches the stream assembler', () => {
+    let fake: FakeSoniox;
+    beforeEach(async () => {
+      fake = await FakeSoniox.start();
+    });
+    afterEach(async () => {
+      await fake.stop();
+    });
+
+    const tok = (text: string, start: number, end: number, speaker: string) => ({ text, start_ms: start, end_ms: end, is_final: true, confidence: 0.9, language: 'en', speaker });
+    const tokens = [tok('That', 0, 400, '1'), tok(' is', 400, 700, '1'), tok(' it', 700, 1300, '1'), tok(' yes', 2000, 2300, '2'), { text: '<end>', is_final: true }];
+
+    async function speakersOfFinals(turnGapMs: number | undefined): Promise<Array<string | undefined>> {
+      const finals: SttFinalEvent[] = [];
+      const provider = new SonioxSttProvider({ apiKey: 'k-0123456789', wsUrl: fake.url, openSettleMs: 30, ...(turnGapMs !== undefined ? { turnGapMs } : {}) });
+      const stream = await provider.openStream(
+        { languageHints: ['en'], audio: AUDIO_FORMAT, maxEndpointDelayMs: 1000, diarization: true },
+        { onPartial: () => undefined, onFinal: (e) => finals.push(e), onClose: () => undefined },
+      );
+      fake.sendJson({ tokens });
+      await waitUntil(() => finals.length > 0);
+      await new Promise((r) => setTimeout(r, 30));
+      stream.abort();
+      return finals.map((f) => f.speaker);
+    }
+
+    it('default splits the short answer off; 0 keeps the old behaviour', async () => {
+      expect(await speakersOfFinals(undefined)).toEqual(['1', '2']);
+      expect(await speakersOfFinals(0)).toEqual(['1']);
+    });
   });
 });

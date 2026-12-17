@@ -24,6 +24,8 @@ export interface SonioxProviderOptions {
   endpointSensitivity?: number | undefined;
   /** Soniox `endpoint_latency_adjustment_level` (0..3). Absent = not sent (start message unchanged). */
   endpointLatencyLevel?: number | undefined;
+  /** Assembler short-turn pause (STT_TURN_GAP_MS); 0 = rule off. Absent = DEFAULT_TURN_GAP_MS. */
+  turnGapMs?: number | undefined;
   /**
    * Debug tap: called with every parsed server message before the assembler sees it. Used only by
    * the diarization eval script; never wired by `createSpeechServices`, never logs.
@@ -48,6 +50,7 @@ export class SonioxSttProvider implements SttProvider {
   private readonly onRawResponse: ((response: SonioxResponse) => void) | undefined;
   private readonly endpointSensitivity: number | undefined;
   private readonly endpointLatencyLevel: number | undefined;
+  private readonly turnGapMs: number | undefined;
 
   constructor(options: SonioxProviderOptions) {
     if (!options.apiKey) throw new SpeechError('STT_AUTH_FAILED', 'Soniox API key is missing', { retryable: false });
@@ -62,6 +65,7 @@ export class SonioxSttProvider implements SttProvider {
     this.onRawResponse = options.onRawResponse;
     this.endpointSensitivity = options.endpointSensitivity;
     this.endpointLatencyLevel = options.endpointLatencyLevel;
+    this.turnGapMs = options.turnGapMs;
   }
 
   /** Never expose the key via util.inspect / JSON.stringify. */
@@ -121,6 +125,7 @@ export class SonioxSttProvider implements SttProvider {
           endTimeoutMs: this.endTimeoutMs,
           secrets,
           ...(this.onRawResponse ? { onRawResponse: this.onRawResponse } : {}),
+          ...(this.turnGapMs !== undefined ? { assembler: { turnGapMs: this.turnGapMs } } : {}),
         });
         const start = buildStartMessage({
           model: this.model,

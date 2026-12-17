@@ -1841,12 +1841,16 @@ needs them, and the eval measures the cost in accuracy.
 - **Short flips:** at any close (`<end>`, `<fin>`, sentence punctuation, long comma, 15 s hard cut, speaker split,
   flush), runs shorter than 500 ms are **not** split off; they stay in the segment, inside or at its end (deviation
   D10: one rule, deterministic; the eval reports how often segments mix speakers).
-- **Short turns after a pause (2026-12-17, first real test).** A run shorter than 500 ms is still a real turn when it
-  starts a new word (leading space) at least `DEFAULT_TURN_GAP_MS` = **400 ms** after the previous token ended (label
-  flips inside one person's speech come without a pause). Such a run (a) is never absorbed as a "leading short run",
-  (b) is closed as its own segment when it is the last run of a closing segment, and (c) is closed as its own
-  segment in the middle of one when there is also a ≥ 400 ms pause after it ("… a bike" · "Yes" · "really?").
-  Without a pause the rules above are unchanged. `AssemblerOptions.turnGapMs: Infinity` restores the old behaviour.
+- **Short replies after a pause (2026-12-17, first real test).** A run shorter than 500 ms is still a real turn when
+  it starts a new word (leading space) at least `DEFAULT_TURN_GAP_MS` = **650 ms** after the previous token ended
+  **and** is a self-contained reply (`isSelfContainedReply`): at most 3 words that are all short answers
+  (`SHORT_ANSWERS`: yes, no, right, okay, sure, mhm, evet, hayır, tamam, peki, …). Such a run (a) is never absorbed as
+  a "leading short run", (b) is closed as its own segment when it is the last run of a closing segment, and (c) is
+  closed as its own segment in the middle of one when there is also a ≥ 650 ms pause after it ("… a bike" · "yes" ·
+  "really?"); in case (c) a run that ends with its own sentence punctuation counts too. At a close the closing
+  punctuation proves nothing ("We ship on · Friday." stays one segment). Ordinary words after a pause stay in the
+  sentence ("I think · maybe · we should ship."). Env `STT_TURN_GAP_MS` (speech env → provider → stream → assembler;
+  `0`/`off` = disabled = the rules above only).
 - `SttFinalEvent.speaker` = **majority speaker** of the segment by token audio duration (`end_ms − start_ms`; ties →
   first seen). Absent when no token has a speaker.
 - `SttPartialEvent.speaker` = majority speaker of the open tokens (pending finals + non-final tail). Absent if none.
@@ -1923,7 +1927,7 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
   `speakers.update` is sent before that final, and the id is attached from that final on. **Backfill (2026-12-17):**
   the earlier finals of that label in the same stream get the id too (they are usually the new speaker's first
   words, e.g. "Hi, I'm ..."). The session remembers them in memory (`backend/src/session/pending-speaker-backfill.ts`:
-  at most 64 finals in total, only finals that ended ≤ 120 s of stream audio before the allocating final). Order, in
+  at most 64 finals in total, only finals that ended ≤ 120 s before the allocating final, on the session timeline shared by all streams). Order, in
   the same synchronous handler: `speakers.update` → each earlier final updated in memory, upserted in the store and
   re-sent as `transcript.final` (same id, v3 sockets only) → the allocating final. A label that never reaches the
   threshold keeps no speaker and its entries expire. Every segment that gets a diarization speaker (new or backfilled)
@@ -2209,7 +2213,7 @@ The result decides `DIARIZATION` (rule in DECISIONS §7.2). Flipping the default
 | D7 | Partials carry the current speaker | Only already-known speakers; partials never create one | Unstable real-time labels would create phantom speakers |
 | D8 | `speakerRefs` on keyPoints/decisions | Also on openQuestions | One `NoteItem` shape; harmless |
 | D9 | 3 labelled recordings at 1000 and 2000 | 1–N recordings (minimum one 2–5 min, 2–3 speakers), plus an `off@1000` baseline, `--yes` required | User instruction (short eval, approval); the baseline shows what diarization costs in latency |
-| D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment; also a short leading run is absorbed into the following run. Since 2026-12-17 not when the short run follows a ≥ 400 ms pause (a real short turn, §17.4) | One deterministic rule; the eval's "mixed" metric shows if it hurts. The pause exception keeps short replies in fast exchanges that the provider did label |
+| D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment; also a short leading run is absorbed into the following run. Since 2026-12-17 not when the short run is a short answer after a ≥ 650 ms pause (`STT_TURN_GAP_MS`, §17.4) | One deterministic rule; the eval's "mixed" metric shows if it hurts. The pause exception keeps short replies in fast exchanges that the provider did label |
 | D11 | Every labelled final gets a speaker | A new label gets a speaker only once the finals carrying it sum to ≥ 1500 ms (`MIN_SPEAKER_AUDIO_MS`); earlier finals of that label (same stream, ≤ 120 s, ≤ 64) are backfilled and re-sent to v3 sockets when it is allocated (§17.5, since 2026-12-17) | Real-time labels are unstable; a 250 ms stray label would create a permanent phantom speaker (same reason as D7). Without the backfill a new speaker's first line stayed unattributed (first real test) |
 
 ### 17.11 Speech ↔ backend interface (summary of §17.2, §17.4, §17.5)

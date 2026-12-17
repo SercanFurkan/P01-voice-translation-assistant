@@ -505,8 +505,12 @@ With diarization off, every notes request is byte-identical to today, so the cos
 One line per change; evidence and the open provider-side issues are in the speech report of that day.
 - **Backfill of pending labels** (backend, ARCHITECTURE §17.5, D11): the earlier finals of a label that reaches 1500 ms
   get its speaker and are re-sent (v3 only). Both null-speaker finals of the test were a new speaker's first line.
-- **Short turns after a pause** (speech assembler, ARCHITECTURE §17.4, D10): a < 500 ms run of another speaker that
-  starts after a ≥ 400 ms pause is a turn, not a flip. Without a pause the old rules apply.
+- **Short replies after a pause** (speech assembler, ARCHITECTURE §17.4, D10): a < 500 ms run of another speaker is a
+  turn, not a flip, only if it starts after a ≥ 650 ms pause AND is a self-contained reply (a short answer such as
+  yes/no/right/okay/sure/mhm/evet/hayır/tamam/peki, ≤ 3 words; in the middle of a segment also a run with its own
+  sentence end, and then a pause after it too). Ordinary words after a pause stay in the sentence ("I think · maybe ·
+  we should ship.", "We ship on · Friday."), so fragments are not translated alone. `STT_TURN_GAP_MS` (default 650,
+  `0`/`off` = old behaviour) turns it off without a rebuild.
 - **Soniox endpoint options, opt-in** (speech env): `STT_ENDPOINT_SENSITIVITY` (-1..1 → `endpoint_sensitivity`) and
   `STT_ENDPOINT_LATENCY_LEVEL` (0..3 → `endpoint_latency_adjustment_level`), both documented in the WebSocket API
   reference (supported by `stt-rt-v5`/`v6`). Unset by default, so the start message is byte-identical. Negative

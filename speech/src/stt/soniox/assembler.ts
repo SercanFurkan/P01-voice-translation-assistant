@@ -13,8 +13,9 @@ export interface AssemblerOptions {
   /** Hard cut at the next word boundary once the segment is longer than this. Default 15000 ms. */
   maxSegmentMs?: number;
   /**
-   * A pause of at least this long before a run of another speaker marks a real turn (see TURN_GAP_MS).
-   * Default DEFAULT_TURN_GAP_MS; `Infinity` restores the old behaviour (short runs are always absorbed/kept).
+   * A pause of at least this long before a short run of another speaker can mark a real turn (DEFAULT_TURN_GAP_MS).
+   * 0 (or any value that is not a positive finite number, e.g. `Infinity`) disables the rule: the old behaviour,
+   * short runs are always absorbed / kept (env STT_TURN_GAP_MS=0 or "off").
    */
   turnGapMs?: number;
 }
@@ -24,12 +25,24 @@ export const DEFAULT_MAX_SEGMENT_MS = 15_000;
 /** A speaker run shorter than this never splits a segment (ARCHITECTURE §17.4: unstable labels). */
 export const MIN_SPEAKER_RUN_MS = 500;
 /**
- * A run of another speaker shorter than MIN_SPEAKER_RUN_MS is still a real turn (a short reply such as "Yes." or
- * "Right") when it starts a new word after a pause of at least this long: label flips inside one person's speech
- * come without a pause. Such a run is never absorbed into the following run and, when it is the last run of a
- * closing segment, it becomes its own segment instead of being hidden in the previous speaker's segment.
+ * A run of another speaker shorter than MIN_SPEAKER_RUN_MS is still a real turn only when it is a self-contained
+ * reply (see `isSelfContainedReply`: a short answer such as "Yes" / "Tamam", or, in the middle of a segment, a run
+ * that ends a sentence) AND it starts a new word after a pause of at least this long. Label flips on ordinary words
+ * after a normal pause ("I think · maybe · we should ship.", "We ship on · Friday.") stay in the segment (D10).
  */
-export const DEFAULT_TURN_GAP_MS = 400;
+export const DEFAULT_TURN_GAP_MS = 650;
+/**
+ * Words that can be a whole reply on their own (lower case, compared without punctuation). A short run made only of
+ * these (at most MAX_SHORT_ANSWER_WORDS words) counts as a reply.
+ */
+export const SHORT_ANSWERS: ReadonlySet<string> = new Set([
+  'yes', 'yeah', 'yep', 'yup', 'no', 'nope', 'nah', 'right', 'okay', 'ok', 'sure', 'mhm', 'mm-hmm', 'uh-huh', 'hmm',
+  'exactly', 'absolutely', 'correct', 'thanks', 'agreed', 'definitely',
+  'evet', 'hayır', 'hayir', 'tamam', 'peki', 'olur', 'aynen', 'kesinlikle', 'doğru', 'dogru', 'tabii', 'tabi', 'yok',
+  'teşekkürler', 'sağol', 'sağ', 'ol', 'anladım',
+]);
+export const MAX_SHORT_ANSWER_WORDS = 3;
+const SENTENCE_END = /[.?!…]["'”’»)\]]*$/u;
 /** Longest raw speaker label we accept; longer labels are ignored. */
 export const MAX_SPEAKER_LABEL_LENGTH = 16;
 
@@ -76,7 +89,8 @@ export class TokenAssembler {
   constructor(options: AssemblerOptions = {}) {
     this.commaSplitAfterMs = options.commaSplitAfterMs ?? DEFAULT_COMMA_SPLIT_AFTER_MS;
     this.maxSegmentMs = options.maxSegmentMs ?? DEFAULT_MAX_SEGMENT_MS;
-    this.turnGapMs = options.turnGapMs ?? DEFAULT_TURN_GAP_MS;
+    const gap = options.turnGapMs ?? DEFAULT_TURN_GAP_MS;
+    this.turnGapMs = Number.isFinite(gap) && gap > 0 ? gap : 0;
   }
 
   /** Process the tokens of one server message. */
@@ -162,7 +176,7 @@ export class TokenAssembler {
     const lead = this.pending.slice(0, runStart);
     const leadStart = firstDefined(lead, 'start_ms');
     const leadEnd = lastDefined(lead, 'end_ms');
-    if (leadStart !== undefined && leadEnd !== undefined && leadEnd - leadStart < MIN_SPEAKER_RUN_MS && !this.isTurnAt(runStart)) {
+    if (leadStart !== undefined && leadEnd !== undefined && leadEnd - leadStart < MIN_SPEAKER_RUN_MS && !(this.isTurnAt(runStart) && isSelfContainedReply(lead, false))) {
       for (let i = 0; i < runStart; i++) this.pending[i] = { ...(this.pending[i] as SonioxToken), speaker: last };
       return;
     }
@@ -182,7 +196,7 @@ export class TokenAssembler {
     let start = n - 2;
     while (start > 0 && speakers[start - 1] === label) start--;
     if (start === 0 || !this.isTurnAt(start) || !this.isTurnAt(n - 1)) return false;
-    if (!joinText(this.pending.slice(start, n - 1)).match(LETTERS_OR_DIGITS)) return false;
+    if (!isSelfContainedReply(this.pending.slice(start, n - 1), true)) return false;
     this.closeSegment(events, start);
     this.closeSegment(events, n - 1 - start);
     return true;
@@ -200,7 +214,9 @@ export class TokenAssembler {
     if (last !== undefined && first !== undefined && last !== first) {
       let runStart = speakers.length - 1;
       while (runStart > 0 && speakers[runStart - 1] === last) runStart--;
-      if (runStart > 0 && this.isTurnAt(runStart) && joinText(this.pending.slice(runStart)).match(LETTERS_OR_DIGITS)) {
+      // At a close the punctuation that closes the segment is in the run ("We ship on · Friday."), so it proves
+      // nothing here: only a short answer counts.
+      if (runStart > 0 && this.isTurnAt(runStart) && isSelfContainedReply(this.pending.slice(runStart), false)) {
         this.closeSegment(events, runStart);
       }
     }
@@ -209,6 +225,7 @@ export class TokenAssembler {
 
   /** True if pending[index] starts a new word at least `turnGapMs` after the previous timed token ended. */
   private isTurnAt(index: number): boolean {
+    if (this.turnGapMs <= 0) return false;
     const token = this.pending[index];
     if (!token || !/^\s/u.test(token.text) || typeof token.start_ms !== 'number') return false;
     const before = lastDefined(this.pending.slice(0, index), 'end_ms');
@@ -291,6 +308,24 @@ export class TokenAssembler {
 /* ------------------------------------------------------------------ */
 /* Helpers (exported for tests)                                        */
 /* ------------------------------------------------------------------ */
+
+/**
+ * Whether a short run reads as a whole reply: at most MAX_SHORT_ANSWER_WORDS words that are all SHORT_ANSWERS
+ * ("Yes", "Oh no" does not count, "Okay, sure." does), or, when `sentenceEndCounts`, any run that ends with
+ * sentence punctuation (used in the middle of a segment, where that punctuation is the run's own).
+ */
+export function isSelfContainedReply(tokens: readonly SonioxToken[], sentenceEndCounts: boolean): boolean {
+  const text = joinText(tokens);
+  if (!text.match(LETTERS_OR_DIGITS)) return false;
+  if (sentenceEndCounts && SENTENCE_END.test(text)) return true;
+  const words = text
+    .split(/\s+/u)
+    .map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''))
+    .filter((w) => w.length > 0);
+  // Both lower-casings: Turkish "I" -> "ı" (HAYIR) and English "I" -> "i" (RIGHT).
+  const known = (w: string) => SHORT_ANSWERS.has(w.toLowerCase()) || SHORT_ANSWERS.has(w.toLocaleLowerCase('tr'));
+  return words.length > 0 && words.length <= MAX_SHORT_ANSWER_WORDS && words.every(known);
+}
 
 export function joinText(tokens: readonly SonioxToken[]): string {
   return tokens.map((t) => t.text).join('').trim();
