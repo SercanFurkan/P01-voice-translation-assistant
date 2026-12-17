@@ -2,6 +2,10 @@ import { describe, expect, it } from 'vitest';
 import type { MeetingNotes, ServerMessage, TranscriptSegment } from '@p01/shared';
 import type { PanelEvent, PanelPortMessage } from '../src/messages';
 import { PanelHub, type PortLike } from '../src/offscreen/hub';
+import { buildSpeakerViews, resolveSpeaker } from '../src/panel/speakers';
+import { TranscriptRow } from '../src/panel/TranscriptRow';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from '../src/panel/reducer';
 
 const S = (msg: unknown): PanelEvent => ({ kind: 'server', msg: msg as ServerMessage });
@@ -143,5 +147,70 @@ describe('PanelHub (fake ports)', () => {
     const p = new FakePort();
     hub.attach(p);
     expect(p.state().rows).toEqual([]);
+  });
+});
+
+const spk = (id: string, ordinal: number, over: Record<string, unknown> = {}) => ({
+  id, ordinal, label: `Speaker ${ordinal}`, displayName: null, origin: 'diarization', mergedInto: null, ...over,
+});
+
+describe('panel speakers', () => {
+  it('speakers.update replaces the list; finals and partials keep speakerId', () => {
+    let s = fold([
+      STARTED,
+      S({ type: 'speakers.update', sessionId: 's1', speakers: [spk('a', 1), spk('b', 2)] }),
+      S({ type: 'transcript.partial', segmentId: 'p', revision: 1, text: 'hi', language: 'en', startMs: 0, speakerId: 'b' }),
+      S({ type: 'transcript.final', segment: { ...seg('x', 0, 'Hello.'), speakerId: 'a' } }),
+    ]);
+    expect(s.rows.map((r) => [r.id, r.speakerId])).toEqual([['x', 'a'], ['p', 'b']]);
+    s = reducePanel(s, S({ type: 'speakers.update', sessionId: 's1', speakers: [spk('a', 1, { displayName: 'Hasan' })] }));
+    expect(s.speakers.map((x) => x.id)).toEqual(['a']);
+  });
+
+  it('snapshot carries speakers', () => {
+    const s = fold([S({ type: 'session.snapshot', sessionId: 's1', state: 'active', config: {}, segments: [{ ...seg('x', 0, 'Hi'), speakerId: 'a' }], partial: null, notes: null, liveNotes: null, finalNotes: [], downloads: {}, speakers: [spk('a', 1)] })]);
+    expect(s.speakers).toHaveLength(1);
+    expect(s.rows[0]!.speakerId).toBe('a');
+  });
+
+  it('a re-sent final with the same id updates the row instead of duplicating it', () => {
+    const s = fold([
+      STARTED,
+      S({ type: 'transcript.final', segment: seg('x', 0, 'Hello.') }),
+      S({ type: 'transcript.final', segment: { ...seg('x', 0, 'Hello.'), speakerId: 'a' } }),
+    ]);
+    expect(s.rows).toHaveLength(1);
+    expect(s.rows[0]!.speakerId).toBe('a');
+  });
+
+  it('resolves names: displayName, label fallback, merge chains, unknown ids', () => {
+    const list = [spk('a', 1, { displayName: 'Hasan' }), spk('b', 2, { mergedInto: 'a' }), spk('c', 3)] as never[];
+    const views = buildSpeakerViews(list);
+    expect(resolveSpeaker(views, 'a')).toEqual({ name: 'Hasan', colorIndex: 1 });
+    expect(resolveSpeaker(views, 'b')).toEqual({ name: 'Hasan', colorIndex: 1 });
+    expect(resolveSpeaker(views, 'c')).toEqual({ name: 'Konuşmacı 3', colorIndex: 3 });
+    expect(resolveSpeaker(views, 'zzz')).toBeNull();
+    expect(resolveSpeaker(views, undefined)).toBeNull();
+  });
+
+  it('renders the name with a colour dot, or nothing without a speaker', () => {
+    const row = fold([STARTED, S({ type: 'transcript.final', segment: seg('x', 0, 'Hello.') })]).rows[0]!;
+    const html = renderToStaticMarkup(createElement(TranscriptRow, { row, speaker: { name: 'Hasan', colorIndex: 2 } }));
+    expect(html).toContain('Hasan');
+    expect(html).toContain('spk-dot spk-2');
+    expect(renderToStaticMarkup(createElement(TranscriptRow, { row, speaker: null }))).not.toContain('spk');
+  });
+
+  it('channel speakers keep the server label', () => {
+    const views = buildSpeakerViews([spk('m', 1, { origin: 'channel', label: 'Me' })] as never[]);
+    expect(resolveSpeaker(views, 'm')?.name).toBe('Me');
+  });
+
+  it('ignores translations into a language other than the session target', () => {
+    let s = fold([STARTED, S({ type: 'transcript.final', segment: seg('a', 0, 'Merhaba.') })]);
+    s = reducePanel(s, S({ type: 'translation.final', segmentId: 'a', language: 'de', text: 'Hallo.', translationMs: 1, pipelineMs: 2 }));
+    expect(s.rows[0]!.translation?.text).toBeNull();
+    s = reducePanel(s, S({ type: 'translation.final', segmentId: 'a', language: 'en', text: 'Hello.', translationMs: 1, pipelineMs: 2 }));
+    expect(s.rows[0]!.translation?.text).toBe('Hello.');
   });
 });

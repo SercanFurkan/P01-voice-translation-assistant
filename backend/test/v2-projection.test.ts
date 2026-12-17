@@ -245,6 +245,17 @@ describe('toV2', () => {
     },
   );
 
+  it('strips NotesInfo.speakerPass (v3 only, §17.13) from session.ended, notes.status and the snapshot', () => {
+    const variants = [{ language: 'tr' as const, origin: 'generated' as const, status: 'pending' as const, error: null }];
+    const status = toV2({ type: 'notes.status', sessionId: 's', notes: { variants, speakerPass: 'running' } });
+    expect(status).toEqual({ type: 'notes.status', sessionId: 's', notes: { variants } });
+    for (const m of v2Messages.filter((f) => f.type === 'session.ended' || f.type === 'session.snapshot')) {
+      const withPass = structuredClone(m) as typeof m & { notes: { speakerPass?: 'running' } };
+      withPass.notes.speakerPass = 'running';
+      expect(JSON.stringify(toV2(withPass))).not.toContain('speakerPass');
+    }
+  });
+
   it('drops speakers.update', () => {
     const update: SpeakersUpdateMessage = {
       type: 'speakers.update',

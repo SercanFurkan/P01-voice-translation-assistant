@@ -152,7 +152,7 @@ describe('MIN_SPEAKER_AUDIO_MS: a new label needs 1500 ms of final audio before 
     h.session.dispose();
   });
 
-  it('a label that keeps talking is allocated at the crossing final; earlier finals stay without an id', async () => {
+  it('a label that keeps talking is allocated at the crossing final; earlier finals are backfilled first', async () => {
     const h = await diarized();
     const order = trace(h);
     h.stt.current.final('Bir.', 'tr', 0, 700, '2');
@@ -161,9 +161,20 @@ describe('MIN_SPEAKER_AUDIO_MS: a new label needs 1500 ms of final audio before 
     expect(MIN_SPEAKER_AUDIO_MS).toBe(1500);
     order.length = 0;
     h.stt.current.final('Uc.', 'tr', 1400, 2100, '2'); // 700 + 700 + 700 = 2100 >= 1500
-    expect(order).toEqual(['store:writeSpeakers', 'send:speakers.update', 'send:transcript.final', 'store:appendSegment']);
+    // speakers.update -> the two earlier finals again (backfilled) -> the allocating final (§17.3).
+    expect(order).toEqual([
+      'store:writeSpeakers', 'send:speakers.update',
+      'send:transcript.final', 'store:appendSegment',
+      'send:transcript.final', 'store:appendSegment',
+      'send:transcript.final', 'store:appendSegment',
+    ]);
     h.stt.current.final('Dort.', 'tr', 2100, 2300, '2');
-    expect(finalsOf(h).map((s) => s.speakerId)).toEqual([undefined, undefined, 'spk-1', 'spk-1']);
+    expect(finalsOf(h).map((s) => [s.id, s.speakerId])).toEqual([
+      ['seg-000001', undefined], ['seg-000002', undefined],
+      ['seg-000001', 'spk-1'], ['seg-000002', 'spk-1'],
+      ['seg-000003', 'spk-1'], ['seg-000004', 'spk-1'],
+    ]);
+    expect(h.session.segments.map((s) => s.speakerId)).toEqual(['spk-1', 'spk-1', 'spk-1', 'spk-1']);
     h.session.dispose();
   });
 

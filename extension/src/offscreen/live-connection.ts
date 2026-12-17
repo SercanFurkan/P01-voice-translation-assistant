@@ -1,8 +1,10 @@
+import type { MeetClientMessage } from '../meet/contract';
 import {
   AUDIO_FORMAT,
-  PROTOCOL_VERSION,
+  LATEST_PROTOCOL_VERSION,
   type ClientMessage,
-  type ServerMessage,
+  type ProtocolVersion,
+  type ServerMessageV3,
   type SessionConfigInput,
 } from '@p01/shared';
 
@@ -30,7 +32,7 @@ export interface Timers {
   now(): number;
 }
 
-const realTimers: Timers = {
+export const realTimers: Timers = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   setInterval: (fn, ms) => setInterval(fn, ms),
@@ -51,10 +53,14 @@ export interface LiveConnectionOptions {
   token: string;
   config: SessionConfigInput;
   createSocket: SocketFactory;
-  onMessage: (msg: ServerMessage) => void;
+  onMessage: (msg: ServerMessageV3) => void;
   onPhase: (phase: ConnectionPhase) => void;
   /** Frames dropped because the offline buffer was full. */
   onDropped?: (count: number) => void;
+  /** The session is live on a socket (after session.started or session.snapshot, also after a resume). */
+  onActive?: () => void;
+  /** The socket that carried the session closed (a reconnect follows unless the meeting is over). */
+  onLost?: () => void;
   timers?: Timers;
 }
 
@@ -67,6 +73,7 @@ export class LiveConnection {
   private phase: ConnectionPhase = 'connecting';
   private sessionId: string | null = null;
   private resumeToken: string | null = null;
+  private version: ProtocolVersion = LATEST_PROTOCOL_VERSION;
   private active = false;
   private endRequested = false;
   private buffer: ArrayBuffer[] = [];
@@ -106,6 +113,16 @@ export class LiveConnection {
     }
   }
 
+  /**
+   * Sends a Meet speaker message (protocol v3 only; a v2 fallback never sends it). false = not sent.
+   * The caller decides whether it may be sent at all (server feature gate); this only checks the transport.
+   */
+  sendMeet(msg: MeetClientMessage): boolean {
+    if (this.version < 3 || !this.active || this.socket?.readyState !== OPEN) return false;
+    this.socket.send(JSON.stringify(msg));
+    return true;
+  }
+
   /** User pressed Stop (or left the meeting). The socket stays open for the final notes. */
   end(): void {
     if (this.endRequested || this.phase === 'ended' || this.phase === 'failed') return;
@@ -130,17 +147,17 @@ export class LiveConnection {
       // Tokens never go in the URL: first frame is auth (§14.5).
       this.send({ type: 'auth', token: this.opts.token });
       if (this.sessionId && this.resumeToken) {
-        this.send({ type: 'session.resume', protocolVersion: PROTOCOL_VERSION, sessionId: this.sessionId, resumeToken: this.resumeToken });
+        this.send({ type: 'session.resume', protocolVersion: this.version, sessionId: this.sessionId, resumeToken: this.resumeToken });
       } else {
-        this.send({ type: 'session.start', protocolVersion: PROTOCOL_VERSION, config: this.opts.config, audio: { ...AUDIO_FORMAT } });
+        this.send({ type: 'session.start', protocolVersion: this.version, config: this.opts.config, audio: { ...AUDIO_FORMAT } });
       }
       this.pingTimer = this.timers.setInterval(() => this.send({ type: 'ping', t: this.timers.now() }), PING_INTERVAL_MS);
     };
     s.onmessage = (ev) => {
       if (typeof ev.data !== 'string') return;
-      let msg: ServerMessage;
+      let msg: ServerMessageV3;
       try {
-        msg = JSON.parse(ev.data) as ServerMessage;
+        msg = JSON.parse(ev.data) as ServerMessageV3;
       } catch {
         return;
       }
@@ -152,7 +169,7 @@ export class LiveConnection {
     };
   }
 
-  private onServerMessage(msg: ServerMessage): void {
+  private onServerMessage(msg: ServerMessageV3): void {
     switch (msg.type) {
       case 'session.started':
         this.sessionId = msg.sessionId;
@@ -169,6 +186,11 @@ export class LiveConnection {
         this.setPhase('ended');
         break;
       case 'error':
+        // A v2-only server refuses v3: retry the same start/resume on a fresh socket speaking v2 (not shown to anyone).
+        if (msg.fatal && msg.error.code === 'UNSUPPORTED_PROTOCOL_VERSION' && this.version > 2 && !this.active) {
+          this.fallBackToV2();
+          return;
+        }
         if (msg.fatal) {
           this.active = false;
           this.setPhase('failed');
@@ -179,6 +201,19 @@ export class LiveConnection {
         break;
     }
     this.opts.onMessage(msg);
+  }
+
+  private fallBackToV2(): void {
+    const old = this.socket;
+    this.version = 2;
+    if (this.pingTimer !== null) this.timers.clearInterval(this.pingTimer);
+    this.pingTimer = null;
+    if (old) {
+      old.onclose = null;
+      old.onmessage = null;
+      old.close(1000, 'retry with protocol 2');
+    }
+    this.open();
   }
 
   private becomeActive(): void {
@@ -194,11 +229,14 @@ export class LiveConnection {
     const pending = this.buffer;
     this.buffer = [];
     for (const f of pending) this.socket?.send(f);
+    this.opts.onActive?.();
   }
 
   private onSocketClosed(s: SocketLike): void {
     if (s !== this.socket) return;
+    const wasActive = this.active;
     this.active = false;
+    if (wasActive) this.opts.onLost?.();
     if (this.pingTimer !== null) this.timers.clearInterval(this.pingTimer);
     this.pingTimer = null;
     if (this.phase === 'ended' || this.phase === 'failed') return;

@@ -492,6 +492,9 @@ Re-measure on a longer recording before relying on either number.
 
 With diarization off, every notes request is byte-identical to today, so the cost does not change.
 
+### 7.4b Auto names from self-introductions
+Rule-based detector ("my name is X", "benim adım X"; `AUTO_SPEAKER_NAMES`, default true) names a speaker live; a manual name always wins, two voices in one cluster show "A / B". No LLM, no new dependency (ARCHITECTURE §17.12).
+
 ### 7.5 Risks
 | Risk | Mitigation |
 |---|---|
@@ -500,6 +503,56 @@ With diarization off, every notes request is byte-identical to today, so the cos
 | A model rejects the flag | If the session's first stream fails with `STT_BAD_REQUEST` before any final, it reopens once without diarization, silently for clients; the meeting continues unattributed |
 | Personal data: display names of people who did not install the app | Names stay in `speakers.json` with the session, never logged at `info`, deleted with the session (#6); consent flow is #3 |
 | Unchanged web app and future v3 changes | It stays on v2 (D1); the server strips by whitelist |
+
+### 7.6 First real test (2026-12-17, 6 speakers, tab + mic, `stt-rt-v6`): changes
+One line per change; evidence and the open provider-side issues are in the speech report of that day.
+- **Backfill of pending labels** (backend, ARCHITECTURE §17.5, D11): the earlier finals of a label that reaches 1500 ms
+  get its speaker and are re-sent (v3 only). Both null-speaker finals of the test were a new speaker's first line.
+- **Short replies after a pause** (speech assembler, ARCHITECTURE §17.4, D10): a < 500 ms run of another speaker is a
+  turn, not a flip, only if it starts after a ≥ 650 ms pause AND is a self-contained reply (a short answer such as
+  yes/no/right/okay/sure/mhm/evet/hayır/tamam/peki, ≤ 3 words; in the middle of a segment also a run with its own
+  sentence end, and then a pause after it too). Ordinary words after a pause stay in the sentence ("I think · maybe ·
+  we should ship.", "We ship on · Friday."), so fragments are not translated alone. `STT_TURN_GAP_MS` (default 650,
+  `0`/`off` = old behaviour) turns it off without a rebuild.
+- **Soniox endpoint options, opt-in** (speech env): `STT_ENDPOINT_SENSITIVITY` (-1..1 → `endpoint_sensitivity`) and
+  `STT_ENDPOINT_LATENCY_LEVEL` (0..3 → `endpoint_latency_adjustment_level`), both documented in the WebSocket API
+  reference (supported by `stt-rt-v5`/`v6`). Unset by default, so the start message is byte-identical. Negative
+  sensitivity = fewer endpoints = better diarization (docs: endpointing lowers diarization accuracy) but later finals;
+  positive / higher level = the opposite. Not tuned without a real A/B run.
+- **Not done, by the docs:** Soniox has no number-of-speakers / min-max speakers option (diarization concept page and API
+  reference list only `enable_speaker_diarization`). Mid-utterance manual `finalize` to cut latency is not used: the
+  docs say to finalize only after ≈ 200 ms of silence and that it "can significantly reduce diarization accuracy".
+
+### 7.7 Post-meeting speaker pass with Soniox async (2026-12-17, user-approved)
+- **Why.** The first real test showed real-time diarization undercounting (6 → 4) and mixing voices. Soniox states
+  that real-time attribution is less accurate than async and that endpointing (which our ≤ 3 s budget needs) lowers it
+  further (§7.1). The notes are produced after the meeting, so they can wait for a second, better attribution of the
+  whole recording without touching live latency. No number-of-speakers option exists to tune instead (§7.6).
+- **What.** At "End meeting" the session audio goes to `stt-async-v6` with `enable_speaker_diarization`; segments are
+  re-attributed by time overlap before the final notes are generated (ARCHITECTURE §17.13). Live speaker ids are
+  reused one to one so manual names survive; any failure or timeout keeps the live attribution.
+- **Cost.** Async is **$0.10 per audio hour**, diarization included ([pricing](https://soniox.com/pricing), checked
+  2026-12-17). A 1-hour meeting: live $0.12 + pass $0.10 → STT ≈ $0.22 (meeting total ≈ $0.39 → ≈ $0.49). Recorded in
+  the usage ledger as cost only (`stt-async-v6` in `prices.ts`); free in mock mode (no pass).
+- **Privacy.** Audio is now kept **temporarily**: a local temp file (`DATA_DIR/tmp-audio`, 0600, never served or
+  committed) deleted when the pass ends, plus the uploaded copy at Soniox, deleted by us right after (Soniox otherwise
+  removes files after 30 days). `POST_DIARIZATION=false` keeps no audio at all. The consent notice was updated to say
+  so (new version, old one still accepted).
+- **Limits.** File ≤ 300 min (Soniox); we cap at `POST_DIARIZATION_MAX_MINUTES` = 180. Upload is raw 16-bit PCM in a
+  WAV container (≈ 115 MB per hour); compressing (FLAC/Opus) would need a dependency and is left for later.
+- **No new dependency** (Node `fetch`, `FormData`, `fs.openAsBlob`).
+- Sources: [async transcription](https://docs.soniox.com/stt/async/async-transcription) ·
+  [create transcription](https://docs.soniox.com/api-reference/stt/transcriptions/create_transcription) ·
+  [upload file](https://docs.soniox.com/api-reference/stt/files/upload_file) ·
+  [get transcript](https://docs.soniox.com/api-reference/stt/transcriptions/get_transcription_transcript) ·
+  [delete file](https://docs.soniox.com/api-reference/stt/files/delete_file) ·
+  [limits](https://docs.soniox.com/stt/async/limits-and-quotas) · [models](https://docs.soniox.com/stt/models) ·
+  [pricing](https://soniox.com/pricing).
+
+### 7.8 Meeting page speakers beat voice separation (2026-12-17, user-approved)
+- The meeting page knows who is speaking and their names; when exactly one participant covers ≥ 60 % of a segment it
+  wins over diarization, otherwise diarization stays (fail-safe, no cost). Raw events stay in memory only (no
+  `meeting-events.jsonl`), names are never logged; no new dependency (ARCHITECTURE §16.5).
 
 ---
 

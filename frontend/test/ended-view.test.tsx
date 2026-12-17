@@ -15,6 +15,7 @@ import {
   pendingInfo,
   readyInfo,
   segment,
+  speaker,
   sessionConfig,
   startedMessage,
 } from './fixtures';
@@ -348,6 +349,33 @@ describe('Ended view after a live meeting', () => {
     act(() => socket.receive({ type: 'notes.ready', sessionId: 's1', notes }));
     act(() => socket.receive({ type: 'notes.status', sessionId: 's1', notes: readyInfo }));
     expect(await screen.findByText('Lansman planı')).toBeTruthy();
+  });
+
+  it('shows the speaker pass while it runs, then the normal notes status, and takes re-sent speakers', async () => {
+    const { socket } = await endLive();
+    const ended = {
+      type: 'session.ended' as const,
+      sessionId: 's1',
+      endedAt: '2026-11-20T14:30:00.000Z',
+      durationMs: 65_000,
+      segmentCount: 1,
+      reason: 'user' as const,
+      downloads,
+    };
+    act(() => socket.receive({ ...ended, notes: { ...pendingInfo, speakerPass: 'running' } }));
+    expect(await screen.findByText('Correcting speakers...')).toBeTruthy();
+    expect(screen.queryByText('Writing your notes...')).toBeNull();
+
+    // The pass re-sends a sentence with its corrected speaker: the same row is replaced.
+    act(() => socket.receive({ type: 'speakers.update', sessionId: 's1', speakers: [speaker(1, { displayName: 'Rita' }), speaker(2, { displayName: 'Jason' })] } as never));
+    act(() => socket.receive({ type: 'transcript.final', segment: segment(0, { text: 'Selam', speakerId: 'spk-2' }) }));
+    const details = screen.getByText('Meeting transcript').closest('details')!;
+    expect(within(details).getAllByText('Selam')).toHaveLength(1);
+    expect(within(details).getByText('Jason')).toBeTruthy();
+
+    act(() => socket.receive({ type: 'notes.status', sessionId: 's1', notes: pendingInfo }));
+    expect(screen.queryByText('Correcting speakers...')).toBeNull();
+    expect(screen.getByText('Writing your notes...')).toBeTruthy();
   });
 
   it('an interrupted meeting says so and keeps the new-meeting way out', async () => {

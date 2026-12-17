@@ -30,6 +30,7 @@ export function registerConfigRoute(router: Router): void {
         translatePartials: app.config.translatePartials,
         liveNotes: app.config.liveNotes,
         diarization: app.config.diarization,
+        platformSpeakers: true,
       },
       limits: {
         maxSessionMinutes: app.config.maxSessionMinutes,

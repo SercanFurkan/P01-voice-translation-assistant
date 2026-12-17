@@ -469,7 +469,7 @@ data/sessions/<sessionId>/
 ```
 → v2: `summary.json`/`summary.md` are no longer written; `notes.json`/`notes.md` replace them, and old files are read-only (§12.7).
 → v3: `speakers.json` (atomic write) and an optional `speakerId` in segment events (§17.5); folders without it load unchanged.
-Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
+Audio is **never** stored (→ §17.13: with the post-meeting speaker pass the session PCM is kept in `DATA_DIR/tmp-audio/` until the pass is over, then deleted). No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
 → #6 (§20): with `STORAGE_BACKEND=db` (default) meetings are stored in SQLite and nothing is written here; existing
 folders are imported once (read only) and removed only when the meeting is deleted. This layout stays for `files` mode (one release).
 
@@ -1556,9 +1556,12 @@ negotiation from issue #4, which does not exist yet. Phase D (calendar) is split
 Update: issue #4 has landed. Protocol v3 (negotiation, `speakers.update`, the speaker registry and the speaker REST
 routes) is now available, see §17; wiring the name mapper and the `meeting.*` messages to it is still open here.
 
+Update 2026-12-17: **phase A server side done** (§16.5): `meeting.participants` / `meeting.speaking` (v3), guards,
+per-segment attribution to meeting participants, the name mapper wired, the post-meeting pass keeps platform speakers.
+
 ### 16.1 Recording notice and consent (phase C, done)
 
-- Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-02.1`), Turkish and English; other
+- Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-17.1`; `2026-12-02.1` still accepted, its "no audio is kept" sentence became untrue with §17.13), Turkish and English; other
   languages fall back to English. `GET /api/consent/notice?lang=<code>` → `{version, language, text}`. A text change is
   a new version; `ACCEPTED_NOTICE_VERSIONS` lists the versions still accepted. Legal review of the wording is pending.
 - Extension: before Start, the side panel shows the notice, a **"Bildirimi panoya kopyala"** button (clipboard only, no
@@ -1585,11 +1588,56 @@ intervals (shifted back by `SPEAKER_NAME_OFFSET_MS`, default 500 ms); propose a 
 share wins; manual names never change; the "You" tile and the mic-dominant speaker get the account user's name.
 Calling it every 10 finals and at the end, and emitting `speakers.update`, comes with #4's speaker model.
 
+Wired 2026-12-17 (§16.5): the session runs it every 10 finals (`NAME_MAPPER_EVERY`) and once at the end.
+
 ### 16.4 Still open on #3
 
-Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
-`meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
-participant names with the session (#6 → §20.11 deletes the speakers rows and the whole session folder).
+Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages; Meet
+done on the extension side, Teams/Zoom web in progress). `meeting-events.jsonl` is **not** written (decision: the raw
+event stream is kept in memory only, §16.5). Participant names reach disk only as speaker names, deleted with the
+session (#6 → §20.11 deletes the speakers rows and the whole session folder).
+
+### 16.5 Meeting platform speakers, server side (phase A, done 2026-12-17)
+
+The extension reads who the meeting page shows as speaking and the display names (Meet now; Teams web, Zoom web next)
+and streams them; it only does so when `GET /api/config` returns `features.platformSpeakers: true`.
+
+**Contract** (v3 client → server only; a v2 socket gets the non-fatal `INVALID_MESSAGE` "Unknown message type."; source
+of truth on the client side: `extension/src/meet/contract.ts`; types in `shared/src/protocol.ts`):
+
+| Message | Fields | Limits / guard (`backend/src/ws/meeting-guards.ts`) |
+|---|---|---|
+| `meeting.participants` | `platform: 'meet'\|'teams'\|'zoom'`, `at` (session audio ms), `participants: [{pid, name, isSelf}]` | full replace; ≤ 50 participants; `pid` 1–128 chars after stripping invisibles (a repeated pid: last wins); `name` string, Cc/Cf (control, bidi, zero-width) stripped, whitespace collapsed, cut to 60 code points, then the speaker-name rules (`normalizeSpeakerName`), unusable → `''`; `isSelf` boolean; `0 ≤ at ≤ 24 h` |
+| `meeting.speaking` | `platform`, `events: [{pid, speaking, at}]` | 1–100 edges; `speaking` boolean; `0 ≤ at ≤ 24 h` |
+
+Bad shape → non-fatal `INVALID_MESSAGE` (the message never echoes a name). Rate limit per connection: 20 meeting
+messages per second (the extension sends ≤ ~4/s); beyond, messages are dropped and one non-fatal `RATE_LIMITED` error
+is sent per window. Without a session (or after the end) the messages are ignored, like `audio.levels`.
+
+**State** (`backend/src/speakers/platform-timeline.ts`, per session, memory only): the roster (pid → sanitized name,
+isSelf) and speaking intervals per pid on the session timeline (open interval = still speaking; a participant who
+leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals). Never persisted, never logged; names
+only reach disk as speaker display names (deleted with the session).
+
+**Attribution** (`Session.onSttFinal`, before diarization): shift the intervals back by `SPEAKER_NAME_OFFSET_MS`
+(500 ms, the page's indicator lag) and find the participants covering ≥ 60 % of the segment `[startMs, endMs]`. Exactly
+one → the segment goes to that participant's speaker (registry `platformSpeaker(pid, name)`: created on first use,
+`origin`/`baseOrigin` = `platform`, announced with `speakers.update` **before** the `transcript.final`, ordering rule of
+§17). None or several (overlapping talk, silence on the page, late join before the roster) → the diarization speaker
+exactly as before. Names: the page name; the own tile (`isSelf`, or a "You"/"Sen" tile) gets the account user's name and
+`isLocalUser`; no account name → unnamed. Roster renames follow via `autoName(…, 'platform')`; a manual name always
+wins, and resetting it (`PATCH` with `null`) returns to the page name. **Fail-safe:** without meeting messages nothing
+changes (same segments, same speakers).
+
+**Name mapper** (§16.3) for the diarization speakers the per-segment attribution did not cover: live every 10 finals
+(names only, `speakers.update`), and once at the end before the final notes, where a diarization speaker whose
+proposed name is a participant's (by the page name, even if the user renamed that participant's speaker) is merged
+into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed.
+
+**Post-meeting pass (§17.13).** Platform speakers are fixed: their segments are never re-labelled and they are never
+merged away. Their segments only serve as evidence: an async cluster with ≥ 60 % and ≥ 3 s of its audio inside one
+platform speaker's segments *is* that person and takes the platform speaker's id, so that person's remaining
+(diarization) segments join them. Ordering at the end: speaker pass → name mapper → final notes.
 
 ---
 
@@ -1803,7 +1851,7 @@ optional or new; `ProtocolVersion` only widens).
 | `session.started` | s→c | | `config.diarization` set (v3) |
 | `speakers.update` | s→c | A speaker is created, renamed, merged, auto-named or marked local | Full replace. Not sent while the list is empty |
 | `transcript.partial` | s→c | | `speakerId` only if the raw label is already bound in the current stream (partials never create speakers; deviation D7). May change between revisions (unstable labels) |
-| `transcript.final` | s→c | | `segment.speakerId` when diarization (or the channel hint) gives one. A new diarization label has no `speakerId` until it has 1500 ms of final audio (§17.5) |
+| `transcript.final` | s→c | | `segment.speakerId` when diarization (or the channel hint) gives one. A new diarization label has no `speakerId` until it has 1500 ms of final audio (§17.5). When it gets one, its earlier finals are **re-sent** as `transcript.final` with the same `segment.id` and the new `speakerId` (backfill, v3 sockets only; v2 never sees them). Clients upsert by id and keep a translation that is further along |
 | `session.snapshot` | s→c | Resume | `speakers` = full list. Self-contained: every id referenced in segments, partial and notes is in it |
 | `notes.live` / `notes.ready` | s→c | | May carry `ownerSpeakerId` / `speakerIds` (possibly ids that were merged since) |
 | `audio.levels` | c→s | Optional, every 0.5–1 s | §17.7. Never stored, never logged |
@@ -1841,6 +1889,16 @@ needs them, and the eval measures the cost in accuracy.
 - **Short flips:** at any close (`<end>`, `<fin>`, sentence punctuation, long comma, 15 s hard cut, speaker split,
   flush), runs shorter than 500 ms are **not** split off; they stay in the segment, inside or at its end (deviation
   D10: one rule, deterministic; the eval reports how often segments mix speakers).
+- **Short replies after a pause (2026-12-17, first real test).** A run shorter than 500 ms is still a real turn when
+  it starts a new word (leading space) at least `DEFAULT_TURN_GAP_MS` = **650 ms** after the previous token ended
+  **and** is a self-contained reply (`isSelfContainedReply`): at most 3 words that are all short answers
+  (`SHORT_ANSWERS`: yes, no, right, okay, sure, mhm, evet, hayır, tamam, peki, …). Such a run (a) is never absorbed as
+  a "leading short run", (b) is closed as its own segment when it is the last run of a closing segment, and (c) is
+  closed as its own segment in the middle of one when there is also a ≥ 650 ms pause after it ("… a bike" · "yes" ·
+  "really?"); in case (c) a run that ends with its own sentence punctuation counts too. At a close the closing
+  punctuation proves nothing ("We ship on · Friday." stays one segment). Ordinary words after a pause stay in the
+  sentence ("I think · maybe · we should ship."). Env `STT_TURN_GAP_MS` (speech env → provider → stream → assembler;
+  `0`/`off` = disabled = the rules above only).
 - `SttFinalEvent.speaker` = **majority speaker** of the segment by token audio duration (`end_ms − start_ms`; ties →
   first seen). Absent when no token has a speaker.
 - `SttPartialEvent.speaker` = majority speaker of the open tokens (pending finals + non-final tail). Absent if none.
@@ -1914,8 +1972,14 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
 - **Speaker allocation threshold.** A new provider label gets no SpeakerId until the finals carrying it in the same
   stream sum to at least `MIN_SPEAKER_AUDIO_MS` = **1500 ms** of audio (`endMs - startMs`). Earlier finals of that label
   have no `speakerId` and partials never show it. On the final that crosses the threshold the speaker is allocated,
-  `speakers.update` is sent before that final, and the id is attached from that final on. Earlier finals are never
-  rewritten. The accumulation is per stream and label and is not persisted (in memory in the registry). The registry
+  `speakers.update` is sent before that final, and the id is attached from that final on. **Backfill (2026-12-17):**
+  the earlier finals of that label in the same stream get the id too (they are usually the new speaker's first
+  words, e.g. "Hi, I'm ..."). The session remembers them in memory (`backend/src/session/pending-speaker-backfill.ts`:
+  at most 64 finals in total, only finals that ended ≤ 120 s before the allocating final, on the session timeline shared by all streams). Order, in
+  the same synchronous handler: `speakers.update` → each earlier final updated in memory, upserted in the store and
+  re-sent as `transcript.final` (same id, v3 sockets only) → the allocating final. A label that never reaches the
+  threshold keeps no speaker and its entries expire. Every segment that gets a diarization speaker (new or backfilled)
+  goes through one hook, `Session.segmentAttributed(segment, 'final' | 'backfill')`. The accumulation is per stream and label and is not persisted (in memory in the registry). The registry
   tracks at most 1000 pending labels. While that map is full, a new label that is not tracked yet is not stored, so its
   finals below 1500 ms never add up and it gets no speaker from them. A single final of at least 1500 ms still
   allocates the speaker, because the check uses that final's own audio before the map is consulted. Labels already
@@ -2036,7 +2100,8 @@ No display name ever appears in an error message.
   `mergedInto === f` is re-pointed to `R` (chains stay flat: A→B then B→C ⇒ A→C). If `R.displayName` is null, `R`
   takes the first non-null `displayName` among `from` (request order) together with its origin. `isLocalUser` is
   OR-ed into `R`. There is no un-merge.
-- Segments are never rewritten: merges resolve on read.
+- Segments are never rewritten by merges or renames: merges resolve on read. (The only rewrite is the one-time
+  speakerId backfill of a pending label above.)
 - **Side effects, in order:** registry change → `speakers.json` written (awaited) → `speakers.update` pushed to the
   session's v3 socket → if the session has ended: `transcript.md`, `transcript.txt` and `notes.md` re-rendered and
   written (awaited) → response. Notes are never regenerated automatically (the user can `POST /notes`). A failed write
@@ -2196,8 +2261,8 @@ The result decides `DIARIZATION` (rule in DECISIONS §7.2). Flipping the default
 | D7 | Partials carry the current speaker | Only already-known speakers; partials never create one | Unstable real-time labels would create phantom speakers |
 | D8 | `speakerRefs` on keyPoints/decisions | Also on openQuestions | One `NoteItem` shape; harmless |
 | D9 | 3 labelled recordings at 1000 and 2000 | 1–N recordings (minimum one 2–5 min, 2–3 speakers), plus an `off@1000` baseline, `--yes` required | User instruction (short eval, approval); the baseline shows what diarization costs in latency |
-| D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment; also a short leading run is absorbed into the following run | One deterministic rule; the eval's "mixed" metric shows if it hurts |
-| D11 | Every labelled final gets a speaker | A new label gets a speaker only once the finals carrying it sum to ≥ 1500 ms (`MIN_SPEAKER_AUDIO_MS`); earlier finals have none (§17.5) | Real-time labels are unstable; a 250 ms stray label would create a permanent phantom speaker (same reason as D7) |
+| D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment; also a short leading run is absorbed into the following run. Since 2026-12-17 not when the short run is a short answer after a ≥ 650 ms pause (`STT_TURN_GAP_MS`, §17.4) | One deterministic rule; the eval's "mixed" metric shows if it hurts. The pause exception keeps short replies in fast exchanges that the provider did label |
+| D11 | Every labelled final gets a speaker | A new label gets a speaker only once the finals carrying it sum to ≥ 1500 ms (`MIN_SPEAKER_AUDIO_MS`); earlier finals of that label (same stream, ≤ 120 s, ≤ 64) are backfilled and re-sent to v3 sockets when it is allocated (§17.5, since 2026-12-17) | Real-time labels are unstable; a 250 ms stray label would create a permanent phantom speaker (same reason as D7). Without the backfill a new speaker's first line stayed unattributed (first real test) |
 
 ### 17.11 Speech ↔ backend interface (summary of §17.2, §17.4, §17.5)
 Speech and backend build in parallel against exactly these points. Nothing else crosses the package boundary.
@@ -2216,6 +2281,110 @@ Speech and backend build in parallel against exactly these points. Nothing else 
 
 `DIARIZATION` is read by the **backend** config only (speech never reads it). Display names cross the boundary only
 inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.
+
+### 17.12 Automatic names from self-introductions
+
+- `AUTO_SPEAKER_NAMES` (default `true`; needs diarization). Each final segment that has a `speakerId` goes through
+  `detectSelfIntroduction(text, language)` (`backend/src/speakers/self-intro.ts`: pure, deterministic, English and
+  Turkish, high precision; no LLM, no cost). Entry point in the session: `Session.onSegmentSpeakerAssigned(segment)`;
+  it is called from the `segmentAttributed` hook (new finals and backfilled finals alike), i.e. after the segment was sent with its `speakerId`, so a fresh final goes `speakers.update` (new speaker) -> `transcript.final` -> `speakers.update` (name).
+- Applying (`SpeakerRegistry.selfIntroName`, resolved through merges): a speaker with no name and origin `diarization`
+  gets `displayName = name` and `nameSource: 'self-intro'` (additive `Speaker` field). The origin is NOT set to
+  `manual`, so a later manual rename always wins; a manual, platform or channel name is never touched. Channel speakers
+  ("Me"/"Others") are never renamed. Persist and `speakers.update` as for any automatic change; an ended session
+  re-renders like a rename, and `notesStale` follows the revision.
+- Conflict: a second, different introduction on an automatically named speaker (the provider merged two voices) gives
+  `"Rita / Sue Carpenter"` (max two names, 60 characters); the same name again is a no-op. A manual rename or a reset
+  clears `nameSource`.
+- Names are never logged at info. Not used: `name-mapper.ts` (LLM-free rule is simpler and instant).
+
+### 17.13 Post-meeting speaker pass (re-diarization at "End meeting", 2026-12-17)
+Why: real-time diarization undercounts and mixes speakers (first real test: 6 people → 4 labels, "Rita" and "Sue
+Carpenter" on one label). Soniox file (async) transcription diarizes with the whole recording as context and is more
+accurate; the end-of-meeting notes (who decided what, who owns which task) are the product's main value. DECISIONS §7.7.
+
+**Switch.** `POST_DIARIZATION` (default = `DIARIZATION`; `false` disables everything incl. audio retention). The pass
+runs only when the session's effective `config.diarization` is true **and** `SpeechServices.postDiarizer` exists,
+which `createSpeechServices` sets only with a real `SONIOX_API_KEY` and `MOCK_MODE` off. Mock mode keeps no audio.
+A v3 per-session diarization override alone does not enable it unless `POST_DIARIZATION=true`. A session whose consent
+was given with the old notice `2026-12-02.1` (it told participants that no audio is kept) keeps no audio and gets no
+pass (`noticeAllowsTempAudio`, `backend/src/consent/notices.ts`).
+
+**Audio retention** (`backend/src/session/audio-retention.ts`).
+- `Session.writeAudio` appends every accepted PCM frame (the same bytes, in the same order, that the `SttSupervisor`
+  buffers) to `DATA_DIR/tmp-audio/<sessionId>.pcm` (mode 0600, raw s16le 16 kHz mono). The session timeline *is*
+  this byte stream (§9.2: stream offsets and replays are positions in the received audio; a reconnect gap is audio
+  received while no stream was open, still in the file; a detached client sends nothing). So file offset / 32 =
+  session ms and async token times map to segments without a table. A failed write ends the recording (the file is
+  deleted, the pass is skipped) instead of leaving a hole.
+- Cap `POST_DIARIZATION_MAX_MINUTES` (180, ≤ 300 = Soniox file limit): past it the file is deleted at once and the
+  live speakers stay.
+- Deleted as early as possible: as soon as the upload succeeded (`onUploaded` callback of `PostDiarizer.diarize`,
+  i.e. right after `POST /v1/files`), on timeout or abort (`dispose`) without waiting for the provider cleanup, after
+  the provider call settled (error paths), when the meeting ends without a pass (empty meeting, server shutdown), on
+  `dispose` (meeting deleted, start failed, eviction), when the first stream falls back to no diarization, if ending
+  fails unexpectedly, and by the meeting deletion flow (`meetings/deletion.ts`, step `temp_audio`). At startup every
+  `.pcm` is deleted (one process; no session runs yet); afterwards every 6 h the ones older than 24 h. Never served
+  over HTTP; `DATA_DIR` is gitignored.
+
+**Flow** (`Session.doEnd` → `runSpeakerPass`).
+1. Drain as before (§9.3). `notes.prepareEnd()` → variants `pending`; if the pass runs, `NotesInfo.speakerPass =
+   'running'` (in memory only, never persisted) and `session.ended` carries it.
+2. In the background: close the file, call `postDiarizer.diarize({audioPath, audioMs, languageHints (same as live),
+   clientReferenceId: sessionId}, {signal, onUploaded})`. One deadline covers closing the file and the call: min(
+   `POST_DIARIZATION_TIMEOUT_MS` (90 s) + ½ × audio length, `POST_DIARIZATION_MAX_TIMEOUT_MS` (4 min)), so the notes
+   never wait longer than the cap. On timeout the call is aborted and the session moves on immediately. A rename during
+   the pass does not mark the notes stale (they are generated after it).
+3. On success: async cost recorded (`UsageMeter.addPostStt(model, ms)`: cost only, audio minutes were counted live),
+   then the re-attribution below is applied synchronously; then (all paths) `notes.status` without `speakerPass` (after
+   the persist that re-renders the transcripts), then the final notes start as before (`notes.ready` …).
+4. Any error/timeout: warn log (code only), live attribution kept, notes start. `/api/metrics`
+   `stt.postDiarization {okTotal, failedTotal, skippedTotal}`.
+
+**Soniox async (speech, `speech/src/stt/soniox/async-diarizer.ts`, checked 2026-12-17).** Base
+`https://api.soniox.com` (`SONIOX_API_URL`), header `Authorization: Bearer <key>`, model `stt-async-v6`
+(`SONIOX_ASYNC_MODEL`). `POST /v1/files` (multipart `file` = 44-byte WAV header + the PCM file streamed from disk,
+`client_reference_id`) → `POST /v1/transcriptions {model, file_id, enable_speaker_diarization: true, language_hints,
+client_reference_id}` → poll `GET /v1/transcriptions/{id}` every 2 s until `completed` (`error` → `STT_BAD_REQUEST`)
+→ `GET /v1/transcriptions/{id}/transcript` (tokens; only `start_ms`, `end_ms`, `speaker` are kept, text is dropped;
+both reads retry up to 2× on 429/5xx/network) →
+`DELETE /v1/transcriptions/{id}` and `DELETE /v1/files/{id}` in every path (best effort; Soniox deletes leftovers after
+30 days). HTTP errors map like the live API (401/403 auth, 402 quota, 429 rate limit, 400 bad request, 5xx/network →
+`STT_UNAVAILABLE`); messages are sanitized. A non-https `SONIOX_API_URL` is rejected at startup.
+
+**Re-attribution** (`backend/src/speakers/reattribute.ts`, pure; applied by `Session.applyReattribution`).
+- A provider label is a cluster only with ≥ 1500 ms of token audio (the live `MIN_SPEAKER_AUDIO_MS` rule) and only if
+  it owns at least one segment; labels owning no segment are left out **before** pairing (a live speaker is never
+  taken by a label that is then dropped).
+- Eligible segments: no speaker, or a speaker whose root is not a channel speaker. Channel speakers (`origin:
+  'channel'`, "Me"/"Others") and their segments are never touched.
+- Segment → the cluster with the most token audio inside `[startMs, endMs]` (ties: first heard). No labelled audio →
+  the segment keeps its speaker.
+- Clusters reuse live **root** speakers one to one, greedily by overlap (largest first; ties: lower ordinal, earlier
+  cluster): the live id and its manual/platform name go to the cluster that best covers that speaker's audio. Other
+  clusters get new speakers (next ordinals, first-heard order, same cap). A live root without a partner is **merged**
+  into the speaker of its best cluster (registry merge rules: an unnamed target adopts a manual name; old ids keep
+  resolving). Exception: a live root with a manual or platform name is **not** merged into a target that has a name
+  too (two named people are never folded into one); it stays as its own speaker, its segments still move.
+- Order of changes: self-introduction names are cleared (`clearSelfIntroNames`), clusters allocated, merges, segment
+  `speakerId`s set (only where the root changes), self-introductions detected again over all segments in index order
+  (§17.12 rules, `AUTO_SPEAKER_NAMES`). Segment text, ids and translations are never changed.
+- Then, in one synchronous block: `speakers.json` write + `speakers.update`, each changed segment upserted (file and DB
+  stores, like the backfill) and re-sent as `transcript.final` with `v3Only` (v2 never sees it). The notes status commit
+  that follows re-renders `transcript.md/.txt`. Ended-meeting views (`GET /api/sessions/:id/segments`, `/speakers`) see
+  the result.
+
+**Ordering for a v3 client:** `session.ended {notes.speakerPass: 'running'}` → (`speakers.update` → `transcript.final`*)
+→ `notes.status` (no `speakerPass`) → `notes.ready` → `notes.status`. UI: while `notes.speakerPass === 'running'` show
+"Konuşmacılar düzeltiliyor…". v2 projection rebuilds `NotesInfo` by whitelist, so v2 clients see exactly the old flow.
+
+**Interplay.** `POST /notes` during the pass answers "already pending" (the primary is pending). A rename during the
+pass is kept (ids are reused). Eviction waits (notes busy). Server shutdown: a running pass is aborted on dispose, the
+audio deleted, no notes started (as for any shutdown). `GET /api/config` is unchanged.
+
+**Privacy.** The audio leaves the server only to Soniox for this one transcription and is deleted there right after;
+locally it lives only until the pass ends. The consent notice says so (version `2026-12-17.1`, §16.1). Logs: counts,
+ids and codes only.
 
 ## 18. OAuth integrations and destination exports: Notion, Google Docs (issue #8)
 

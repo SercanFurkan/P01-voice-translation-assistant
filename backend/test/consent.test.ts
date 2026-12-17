@@ -31,6 +31,10 @@ describe('notices', () => {
   it('has a versioned tr and en text; other languages fall back to en', () => {
     expect(ACCEPTED_NOTICE_VERSIONS).toContain(NOTICE_VERSION);
     expect(noticeFor('tr')).toMatchObject({ version: NOTICE_VERSION, language: 'tr' });
+    // Truthful about the temporary audio of the speaker pass (ARCHITECTURE §17.13); the previous version stays accepted.
+    expect(noticeFor('tr').text).toContain('geçici olarak tutulur, sonra silinir');
+    expect(noticeFor('en').text).toContain('Audio is kept temporarily until the meeting notes are ready, then deleted.');
+    expect(ACCEPTED_NOTICE_VERSIONS).toContain('2026-12-02.1');
     expect(noticeFor('tr').text).toMatch(/Minuvo/);
     expect(noticeFor('de')).toEqual(noticeFor('en'));
     expect(noticeFor('xx').language).toBe('en');

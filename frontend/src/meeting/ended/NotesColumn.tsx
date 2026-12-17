@@ -1,4 +1,4 @@
-import type { ErrorInfo, LanguageCode, LanguageInfo, MeetingNotes, NotesVariantState } from '@p01/shared';
+import type { ErrorInfo, LanguageCode, LanguageInfo, MeetingNotes, NotesVariantState, SegmentId, TranscriptSegment } from '@p01/shared';
 import { Button } from '../../components/Button';
 import { Icon } from '../../components/Icon';
 import { copy } from '../../copy/copy';
@@ -17,6 +17,11 @@ export interface NotesColumnProps {
   /** Live draft of the meeting: shown while the final notes are pending and when they failed. */
   liveNotes: MeetingNotes | null;
   languages?: readonly LanguageInfo[];
+  /** Transcript, for speaker chips on note items. */
+  segments?: readonly TranscriptSegment[];
+  /** The post-meeting speaker pass is running: shown instead of the plain "writing notes" status. */
+  speakerPass?: boolean;
+  onJumpToSegment?(id: SegmentId): void;
   onRegenerate(): void;
   onRetryLanguage(language: LanguageCode): void;
 }
@@ -68,14 +73,14 @@ function Failure({
   );
 }
 
-function Draft({ notes }: { notes: MeetingNotes }) {
+function Draft({ notes, segments, onJumpToSegment }: Pick<NotesColumnProps, 'segments' | 'onJumpToSegment'> & { notes: MeetingNotes }) {
   return (
     <div className="ndraft">
       <p className="ndraft__label">
         <span className="ndraft__tag">{copy.transcript.interim}</span>
         {copy.notes.draftTitle}
       </p>
-      <NotesDocument notes={notes} />
+      <NotesDocument notes={notes} segments={segments} onJumpToSegment={onJumpToSegment} />
     </div>
   );
 }
@@ -89,6 +94,9 @@ export function NotesColumn({
   primary,
   liveNotes,
   languages,
+  segments,
+  speakerPass = false,
+  onJumpToSegment,
   onRegenerate,
   onRetryLanguage,
 }: NotesColumnProps) {
@@ -97,7 +105,7 @@ export function NotesColumn({
   if (notes && variant?.status === 'ready') {
     return (
       <>
-        <NotesDocument notes={notes} />
+        <NotesDocument notes={notes} segments={segments} onJumpToSegment={onJumpToSegment} />
         {notes.model === 'mock' ? <p className="nhint">{copy.notes.mock}</p> : null}
       </>
     );
@@ -115,14 +123,15 @@ export function NotesColumn({
         {isPrimary && liveNotes ? (
           <>
             <p className="nhint">{copy.notes.draftFallback}</p>
-            <Draft notes={liveNotes} />
+            <Draft notes={liveNotes} segments={segments} onJumpToSegment={onJumpToSegment} />
           </>
         ) : null}
       </>
     );
   }
 
-  if (variant === null || variant.status === 'not_started') {
+  // While the speaker pass runs the primary notes have not started yet, but they are about to.
+  if ((variant === null || variant.status === 'not_started') && !(speakerPass && isPrimary)) {
     if (isPrimary) {
       return (
         <div className="nidle">
@@ -153,10 +162,11 @@ export function NotesColumn({
         <p className="npending">
           <Icon name="loader-circle" size={18} className="mn-spinner" />
           <span>
-            <strong>{copy.notes.pending}</strong> {copy.notes.draftHint}
+            <strong>{speakerPass ? copy.notes.speakerPass : copy.notes.pending}</strong>{' '}
+            {speakerPass ? copy.notes.speakerPassHint : copy.notes.draftHint}
           </span>
         </p>
-        <Draft notes={liveNotes} />
+        <Draft notes={liveNotes} segments={segments} onJumpToSegment={onJumpToSegment} />
       </>
     );
   }
@@ -165,8 +175,8 @@ export function NotesColumn({
       <p className="npending">
         <Icon name="loader-circle" size={18} className="mn-spinner" />
         <span>
-          <strong>{isPrimary ? copy.notes.pending : copy.notes.generatingLanguage(name)}</strong>
-          {isPrimary ? <> {copy.notes.pendingHint}</> : null}
+          <strong>{isPrimary ? (speakerPass ? copy.notes.speakerPass : copy.notes.pending) : copy.notes.generatingLanguage(name)}</strong>
+          {isPrimary ? <> {speakerPass ? copy.notes.speakerPassHint : copy.notes.pendingHint}</> : null}
         </span>
       </p>
       <Skeleton />

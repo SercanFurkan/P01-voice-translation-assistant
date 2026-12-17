@@ -40,8 +40,9 @@ declare namespace chrome {
       status?: string;
     }
     function get(tabId: number): Promise<Tab>;
+    function sendMessage(tabId: number, message: unknown): Promise<unknown>;
     function query(q: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>;
-    function create(props: { url: string }): Promise<Tab>;
+    function create(props: { url: string; active?: boolean }): Promise<Tab>;
     const onUpdated: Event<(tabId: number, info: TabChangeInfo, tab: Tab) => void>;
     const onRemoved: Event<(tabId: number) => void>;
     const onActivated: Event<(info: { tabId: number }) => void>;
@@ -58,7 +59,12 @@ declare namespace chrome {
 
   namespace sidePanel {
     function setOptions(options: { tabId?: number; path?: string; enabled?: boolean }): Promise<void>;
+    function open(options: { tabId?: number; windowId?: number }): Promise<void>;
     function setPanelBehavior(behavior: { openPanelOnActionClick?: boolean }): Promise<void>;
+  }
+
+  namespace action {
+    const onClicked: Event<(tab: tabs.Tab) => void>;
   }
 
   namespace storage {

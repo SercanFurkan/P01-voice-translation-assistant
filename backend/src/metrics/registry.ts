@@ -56,6 +56,7 @@ export class MetricsRegistry implements MetricsSource, MetricsSink {
   private readonly ring: number[] = [];
   private ringNext = 0;
   private sttReconnects = 0;
+  private readonly postDiar = { ok: 0, failed: 0, skipped: 0 };
   private sttDowns = 0;
   private translationDone = 0;
   private translationFailed = 0;
@@ -110,6 +111,9 @@ export class MetricsRegistry implements MetricsSource, MetricsSink {
   }
   sttReconnect(): void { this.sttReconnects++; }
   sttDown(): void { this.sttDowns++; }
+  postDiarization(outcome: 'ok' | 'failed' | 'skipped'): void {
+    if (outcome in this.postDiar) this.postDiar[outcome]++;
+  }
   translation(ok: boolean): void {
     if (ok) this.translationDone++;
     else this.translationFailed++;
@@ -150,7 +154,11 @@ export class MetricsRegistry implements MetricsSource, MetricsSink {
       },
       ws: { connections: this.gauges.wsConnections?.() ?? 0, rejectedTotal: { ...this.rejected } },
       pipelineMs: { p50: pickQuantile(sorted, 0.5), p95: pickQuantile(sorted, 0.95), samples: sorted.length, window: this.window },
-      stt: { reconnectsTotal: this.sttReconnects, downTotal: this.sttDowns },
+      stt: {
+        reconnectsTotal: this.sttReconnects,
+        downTotal: this.sttDowns,
+        postDiarization: { okTotal: this.postDiar.ok, failedTotal: this.postDiar.failed, skippedTotal: this.postDiar.skipped },
+      },
       translation: { doneTotal: this.translationDone, failedTotal: this.translationFailed },
       notes: { callsTotal: { ...this.notesCalls }, failedTotal: this.notesFailed },
       errorsTotal: { ...this.errors } as MetricsErrorCounts,

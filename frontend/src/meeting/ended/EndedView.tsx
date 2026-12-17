@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import type { LanguageCode } from '@p01/shared';
 import { GlassPanel } from '../../components/GlassPanel';
@@ -36,13 +36,15 @@ export function EndedView() {
   const transcript = useRef<HTMLDetailsElement>(null);
   const targetMs = Number(searchParams.get('t'));
   const hasTarget = targetSegment !== null && state.segments.some((segment) => segment.id === targetSegment);
-  useEffect(() => {
+  // Opens the transcript and scrolls to one sentence; returns a cleanup that clears the marker.
+  const revealSegment = useCallback((segmentId: string): (() => void) => {
     const details = transcript.current;
-    if (!hasTarget || !details || targetSegment === null) return;
+    if (!details) return () => undefined;
     details.open = true;
     const frame = requestAnimationFrame(() => {
-      const row = Array.from(details.querySelectorAll<HTMLElement>('[data-segment-id]')).find((el) => el.dataset.segmentId === targetSegment);
+      const row = Array.from(details.querySelectorAll<HTMLElement>('[data-segment-id]')).find((el) => el.dataset.segmentId === segmentId);
       if (!row) return;
+      details.querySelectorAll<HTMLElement>('[data-target]').forEach((el) => delete el.dataset.target);
       row.dataset.target = 'true';
       row.scrollIntoView?.({ block: 'center' });
     });
@@ -50,7 +52,13 @@ export function EndedView() {
       cancelAnimationFrame(frame);
       details.querySelectorAll<HTMLElement>('[data-target]').forEach((el) => delete el.dataset.target);
     };
-  }, [hasTarget, targetSegment]);
+  }, []);
+  useEffect(() => {
+    if (!hasTarget || targetSegment === null) return;
+    return revealSegment(targetSegment);
+  }, [hasTarget, targetSegment, revealSegment]);
+  // A speaker chip in the notes: same landing as a search hit.
+  const jumpToSegment = useCallback((id: string) => void revealSegment(id), [revealSegment]);
 
   const primaryLanguage: LanguageCode | null = info?.variants[0]?.language ?? sessionConfig?.notesLanguages[0] ?? null;
   // The two meeting languages (or one, if the pair is degenerate), plus any variant that already exists.
@@ -95,6 +103,7 @@ export function EndedView() {
     sessionConfig && sessionConfig.sourceLanguage !== sessionConfig.targetLanguage
       ? `${languageLabel(sessionConfig.sourceLanguage, languages)} ${sessionConfig.bidirectional ? '⇄' : '→'} ${languageLabel(sessionConfig.targetLanguage, languages)}`
       : null;
+  const speakerPass = info?.speakerPass === 'running';
   const ready = primary?.status === 'ready' && !anyPending;
 
   // Print view: mounted only while printing, so it never doubles the notes in the page.
@@ -175,7 +184,7 @@ export function EndedView() {
       />
 
       <p className="visually-hidden" role="status">
-        {ready ? copy.notes.ready : anyPending ? copy.notes.pendingAnnouncement : ''}
+        {ready ? copy.notes.ready : speakerPass ? copy.notes.speakerPassAnnouncement : anyPending ? copy.notes.pendingAnnouncement : ''}
       </p>
 
       {meeting.speakers.roots.length > 0 ? (
@@ -188,7 +197,7 @@ export function EndedView() {
           strength="strong"
           className="ended__notes"
           aria-labelledby={notesTitleId}
-          aria-busy={anyPending}
+          aria-busy={anyPending || speakerPass}
         >
           <div className="ended__notes-head">
             <h2 id={notesTitleId}>{copy.notes.title}</h2>
@@ -230,6 +239,9 @@ export function EndedView() {
                   primary={primary}
                   liveNotes={state.liveNotes}
                   languages={languages}
+                  segments={state.segments}
+                  speakerPass={speakerPass && language === primaryLanguage}
+                  onJumpToSegment={jumpToSegment}
                   onRegenerate={meeting.regenerateNotes}
                   onRetryLanguage={meeting.requestNotesLanguage}
                 />

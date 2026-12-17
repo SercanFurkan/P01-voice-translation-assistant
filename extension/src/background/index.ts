@@ -16,10 +16,21 @@ const controller = new BackgroundController({
   sidePanel: chrome.sidePanel,
   tabs: chrome.tabs,
   tokens,
+  storage: chrome.storage.local,
+  backendUrl: BACKEND_URL,
+  fetchNoticeVersion: async () => {
+    try {
+      const r = await fetch(`${BACKEND_URL}/api/consent/notice?lang=tr`);
+      return r.ok ? ((await r.json()) as { version: string }).version : null;
+    } catch {
+      return null;
+    }
+  },
 });
 
-// Clicking the toolbar icon opens the side panel (where Start lives).
-void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true });
+// One click (or Alt+M, which fires the same event) opens the panel and starts; see controller.onActionClick.
+void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
+chrome.action.onClicked.addListener((tab) => void controller.onActionClick(tab));
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.url !== undefined || info.status === 'complete') void controller.onTabUrl(tabId, tab.url);
@@ -52,10 +63,13 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
       return true;
     case 'auth.status':
       void tokens.hasToken().then((hasToken) => {
-        const status: AuthStatus = { hasToken, pairing: tokens.currentPairing() };
+        const status: AuthStatus = { hasToken, pairing: tokens.currentPairing(), loginPending: controller.loginPending };
         sendResponse(status);
       });
       return true;
+    case 'start.outcome':
+      sendResponse(controller.lastOutcome);
+      return false;
     case 'auth.logout':
       void tokens.logout().then(() => sendResponse({ ok: true }));
       return true;

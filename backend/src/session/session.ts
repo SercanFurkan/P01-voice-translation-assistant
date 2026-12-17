@@ -1,3 +1,4 @@
+import { detectSelfIntroduction } from '../speakers/self-intro';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AUDIO_FORMAT,
@@ -13,6 +14,8 @@ import {
   type MeetingNotes,
   type NotesInfo,
   type LanguageCode,
+  type MeetingParticipantsMessage,
+  type MeetingSpeakingMessage,
   type ServerMessage,
   type ServerMessageV3,
   type ServiceHealth,
@@ -60,7 +63,14 @@ import { resolveNotesLanguages } from './notes-languages';
 import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
 import { checkExtraTargetLanguages, extraLanguagesFor, planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
-import type { ClientSink } from './types';
+import type { ClientSink, SendOptions } from './types';
+import { PendingSpeakerBackfill } from './pending-speaker-backfill';
+import { SessionAudioRecorder, tempAudioDir } from './audio-retention';
+import { planReattribution } from '../speakers/reattribute';
+import { noticeAllowsTempAudio } from '../consent/notices';
+import { PlatformTimeline, type Participant } from '../speakers/platform-timeline';
+import { isSelfTile, proposeSpeakerNames, type SpeakerInput } from '../speakers/name-mapper';
+import { speakerIndex } from '../speakers/resolve';
 import type { SessionView } from './view';
 
 export interface SessionDeps {
@@ -96,6 +106,8 @@ export interface SessionDeps {
 }
 
 export const TRANSLATION_CONTEXT_LINES = 3;
+/** The live name mapper (§16.3) runs after every this many finals. */
+export const NAME_MAPPER_EVERY = 10;
 /** Max wait for the STT stream to flush its last finals when ending. */
 export const STT_END_TIMEOUT_MS = 3000;
 /** Max wait for in-flight translations when ending. */
@@ -163,6 +175,8 @@ export class Session {
   readonly resumeToken: string = randomBytes(32).toString('base64url');
   /** Owner (§14.4); set by the manager before open(), restored from disk otherwise. */
   ownerId: string | null = null;
+  /** Account name of the owner (the "You" tile of the meeting page gets it, §16.3); never logged. */
+  ownerName: string | null = null;
   /** Recording consent given at start (§16), or null. */
   consent: ConsentRecord | null = null;
   readonly config: SessionConfig;
@@ -199,6 +213,22 @@ export class Session {
   /** audio.levels hint (§17.7): memory only, never stored or logged. */
   private readonly levels = new LevelTimeline();
   private readonly localUser = new LocalUserTracker();
+  /** Finals whose label waits for MIN_SPEAKER_AUDIO_MS; backfilled when the label becomes a speaker (§17.5). */
+  private readonly pendingBackfill = new PendingSpeakerBackfill();
+  /** Who the meeting page shows as speaking (§16.5); memory only, never stored or logged. */
+  readonly platform = new PlatformTimeline();
+  /** Finals since the start (the live name mapper runs every NAME_MAPPER_EVERY finals). */
+  private finalCount = 0;
+  /** Temp audio for the post-meeting speaker pass (§17.13); null when the pass is off for this session. */
+  private audio: SessionAudioRecorder | null = null;
+  /** Aborts a running speaker pass (dispose). */
+  private speakerPassAbort: AbortController | null = null;
+  /** Deletes the audio of the running pass (idempotent); set while the provider call runs. */
+  private speakerPassDiscard: (() => Promise<void>) | null = null;
+  /** Speaker pass + start of the final notes after `session.ended` (§17.13); null when there is none. */
+  private afterEnd: Promise<void> | null = null;
+  /** Deletion of the temp audio once the provider call settled (it may outlive a timed-out pass). */
+  private audioCleanup: Promise<void> | null = null;
 
   private sink: ClientSink | null;
   private supervisor: SttSupervisor | null = null;
@@ -364,6 +394,7 @@ export class Session {
       this.supervisor = this.createSupervisor(false);
       await this.supervisor.start();
     }
+    this.audio = this.createRecorder();
     this.meter(true); // a started session counts once in the daily totals
     this.armMaxDuration();
     this.liveScheduler?.start();
@@ -406,6 +437,7 @@ export class Session {
               // Like the early path (openStream rejected): nothing is sent, the meeting simply runs without speakers.
               onFallback: (error: ErrorInfo) => {
                 this.config.diarization = false;
+                this.dropAudio(); // no speakers, no speaker pass
                 this.log.warn('speech service rejected speaker labels after connecting, continuing without diarization', { code: error.code });
               },
             },
@@ -438,6 +470,26 @@ export class Session {
     });
   }
 
+  /**
+   * The temp audio of the post-meeting speaker pass (§17.13): only with POST_DIARIZATION, diarization on for this
+   * session and a provider that can do it (never in mock mode).
+   */
+  private createRecorder(): SessionAudioRecorder | null {
+    const { config, services } = this.deps;
+    if (!config.postDiarization || this.config.diarization !== true || !services.postDiarizer) return null;
+    // Participants told "no audio is kept" (old notice): keep none.
+    if (!noticeAllowsTempAudio(this.consent?.noticeVersion)) return null;
+    const maxBytes = config.postDiarizationMaxMinutes * 60_000 * 32;
+    return new SessionAudioRecorder(tempAudioDir(config.dataDir), this.id, maxBytes, this.log);
+  }
+
+  /** Stop keeping audio and delete what was kept (idempotent). */
+  private dropAudio(): void {
+    const recorder = this.audio;
+    this.audio = null;
+    if (recorder) this.audioCleanup = recorder.discard();
+  }
+
   /** Milliseconds of audio received so far (byte count / 32). */
   get audioMsReceived(): number {
     return this.supervisor?.totalMs ?? 0;
@@ -467,6 +519,8 @@ export class Session {
     if (this.state !== 'active') return;
     this.meter()?.addAudioMs(pcm.length / 32); // 16 kHz, 16-bit mono = 32 bytes per ms
     this.supervisor?.write(pcm);
+    // The same bytes, in the same order, as the supervisor's timeline: file offset / 32 = session ms (§17.13).
+    this.audio?.append(pcm);
   }
 
   /**
@@ -530,6 +584,9 @@ export class Session {
     this.cancelDraft();
     this.queue.abortAll();
     this.disposed = true;
+    this.speakerPassAbort?.abort(new Error('session disposed'));
+    if (this.speakerPassDiscard) this.audioCleanup = this.speakerPassDiscard();
+    this.dropAudio();
     this.deps.usage?.release(this.id);
     const closingStt = this.supervisor?.abort();
     this.supervisor = null;
@@ -556,8 +613,8 @@ export class Session {
     this.send(this.statusMessage());
   }
 
-  send(message: ServerMessageV3): void {
-    this.sink?.send(message);
+  send(message: ServerMessageV3, options?: SendOptions): void {
+    this.sink?.send(message, options);
   }
 
   /* ------------------------------------------------------------------ */
@@ -677,13 +734,19 @@ export class Session {
     // segment that references it. All of this is synchronous, so no other message can slip in between.
     const source = this.attributeSource(event.startMs, event.endMs);
     let speakerId: SpeakerId | undefined;
-    if (this.config.diarization === true && event.speaker !== undefined) {
+    // The meeting page names the one person speaking (§16.5): that wins over voice separation. Without platform data,
+    // or when nobody / several people cover the segment, everything below runs exactly as before.
+    const platformSpeaker = this.platformSpeakerFor(event.startMs, event.endMs);
+    if (platformSpeaker !== null) {
+      speakerId = platformSpeaker;
+    } else if (this.config.diarization === true && event.speaker !== undefined) {
       const bound = this.speakers.bindFinal(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs));
       if (bound) {
         speakerId = bound.id;
         if (bound.created) {
           this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
           this.announceSpeakers();
+          this.backfillSpeaker(streamIndex, event.speaker, bound.id, event.startMs);
         }
         // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7). Only real level
         // evidence counts: without levels (or with one source) `source` is just the capture default.
@@ -728,11 +791,47 @@ export class Session {
     this.segmentsById.set(segment.id, segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
+    if (speakerId !== undefined) this.segmentAttributed(segment, 'final');
+    else if (this.config.diarization === true && event.speaker !== undefined) {
+      this.pendingBackfill.remember(streamIndex, event.speaker, segment.id, event.endMs);
+    }
+    if (++this.finalCount % NAME_MAPPER_EVERY === 0 && this.platform.hasData) {
+      this.applyPlatformNames(false).catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }));
+    }
     // A bookmark made a moment ago may sit next to this line: link it and tell the client again (§22.4).
     for (const bookmark of this.bookmarks.linkLate(this.id, segment)) this.send({ type: 'moment.added', moment: bookmark });
 
     if (plan) this.enqueueTranslation(segment);
     for (const language of extraLanguages) this.enqueueExtraTranslation(segment, language);
+  }
+
+  /**
+   * The label of `streamIndex` was just allocated as `speakerId` (by the final starting at `atMs`): give the speaker
+   * to its earlier finals that were waiting for MIN_SPEAKER_AUDIO_MS (§17.5). Each one is updated in memory,
+   * persisted (upsert) and re-sent as `transcript.final` with the same id, to v3 sockets only (v2 never sees
+   * speakerId). Runs after `speakers.update` and before the allocating final is sent (§17.3 ordering).
+   */
+  private backfillSpeaker(streamIndex: number, label: string, speakerId: SpeakerId, atMs: number): void {
+    for (const id of this.pendingBackfill.take(streamIndex, label, atMs)) {
+      const segment = this.segmentsById.get(id);
+      if (!segment || segment.speakerId !== undefined) continue;
+      segment.speakerId = speakerId;
+      this.send({ type: 'transcript.final', segment: structuredClone(segment) }, { v3Only: true });
+      void this.deps.store.appendSegment(this.id, structuredClone(segment));
+      if (this.channelSpeakersActive) this.localUser.add(speakerId, segment.source, segment.endMs - segment.startMs);
+      this.segmentAttributed(segment, 'backfill');
+    }
+  }
+
+  /**
+   * THE hook for "segment X now has diarization speaker Y": called once per segment, right after it was sent with its
+   * `speakerId`, both for a new final (`'final'`) and for an earlier final that was backfilled (`'backfill'`).
+   * Per-segment speaker logic (e.g. self-introduction name detection) belongs here so it also sees backfilled lines,
+   * which are often a new speaker's first words ("Hi, I'm ..."). Subclasses/tests may observe it.
+   */
+  protected segmentAttributed(segment: TranscriptSegment, how: 'final' | 'backfill'): void {
+    void how;
+    this.onSegmentSpeakerAssigned(segment);
   }
 
   /** True once levels arrived on a session that captures both the mic and the tab. */
@@ -1115,22 +1214,337 @@ export class Session {
     this.endedAt = new Date();
     this.state = 'ended';
     const startNotes = this.notes.prepareEnd(reason === 'server_shutdown');
-    await this.persistFinal();
-    this.logStats(reason);
-    this.send({
-      type: 'session.ended',
-      sessionId: this.id,
-      endedAt: this.endedAt.toISOString(),
-      durationMs: Math.max(0, this.endedAt.getTime() - this.startedAt.getTime()),
-      segmentCount: this.segments.length,
-      reason,
-      downloads: downloadsFor(this.id),
-      notes: this.notes.info(),
-    });
-    this.onTerminal?.(this);
+    // The final notes wait for the speaker pass (§17.13); the client sees notes.speakerPass = 'running' meanwhile.
+    const speakerPass = startNotes && this.audio !== null && this.audio.state === 'recording';
+    if (speakerPass) this.notes.beginSpeakerPass();
+    else if (this.audio) {
+      this.deps.metrics?.postDiarization?.('skipped');
+      this.dropAudio();
+    }
+    try {
+      await this.persistFinal();
+      this.logStats(reason);
+      this.send({
+        type: 'session.ended',
+        sessionId: this.id,
+        endedAt: this.endedAt.toISOString(),
+        durationMs: Math.max(0, this.endedAt.getTime() - this.startedAt.getTime()),
+        segmentCount: this.segments.length,
+        reason,
+        downloads: downloadsFor(this.id),
+        notes: this.notes.info(),
+      });
+      this.onTerminal?.(this);
+    } catch (err) {
+      // Never leave the pass "running" or the audio on disk behind an unexpected error.
+      if (speakerPass) {
+        this.notes.endSpeakerPass();
+        this.deps.metrics?.postDiarization?.('skipped');
+        this.dropAudio();
+      }
+      throw err;
+    }
 
-    // 4. Final notes run in the background; the client gets notes.ready / notes.status.
-    if (startNotes) this.notes.start();
+    // 4. Final notes run in the background; the client gets notes.ready / notes.status. With the speaker pass they
+    // start only after it (applied, failed or timed out).
+    // Meeting-page names (§16.5) are settled right before them, after the speaker pass.
+    if (speakerPass) {
+      this.afterEnd = this.runSpeakerPass()
+        .then(() => (this.disposed ? undefined : this.applyPlatformNames(true)))
+        .catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }))
+        .finally(() => {
+          this.notes.endSpeakerPass();
+          if (!this.disposed) this.notes.start();
+        })
+        .catch((err: unknown) => this.log.error('final notes did not start', { error: err instanceof Error ? err.name : 'unknown' }));
+    } else if (startNotes && this.platform.hasData) {
+      this.afterEnd = this.applyPlatformNames(true)
+        .catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }))
+        .finally(() => {
+          if (!this.disposed) this.notes.start();
+        })
+        .catch((err: unknown) => this.log.error('final notes did not start', { error: err instanceof Error ? err.name : 'unknown' }));
+    } else if (startNotes) this.notes.start();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Meeting platform speakers (ARCHITECTURE §16.5)                      */
+  /* ------------------------------------------------------------------ */
+
+  private get acceptsMeetingEvents(): boolean {
+    return this.state === 'active' || this.state === 'detached' || this.state === 'ending';
+  }
+
+  /** Name a participant's speaker gets: the page name; for the own tile ("You") the account name. Null = none. */
+  private participantName(p: Participant | undefined): string | null {
+    if (!p) return null;
+    if (p.isSelf && (p.name === null || isSelfTile(p.name))) return this.ownerName?.trim() || null;
+    return p.name !== null && !isSelfTile(p.name) ? p.name : null;
+  }
+
+  /** `meeting.participants` (v3): full roster replace. Bound speakers follow renames on the page (never a manual name). */
+  onMeetingParticipants(message: MeetingParticipantsMessage): void {
+    if (!this.acceptsMeetingEvents) return;
+    this.platform.setParticipants(message);
+    let changed = false;
+    for (const [pid, id] of this.speakers.platformBound()) {
+      const p = this.platform.participant(pid);
+      const name = this.participantName(p);
+      if (name !== null && this.speakers.autoName(id, name, 'platform')) changed = true;
+      if (p?.isSelf === true && this.speakers.markLocalUser(id)) changed = true;
+    }
+    if (changed) this.announceSpeakers();
+  }
+
+  /** `meeting.speaking` (v3): speaking indicator edges on the session timeline. */
+  onMeetingSpeaking(message: MeetingSpeakingMessage): void {
+    if (!this.acceptsMeetingEvents) return;
+    this.platform.addEdges(message.platform, message.events);
+  }
+
+  /**
+   * The speaker of the one participant who covers ≥ 60 % of the segment (intervals shifted back by
+   * SPEAKER_NAME_OFFSET_MS), created and announced on first use; null otherwise (then diarization decides).
+   */
+  private platformSpeakerFor(startMs: number, endMs: number): SpeakerId | null {
+    if (!this.platform.hasData) return null;
+    const pid = this.platform.owner(startMs, endMs, this.deps.config.speakerNameOffsetMs);
+    if (pid === null) return null;
+    const p = this.platform.participant(pid);
+    const bound = this.speakers.platformSpeaker(pid, this.participantName(p));
+    if (!bound) return null;
+    let changed = bound.created;
+    if (p?.isSelf === true && this.speakers.markLocalUser(bound.id)) changed = true;
+    if (bound.created) this.log.debug('platform speaker created', { speakerId: bound.id, speakers: this.speakers.size });
+    if (changed) this.announceSpeakers();
+    return bound.id;
+  }
+
+  /**
+   * Name diarization speakers that the platform attribution did not cover (`proposeSpeakerNames`, §16.3): live every
+   * NAME_MAPPER_EVERY finals (names only), and once at the end before the notes, where a diarization speaker whose
+   * name is the name of a participant's speaker is merged into it (one person, one speaker in the notes). Manual
+   * names are never touched. A no-op without platform data or diarization.
+   */
+  private async applyPlatformNames(final: boolean): Promise<void> {
+    if (!this.platform.hasData || this.config.diarization !== true) return;
+    const all = this.speakers.list();
+    const fixed = this.speakers.platformSpeakerIds();
+    const roots = all.filter((s) => s.mergedInto === null && !fixed.has(s.id) && s.origin !== 'channel');
+    if (roots.length === 0) return;
+    const index = speakerIndex(all);
+    const rootIds = new Set(roots.map((r) => r.id));
+    const speech = [];
+    for (const seg of this.segments) {
+      const root = seg.speakerId !== undefined ? index.root(seg.speakerId) : undefined;
+      if (root !== undefined && rootIds.has(root)) speech.push({ speakerId: root, startMs: seg.startMs, endMs: seg.endMs });
+    }
+    if (speech.length === 0) return;
+    const names = new Map<string, string>();
+    for (const p of this.platform.participants()) {
+      const name = this.participantName(p);
+      if (name !== null) names.set(p.pid, name);
+    }
+    const platform = this.platform
+      .intervals(this.audioMsReceived, 0)
+      .filter((iv) => names.has(iv.pid))
+      .map((iv) => ({ name: names.get(iv.pid)!, startMs: iv.startMs, endMs: iv.endMs }));
+    const inputs: SpeakerInput[] = roots.map((r) => ({
+      id: r.id,
+      name: r.displayName ?? r.label,
+      origin: r.origin === 'manual' ? 'manual' : r.origin === 'platform' ? 'platform' : 'auto',
+    }));
+    const cfg = this.deps.config;
+    const proposals = proposeSpeakerNames(inputs, speech, platform, {
+      minShare: cfg.speakerNameMinShare,
+      minOverlapMs: cfg.speakerNameMinOverlapMs,
+      offsetMs: cfg.speakerNameOffsetMs,
+      selfName: this.ownerName,
+      micSpeakerId: roots.find((r) => r.isLocalUser === true)?.id ?? null,
+    });
+    // At the end also proposals equal to the current name count: the speaker may join that participant's speaker.
+    const finalProposals = final
+      ? proposeSpeakerNames(inputs.map((i) => ({ ...i, name: `\u0000${i.id}` })), speech, platform, {
+          minShare: cfg.speakerNameMinShare,
+          minOverlapMs: cfg.speakerNameMinOverlapMs,
+          offsetMs: cfg.speakerNameOffsetMs,
+          selfName: this.ownerName,
+          micSpeakerId: null,
+        })
+      : [];
+    let changed = false;
+    let merged = 0;
+    // Participant name (as the page shows it, even when the user renamed the speaker) -> that participant's speaker.
+    const byName = new Map<string, SpeakerId>();
+    for (const [pid, id] of this.speakers.platformBound()) {
+      const name = this.participantName(this.platform.participant(pid));
+      if (name !== null && this.speakers.get(id)?.mergedInto === null && !byName.has(name)) byName.set(name, id);
+    }
+    for (const p of finalProposals) {
+      const target = byName.get(p.name);
+      const current = this.speakers.get(p.speakerId);
+      if (target === undefined || !current || current.origin === 'manual') continue;
+      if (this.speakers.merge([p.speakerId], target).ok) {
+        merged++;
+        changed = true;
+      }
+    }
+    for (const p of proposals) {
+      if (this.speakers.get(p.speakerId)?.mergedInto !== null) continue;
+      if (this.speakers.autoName(p.speakerId, p.name, 'platform')) changed = true;
+    }
+    if (!changed) return;
+    this.log.debug('speakers named from the meeting page', { proposals: proposals.length, merged });
+    if (this.hasEnded) await this.speakersChanged();
+    else this.announceSpeakers();
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Post-meeting speaker pass (ARCHITECTURE §17.13)                     */
+  /* ------------------------------------------------------------------ */
+
+  /** Limit of one speaker pass: POST_DIARIZATION_TIMEOUT_MS + half the audio length (upload + provider time). */
+  /** min(POST_DIARIZATION_TIMEOUT_MS + audio / 2, POST_DIARIZATION_MAX_TIMEOUT_MS): the notes never wait longer. */
+  private speakerPassLimitMs(audioMs: number): number {
+    const cfg = this.deps.config;
+    return Math.min(cfg.postDiarizationTimeoutMs + Math.round(audioMs / 2), cfg.postDiarizationMaxTimeoutMs ?? 240_000);
+  }
+
+  /**
+   * Send the kept audio to the file transcription, re-attribute the segments and delete the audio. Never rejects:
+   * on any error or timeout the live attribution stays and the notes go ahead. The audio file is deleted once the
+   * provider call has settled (a timed-out call keeps running in the background until its own cleanup is done).
+   */
+  private async runSpeakerPass(): Promise<void> {
+    const recorder = this.audio;
+    const diarizer = this.deps.services.postDiarizer;
+    this.audio = null;
+    if (!recorder || !diarizer) return;
+    const startedAt = Date.now();
+    // One deadline for everything the notes wait on (closing the file included).
+    const limitMs = this.speakerPassLimitMs(recorder.audioMs);
+    let timer: NodeJS.Timeout | undefined;
+    const timedOut = new Promise<'timeout'>((resolve) => {
+      timer = setTimeout(() => resolve('timeout'), limitMs);
+      timer.unref();
+    });
+    const finishing = recorder.finish();
+    const finished = await Promise.race([finishing, timedOut]);
+    if (finished === 'timeout' || !finished || this.disposed) {
+      clearTimeout(timer);
+      this.deps.metrics?.postDiarization?.(finished === 'timeout' ? 'failed' : 'skipped');
+      if (finished === 'timeout') this.log.warn('speaker pass timed out, live speakers are kept', { limitMs });
+      this.audioCleanup = finishing.then(
+        () => recorder.discard(),
+        () => recorder.discard(),
+      );
+      return;
+    }
+    const recording = finished;
+    const ctrl = new AbortController();
+    this.speakerPassAbort = ctrl;
+    // The local file goes as soon as the provider holds the audio (upload done), on timeout / abort, or when the call
+    // is over, whichever comes first.
+    let discarded: Promise<void> | null = null;
+    const discard = (): Promise<void> => (discarded ??= recorder.discard());
+    const call = diarizer.diarize(
+      { audioPath: recording.path, audioMs: Math.round(recording.audioMs), languageHints: this.languageHints(), clientReferenceId: this.id },
+      { signal: ctrl.signal, onUploaded: () => void (this.audioCleanup = discard()) },
+    );
+    this.audioCleanup = call.then(discard, discard);
+    this.speakerPassDiscard = discard;
+    try {
+      const outcome = await Promise.race([call, timedOut]);
+      if (outcome === 'timeout') {
+        ctrl.abort(new Error('speaker pass timed out'));
+        this.audioCleanup = discard();
+        this.deps.metrics?.postDiarization?.('failed');
+        this.log.warn('speaker pass timed out, live speakers are kept', { limitMs, audioMs: Math.round(recording.audioMs) });
+        return;
+      }
+      this.meter()?.addPostStt(diarizer.model, outcome.audioMs ?? recording.audioMs);
+      if (this.disposed) return;
+      const stats = this.applyReattribution(outcome.tokens);
+      this.deps.metrics?.postDiarization?.('ok');
+      this.log.info('speaker pass done', { ...stats, tokens: outcome.tokens.length, ms: Date.now() - startedAt });
+    } catch (err) {
+      const info = toErrorInfo(err, 'STT_UNAVAILABLE', 'Speaker pass failed.');
+      this.deps.metrics?.postDiarization?.('failed');
+      if (!this.disposed) this.log.warn('speaker pass failed, live speakers are kept', { code: info.code, retryable: info.retryable });
+    } finally {
+      clearTimeout(timer);
+      this.speakerPassAbort = null;
+      this.speakerPassDiscard = null;
+    }
+  }
+
+  /** Language hints of the session's STT (same for the live stream and the speaker pass). */
+  private languageHints(): LanguageCode[] {
+    return this.config.bidirectional ? [this.config.sourceLanguage, this.config.targetLanguage] : [this.config.sourceLanguage];
+  }
+
+  /**
+   * Apply the file transcription's speaker labels (pure plan in `speakers/reattribute.ts`), synchronously:
+   * self-introduction names are cleared, clusters reuse or allocate speakers, unpaired live speakers are merged into
+   * their best cluster, segments get their cluster's speaker, self-introductions are detected again. Then, in one
+   * block: speakers.json + speakers.update, each changed segment upserted and re-sent as `transcript.final` (v3
+   * sockets only, like the backfill). The transcripts are re-rendered by the notes status commit that follows.
+   */
+  private applyReattribution(tokens: Parameters<typeof planReattribution>[0]['tokens']): Record<string, number> {
+    const before = this.speakers.list().filter((s) => s.mergedInto === null && s.origin !== 'channel').length;
+    const plan = planReattribution({ segments: this.segments, speakers: this.speakers.list(), tokens, fixedSpeakerIds: this.speakers.platformSpeakerIds() });
+    if (plan.clusters.length === 0) return { clusters: 0, liveSpeakers: before, changedSegments: 0 };
+    const revision = this.speakers.revision;
+    this.speakers.clearSelfIntroNames();
+    const idOf = new Map<string, SpeakerId>();
+    let created = 0;
+    for (const cluster of plan.clusters) {
+      const id = cluster.reuse ?? this.speakers.allocateSpeaker()?.id;
+      if (id === undefined) continue;
+      if (cluster.reuse === null) created++;
+      idOf.set(cluster.label, id);
+    }
+    let merged = 0;
+    let kept = 0;
+    for (const m of plan.merges) {
+      const target = idOf.get(m.label);
+      if (target === undefined || this.speakers.root(m.from) === this.speakers.root(target)) continue;
+      // Two named people are never folded into one: a speaker the user (or the meeting page) named stays its own
+      // speaker when the target has a name too; its segments may still move.
+      const from = this.speakers.get(this.speakers.root(m.from) ?? m.from);
+      const into = this.speakers.get(this.speakers.root(target) ?? target);
+      if (from && into && (from.origin === 'manual' || from.origin === 'platform') && from.displayName !== null && into.displayName !== null) {
+        kept++;
+        continue;
+      }
+      if (this.speakers.merge([m.from], target).ok) merged++;
+    }
+    const changed: TranscriptSegment[] = [];
+    for (const segment of this.segments) {
+      const label = plan.segmentLabels.get(segment.id);
+      const id = label === undefined ? undefined : idOf.get(label);
+      if (id === undefined) continue;
+      if (segment.speakerId !== undefined && this.speakers.root(segment.speakerId) === this.speakers.root(id)) continue;
+      segment.speakerId = id;
+      changed.push(segment);
+    }
+    if (this.deps.config.autoSpeakerNames !== false) {
+      for (const segment of this.segments) {
+        if (segment.speakerId === undefined) continue;
+        const intro = detectSelfIntroduction(segment.text, segment.language ?? '');
+        if (intro) this.speakers.selfIntroName(segment.speakerId, intro.name);
+      }
+    }
+    if (this.speakers.revision !== revision || changed.length > 0) {
+      void this.deps.store.writeSpeakers(this.id, this.speakers.toFile());
+      this.sendSpeakers();
+      for (const segment of changed) {
+        void this.deps.store.appendSegment(this.id, structuredClone(segment));
+        this.send({ type: 'transcript.final', segment: structuredClone(segment) }, { v3Only: true });
+      }
+    }
+    const after = this.speakers.list().filter((s) => s.mergedInto === null && s.origin !== 'channel').length;
+    return { clusters: plan.clusters.length, liveSpeakers: before, speakers: after, created, merged, kept, changedSegments: changed.length };
   }
 
   private async closeStream(): Promise<void> {
@@ -1196,6 +1610,8 @@ export class Session {
   /** Resolves when no notes are being generated (tests, shutdown). */
   async settled(): Promise<void> {
     await this.endPromise;
+    await this.afterEnd;
+    await this.audioCleanup;
     await this.liveScheduler?.settled();
     await this.notes.settled();
   }
@@ -1267,6 +1683,12 @@ export class Session {
     const result = this.speakers.rename(id, name);
     if (!result.ok) return result;
     this.log.info('speaker renamed', { speakerId: id });
+    // A reset on a participant's speaker goes back to the name the meeting page shows (§16.5).
+    if (name === null) {
+      const pid = this.speakers.platformBound().find(([, sid]) => sid === id)?.[0];
+      const pageName = pid !== undefined ? this.participantName(this.platform.participant(pid)) : null;
+      if (pageName !== null && this.speakers.autoName(id, pageName, 'platform')) return this.finishSpeakerChange(true);
+    }
     return this.finishSpeakerChange(result.changed);
   }
 
@@ -1286,6 +1708,22 @@ export class Session {
     const changed = this.speakers.autoName(id, name, origin);
     if (changed) this.announceSpeakers();
     return changed;
+  }
+
+  /**
+   * Single entry point of automatic naming from self-introductions (ARCHITECTURE §17.12). Call it whenever a final
+   * segment has (or newly gets) a speakerId, e.g. also when a late backfill assigns one. Synchronous, no I/O besides
+   * the same persist + speakers.update as any automatic change; a no-op without diarization, flag or speaker.
+   */
+  onSegmentSpeakerAssigned(segment: Pick<TranscriptSegment, 'text' | 'language' | 'speakerId'>): boolean {
+    const speakerId = segment.speakerId;
+    if (this.deps.config.autoSpeakerNames === false || this.config.diarization !== true || speakerId == null) return false;
+    const intro = detectSelfIntroduction(segment.text, segment.language ?? '');
+    if (!intro || !this.speakers.selfIntroName(speakerId, intro.name)) return false;
+    this.log.debug('speaker named from self-introduction', { speakerId });
+    if (this.hasEnded) void this.speakersChanged();
+    else this.announceSpeakers();
+    return true;
   }
 
   /** Number of translations still queued or running (tests / drain). */
@@ -1311,7 +1749,7 @@ function restoreRegistry(view: SessionView, log: Logger): SpeakerRegistry {
     ({
       version: 1,
       revision: view.speakersRevision,
-      speakers: view.speakers.map((sp) => ({ ...sp, baseOrigin: sp.origin === 'channel' ? ('channel' as const) : ('diarization' as const) })),
+      speakers: view.speakers.map((sp) => ({ ...sp, baseOrigin: sp.origin === 'channel' || sp.origin === 'platform' ? sp.origin : ('diarization' as const) })),
       bindings: {},
     } satisfies SpeakersFile);
   return SpeakerRegistry.fromFile(file, [], { log });

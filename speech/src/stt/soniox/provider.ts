@@ -20,6 +20,12 @@ export interface SonioxProviderOptions {
   openSettleMs?: number;
   /** end(): max wait for `finished`. Default 5 s. */
   endTimeoutMs?: number;
+  /** Soniox `endpoint_sensitivity` (-1..1). Absent = not sent (start message unchanged). */
+  endpointSensitivity?: number | undefined;
+  /** Soniox `endpoint_latency_adjustment_level` (0..3). Absent = not sent (start message unchanged). */
+  endpointLatencyLevel?: number | undefined;
+  /** Assembler short-turn pause (STT_TURN_GAP_MS); 0 = rule off. Absent = DEFAULT_TURN_GAP_MS. */
+  turnGapMs?: number | undefined;
   /**
    * Debug tap: called with every parsed server message before the assembler sees it. Used only by
    * the diarization eval script; never wired by `createSpeechServices`, never logs.
@@ -42,6 +48,9 @@ export class SonioxSttProvider implements SttProvider {
   private readonly openSettleMs: number;
   private readonly endTimeoutMs: number;
   private readonly onRawResponse: ((response: SonioxResponse) => void) | undefined;
+  private readonly endpointSensitivity: number | undefined;
+  private readonly endpointLatencyLevel: number | undefined;
+  private readonly turnGapMs: number | undefined;
 
   constructor(options: SonioxProviderOptions) {
     if (!options.apiKey) throw new SpeechError('STT_AUTH_FAILED', 'Soniox API key is missing', { retryable: false });
@@ -54,6 +63,9 @@ export class SonioxSttProvider implements SttProvider {
     this.openSettleMs = options.openSettleMs ?? 250;
     this.endTimeoutMs = options.endTimeoutMs ?? 5000;
     this.onRawResponse = options.onRawResponse;
+    this.endpointSensitivity = options.endpointSensitivity;
+    this.endpointLatencyLevel = options.endpointLatencyLevel;
+    this.turnGapMs = options.turnGapMs;
   }
 
   /** Never expose the key via util.inspect / JSON.stringify. */
@@ -113,11 +125,14 @@ export class SonioxSttProvider implements SttProvider {
           endTimeoutMs: this.endTimeoutMs,
           secrets,
           ...(this.onRawResponse ? { onRawResponse: this.onRawResponse } : {}),
+          ...(this.turnGapMs !== undefined ? { assembler: { turnGapMs: this.turnGapMs } } : {}),
         });
         const start = buildStartMessage({
           model: this.model,
           languageHints: options.languageHints,
           maxEndpointDelayMs: options.maxEndpointDelayMs,
+          endpointSensitivity: this.endpointSensitivity,
+          endpointLatencyLevel: this.endpointLatencyLevel,
           clientReferenceId: options.clientReferenceId,
           diarization: options.diarization,
           terms: options.terms,

@@ -90,3 +90,68 @@ describe('BackgroundController', () => {
     expect(log2.calls).toContain('send:offscreen.stop');
   });
 });
+
+describe('one-click start (action click / Alt+M)', () => {
+  const REMEMBERED = { sourceLanguage: 'en', targetLanguage: 'tr', bidirectional: true, mic: false, consentVersion: '2026-12-02.1' };
+  const MEET = { id: 7, url: 'https://meet.google.com/abc-defg-hij' };
+
+  it('meeting tab: panel opens first, then starts with remembered settings and automatic consent', async () => {
+    const log = new CallLog();
+    const { deps, sent } = fakeBackground(log, { settings: REMEMBERED });
+    const c = new BackgroundController(deps);
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'started' });
+    expect(log.calls[0]).toBe('panel.open:7');
+    expect(sent[0]).toMatchObject({
+      type: 'offscreen.start',
+      options: {
+        mic: false,
+        sourceLanguage: 'en',
+        targetLanguage: 'tr',
+        consent: { noticeVersion: '2026-12-02.1', method: 'user_confirmed', confirmedAt: '2026-12-17T10:00:00.000Z' },
+      },
+    });
+  });
+
+  it('non-meeting tab: only opens the panel', async () => {
+    const log = new CallLog();
+    const c = new BackgroundController(fakeBackground(log, { settings: REMEMBERED }).deps);
+    expect(await c.onActionClick({ id: 3, url: 'https://example.com/' })).toEqual({ kind: 'panel_only' });
+    expect(log.calls).toEqual(['panel.open:3']);
+  });
+
+  it('already capturing: only opens the panel', async () => {
+    const log = new CallLog();
+    const c = new BackgroundController(fakeBackground(log, { settings: REMEMBERED }).deps);
+    await c.onActionClick(MEET);
+    log.calls.length = 0;
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'panel_only' });
+    expect(log.calls).toEqual(['panel.open:7']);
+  });
+
+  it('no token: opens the login tab, nothing starts, waits for the login', async () => {
+    const log = new CallLog();
+    const c = new BackgroundController(fakeBackground(log, { token: null, settings: REMEMBERED }).deps);
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'login_needed' });
+    expect(log.calls).toContain('tab.create:http://127.0.0.1:8787/login?next=/app');
+    expect(log.calls).not.toContain('send:offscreen.start');
+    expect(c.loginPending).toBe(true);
+  });
+
+  it('first run or changed notice version: asks again instead of starting', async () => {
+    const first = new BackgroundController(fakeBackground(new CallLog()).deps);
+    expect(await first.onActionClick(MEET)).toEqual({ kind: 'consent_needed' });
+    const log = new CallLog();
+    const changed = new BackgroundController(fakeBackground(log, { settings: REMEMBERED, noticeVersion: '2027-01-01.1' }).deps);
+    expect(await changed.onActionClick(MEET)).toEqual({ kind: 'consent_needed' });
+    expect(log.calls).not.toContain('send:offscreen.start');
+  });
+
+  it('maps the activeTab error to the Turkish hint, without technical text', async () => {
+    const c = new BackgroundController(fakeBackground(new CallLog(), { settings: REMEMBERED, captureFails: true }).deps);
+    const out = await c.onActionClick(MEET);
+    expect(out).toMatchObject({ kind: 'error', error: 'TAB_CAPTURE_FAILED' });
+    expect((out as { message: string }).message).toBe(
+      'Bu sekmede Minuvo simgesine (veya Alt+M) bir kez tıklayın — sayfa yenilenince Chrome izni sıfırlar.',
+    );
+  });
+});

@@ -252,6 +252,8 @@ export interface Speaker {
   mergedInto: SpeakerId | null;
   /** True for the speaker judged to be the person at this device (mic-dominant, ARCHITECTURE §17.7). Absent = false. */
   isLocalUser?: boolean;
+  /** Set when displayName came from the speaker's own introduction ("my name is ..."); absent for manual/none (ARCHITECTURE §17.12). */
+  nameSource?: 'self-intro';
 }
 
 /** What the client asks for in session.start (optional fields get server defaults). */
@@ -541,6 +543,12 @@ export interface NotesVariantState {
 export interface NotesInfo {
   /** Same order as SessionConfig.notesLanguages; variants[0] = primary. */
   variants: NotesVariantState[];
+  /**
+   * v3 only (ARCHITECTURE §17.13): present while the post-meeting speaker pass runs (speakers are being corrected
+   * from the whole recording); the final notes start after it. Never persisted; v2 connections never see it.
+   * Absent = no pass running.
+   */
+  speakerPass?: 'running';
 }
 
 export type ServiceMode = 'real' | 'mock';
@@ -657,8 +665,49 @@ export interface MomentMarkMessage {
   note?: string;
 }
 
+/* ---- Meeting platform speakers (v3 only, ARCHITECTURE §16.5): who the meeting page shows as speaking ---- */
+
+export type MeetingPlatform = 'meet' | 'teams' | 'zoom';
+export const MEETING_PLATFORMS: readonly MeetingPlatform[] = ['meet', 'teams', 'zoom'];
+/** Contract limits (the extension enforces them too). */
+export const MAX_MEETING_PARTICIPANTS = 50;
+export const MAX_PARTICIPANT_NAME_LENGTH = 80;
+export const MAX_PARTICIPANT_ID_LENGTH = 128;
+export const MAX_SPEAKING_EDGES_PER_MESSAGE = 100;
+
+export interface MeetingParticipant {
+  /** Stable opaque id from the meeting page (never a name). */
+  pid: string;
+  /** Display name as the page shows it (sanitized, ≤ 80 characters; may be empty). Never logged. */
+  name: string;
+  /** The local user's own tile. */
+  isSelf: boolean;
+}
+
+/** v3 only: full replace of the roster. `at` = session audio timeline ms. */
+export interface MeetingParticipantsMessage {
+  type: 'meeting.participants';
+  platform: MeetingPlatform;
+  at: number;
+  participants: MeetingParticipant[];
+}
+
+export interface SpeakingEdge {
+  pid: string;
+  speaking: boolean;
+  /** Session audio timeline ms. */
+  at: number;
+}
+
+/** v3 only: speaking indicator edges, batched (≤ 100 per message). */
+export interface MeetingSpeakingMessage {
+  type: 'meeting.speaking';
+  platform: MeetingPlatform;
+  events: SpeakingEdge[];
+}
+
 /** Every client message a v3 connection may send. ClientMessage stays the v2 set. */
-export type ClientMessageV3 = ClientMessage | AudioLevelsMessage | MomentMarkMessage;
+export type ClientMessageV3 = ClientMessage | AudioLevelsMessage | MomentMarkMessage | MeetingParticipantsMessage | MeetingSpeakingMessage;
 export type ClientMessageV3Type = ClientMessageV3['type'];
 
 /* ------------------------------------------------------------------ */
@@ -1100,7 +1149,12 @@ export interface MetricsResponse {
   };
   /** Over the last PIPELINE_SAMPLE_WINDOW translation.final messages of all sessions. Null without samples. */
   pipelineMs: { p50: number | null; p95: number | null; samples: number; window: number };
-  stt: { reconnectsTotal: number; downTotal: number };
+  stt: {
+    reconnectsTotal: number;
+    downTotal: number;
+    /** Post-meeting speaker passes (ARCHITECTURE §17.13) by outcome since start. Absent on older servers. */
+    postDiarization?: { okTotal: number; failedTotal: number; skippedTotal: number };
+  };
   translation: { doneTotal: number; failedTotal: number };
   notes: { callsTotal: { live: number; final: number; translation: number }; failedTotal: number };
   /** Error codes sent to clients (WS `error`, translation.failed, notes failures). */
@@ -1138,6 +1192,8 @@ export interface ConfigResponse {
     liveNotes: boolean;
     /** Server default (DIARIZATION); v3 clients may override it per session. */
     diarization?: boolean;
+    /** The server accepts `meeting.participants` / `meeting.speaking` (v3) and attributes segments with them (§16.5). */
+    platformSpeakers?: boolean;
   };
   limits: { maxSessionMinutes: number; resumeGraceMs: number; liveNotesIntervalMs: number };
   services: ServiceModes;
@@ -1655,6 +1711,55 @@ export interface NotesTranslator {
 
 /* ---- Factory (exported by the speech package) ---- */
 
+/* ---- Post-meeting speaker pass (ARCHITECTURE §17.13) ---- */
+
+export interface PostDiarizationRequest {
+  /**
+   * Absolute path of the session audio kept for this pass: raw PCM in AUDIO_FORMAT (16 kHz, mono, s16le), no header.
+   * Byte 0 is session-timeline ms 0 (32 bytes per ms), so token times are session ms without any mapping.
+   */
+  audioPath: string;
+  /** Length of that audio in ms (file size / 32). */
+  audioMs: number;
+  /** Same hints as the live stream. */
+  languageHints: LanguageCode[];
+  /** Shown in the provider's usage logs (the session id). */
+  clientReferenceId?: string;
+}
+
+/** One provider token with a speaker label (text is not passed on: only times and labels are needed). */
+export interface PostDiarizationToken {
+  startMs: number;
+  endMs: number;
+  /** Raw provider label ("1", "2", ...), scoped to this one transcription. */
+  speaker: string;
+}
+
+export interface PostDiarizationResult {
+  /** Labelled tokens in time order. */
+  tokens: PostDiarizationToken[];
+  /** Audio length the provider reports (billing), or null when it reports none. */
+  audioMs: number | null;
+}
+
+/**
+ * Speaker labels for a whole recording (file transcription with diarization). The implementation uploads the
+ * audio, waits for the result and deletes everything it created at the provider, also on failure or abort.
+ * Rejects with ProviderError: STT_AUTH_FAILED | STT_QUOTA_EXCEEDED | STT_RATE_LIMITED | STT_BAD_REQUEST |
+ * STT_UNAVAILABLE | STT_STREAM_DROPPED (aborted: rejects with the signal's reason or an AbortError).
+ */
+export interface PostDiarizeOptions {
+  signal?: AbortSignal;
+  onUploaded?: () => void;
+}
+
+export interface PostDiarizer {
+  readonly provider: string;
+  readonly model: string;
+  /** `onUploaded` runs once the provider holds the audio (the caller may delete its local copy then). */
+  diarize(request: PostDiarizationRequest, options?: PostDiarizeOptions): Promise<PostDiarizationResult>;
+}
+
 export interface SpeechServices {
   stt: SttProvider;
   translator: Translator;
@@ -1662,6 +1767,8 @@ export interface SpeechServices {
   liveNotes: LiveNotesUpdater;
   notesTranslator: NotesTranslator;
   modes: ServiceModes;
+  /** Present only with a real speech key (never in mock mode): the post-meeting speaker pass (§17.13). */
+  postDiarizer?: PostDiarizer;
 }
 
 /**

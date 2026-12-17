@@ -1,5 +1,6 @@
 import { ERROR_CODES } from '@p01/shared';
 import type { ErrorCode, MockFaults } from '@p01/shared';
+import { DEFAULT_TURN_GAP_MS } from './stt/soniox/assembler';
 
 export type EnvMap = Readonly<Record<string, string | undefined>>;
 export type SummaryEffort = 'low' | 'medium' | 'high';
@@ -11,7 +12,17 @@ export interface SpeechEnv {
   sonioxApiKey: string | undefined;
   sonioxModel: string;
   sonioxWsUrl: string;
+  /** Model of the post-meeting speaker pass (SONIOX_ASYNC_MODEL, ARCHITECTURE §17.13). */
+  sonioxAsyncModel: string;
+  /** REST base URL of the Soniox async API (SONIOX_API_URL). */
+  sonioxApiUrl: string;
   maxEndpointDelayMs: number;
+  /** Soniox `endpoint_sensitivity` (-1..1, STT_ENDPOINT_SENSITIVITY). Undefined = not sent (provider default 0). */
+  endpointSensitivity: number | undefined;
+  /** Soniox `endpoint_latency_adjustment_level` (0..3, STT_ENDPOINT_LATENCY_LEVEL). Undefined = not sent (default 0). */
+  endpointLatencyLevel: number | undefined;
+  /** Assembler short-turn pause (STT_TURN_GAP_MS, ARCHITECTURE §17.4). 0 = rule off (old behaviour). */
+  turnGapMs: number;
   anthropicApiKey: string | undefined;
   translationModel: string;
   summaryModel: string;
@@ -28,6 +39,8 @@ export interface SpeechEnv {
 export const DEFAULTS = {
   sonioxModel: 'stt-rt-v6',
   sonioxWsUrl: 'wss://stt-rt.soniox.com/transcribe-websocket',
+  sonioxAsyncModel: 'stt-async-v6',
+  sonioxApiUrl: 'https://api.soniox.com',
   maxEndpointDelayMs: 1000,
   translationModel: 'claude-haiku-5-5',
   summaryModel: 'claude-opus-5-5',
@@ -132,6 +145,22 @@ export function parseMockFaults(raw: string | undefined): MockFaults {
   return faults;
 }
 
+/** A number in [min, max] (optionally an integer), or undefined when unset or invalid (then the key is not sent). */
+function parseNumberIn(value: string | undefined, min: number, max: number, integer: boolean): number | undefined {
+  const v = str(value);
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) return undefined;
+  return n;
+}
+
+/** STT_TURN_GAP_MS: unset/invalid -> default; "0" / "off" / "false" -> 0 (rule disabled); else an integer 100..5000. */
+function parseTurnGap(value: string | undefined): number {
+  const v = str(value)?.toLowerCase();
+  if (v === 'off' || v === 'false' || v === '0') return 0;
+  return parseIntOr(v, DEFAULT_TURN_GAP_MS, 100, 5000);
+}
+
 /** Parse all speech-related environment variables, applying defaults. */
 export function parseSpeechEnv(env: EnvMap): SpeechEnv {
   return {
@@ -140,7 +169,12 @@ export function parseSpeechEnv(env: EnvMap): SpeechEnv {
     sonioxApiKey: str(env.SONIOX_API_KEY),
     sonioxModel: str(env.SONIOX_STT_MODEL) ?? DEFAULTS.sonioxModel,
     sonioxWsUrl: str(env.SONIOX_WS_URL) ?? DEFAULTS.sonioxWsUrl,
+    sonioxAsyncModel: str(env.SONIOX_ASYNC_MODEL) ?? DEFAULTS.sonioxAsyncModel,
+    sonioxApiUrl: str(env.SONIOX_API_URL) ?? DEFAULTS.sonioxApiUrl,
     maxEndpointDelayMs: parseIntOr(env.STT_MAX_ENDPOINT_DELAY_MS, DEFAULTS.maxEndpointDelayMs, 500, 3000),
+    endpointSensitivity: parseNumberIn(env.STT_ENDPOINT_SENSITIVITY, -1, 1, false),
+    endpointLatencyLevel: parseNumberIn(env.STT_ENDPOINT_LATENCY_LEVEL, 0, 3, true),
+    turnGapMs: parseTurnGap(env.STT_TURN_GAP_MS),
     anthropicApiKey: str(env.ANTHROPIC_API_KEY),
     translationModel: str(env.ANTHROPIC_TRANSLATION_MODEL) ?? DEFAULTS.translationModel,
     summaryModel: str(env.ANTHROPIC_SUMMARY_MODEL) ?? DEFAULTS.summaryModel,

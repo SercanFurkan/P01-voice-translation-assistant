@@ -5,16 +5,27 @@ import type { ConsentRecord, LanguageCode, SessionConsentInput } from '@p01/shar
  * copied to the meeting chat by the user. Changing the text means a new version; old versions stay accepted until
  * they are removed from ACCEPTED_NOTICE_VERSIONS. Legal approval of the wording is arranged by the lead (issue #3).
  */
-export const NOTICE_VERSION = '2026-12-02.1';
-export const ACCEPTED_NOTICE_VERSIONS: readonly string[] = [NOTICE_VERSION];
+export const NOTICE_VERSION = '2026-12-17.1';
+/** 2026-12-02.1 said "no audio recording is kept"; since the post-meeting speaker pass (§17.13) audio is kept temporarily. */
+export const ACCEPTED_NOTICE_VERSIONS: readonly string[] = [NOTICE_VERSION, '2026-12-02.1'];
+/**
+ * Accepted notice versions that told participants that no audio is kept: a session confirmed with one of them never
+ * keeps audio, so it gets no post-meeting speaker pass (ARCHITECTURE §17.13).
+ */
+export const NO_AUDIO_NOTICE_VERSIONS: readonly string[] = ['2026-12-02.1'];
+
+/** False when the participants were told that no audio is kept. */
+export function noticeAllowsTempAudio(noticeVersion: string | null | undefined): boolean {
+  return noticeVersion == null || !NO_AUDIO_NOTICE_VERSIONS.includes(noticeVersion);
+}
 
 const NOTICES: Partial<Record<LanguageCode, string>> & { en: string } = {
   tr:
     'Bilgilendirme: Bu toplantının sesi Minuvo ile yazıya dökülüyor ve çevriliyor; toplantı sonunda not çıkarılıyor. ' +
-    'Konuşmalarınız ve görünen adlarınız bu amaçla işleniyor. Ses kaydı saklanmıyor. Kabul etmiyorsanız lütfen şimdi belirtin.',
+    'Konuşmalarınız ve görünen adlarınız bu amaçla işleniyor. Ses, toplantı notları hazırlanana kadar geçici olarak tutulur, sonra silinir. Kabul etmiyorsanız lütfen şimdi belirtin.',
   en:
     'Notice: this meeting is being transcribed and translated with Minuvo, and notes are taken at the end. ' +
-    'What you say and your display names are processed for this purpose. No audio recording is kept. If you object, please say so now.',
+    'What you say and your display names are processed for this purpose. Audio is kept temporarily until the meeting notes are ready, then deleted. If you object, please say so now.',
 };
 
 export function noticeFor(language: string): { version: string; language: LanguageCode; text: string } {

@@ -1,4 +1,4 @@
-import type { Speaker, SpeakerId, SpeakerOrigin } from '@p01/shared';
+import { MAX_SPEAKER_NAME_LENGTH, type Speaker, type SpeakerId, type SpeakerOrigin } from '@p01/shared';
 import type { Logger } from '../log';
 import { normalizeSpeakerName } from './names';
 
@@ -18,8 +18,12 @@ const MAX_RAW_LABEL_LENGTH = 64;
 
 export const SPEAKER_ID_RE = /^spk-[1-9]\d{0,5}$/;
 
-/** Where a speaker's automatic identity came from; a reset to the automatic name returns to it. */
-export type BaseOrigin = 'diarization' | 'channel';
+/**
+ * Where a speaker's automatic identity came from; a reset to the automatic name returns to it. `platform` = a meeting
+ * participant (ARCHITECTURE §16.5): such a speaker belongs to one participant id and is never re-attributed or merged
+ * away by the post-meeting speaker pass.
+ */
+export type BaseOrigin = 'diarization' | 'channel' | 'platform';
 
 /** A speaker as stored in speakers.json. */
 export interface StoredSpeaker extends Speaker {
@@ -65,7 +69,7 @@ export interface RegistryOptions {
 /** Automatic naming never overwrites something stronger: manual > platform > channel > diarization. */
 const RANK: Record<SpeakerOrigin, number> = { diarization: 0, channel: 1, platform: 2, manual: 3 };
 
-const BASE_ORIGINS: readonly string[] = ['diarization', 'channel'];
+const BASE_ORIGINS: readonly string[] = ['diarization', 'channel', 'platform'];
 const ORIGINS: readonly string[] = ['diarization', 'channel', 'platform', 'manual'];
 const BINDING_KEY_RE = /^s\d+:.+$/;
 
@@ -87,6 +91,7 @@ function publicSpeaker(s: StoredSpeaker): Speaker {
     mergedInto: s.mergedInto,
   };
   if (s.isLocalUser === true) out.isLocalUser = true;
+  if (s.nameSource === 'self-intro') out.nameSource = 'self-intro';
   return out;
 }
 
@@ -105,6 +110,8 @@ export class SpeakerRegistry {
   private _revision = 0;
   private nextOrdinal = 1;
   private capWarned = false;
+  /** Meeting participant id -> speaker (§16.5). Memory only: sessions never resume across a restart. */
+  private readonly platformBindings = new Map<string, SpeakerId>();
   /** Final audio (ms) of labels that are not speakers yet, by binding key. Not persisted. */
   private readonly pendingAudio = new Map<string, number>();
   private readonly maxSpeakers: number;
@@ -172,6 +179,62 @@ export class SpeakerRegistry {
     return this.bindings.get(bindingKey(streamIndex, raw)) ?? null;
   }
 
+  /**
+   * A new diarization speaker without a provider binding (post-meeting speaker pass, ARCHITECTURE §17.13). Same
+   * cap, ordinals and labels as {@link bindFinal}. Null at the cap.
+   */
+  allocateSpeaker(): Speaker | null {
+    const created = this.allocate('diarization', (n) => `Speaker ${n}`);
+    return created ? publicSpeaker(created) : null;
+  }
+
+  /**
+   * Drop every name that came from a self-introduction (they are re-detected after a re-attribution). Manual,
+   * platform and channel names are kept. Returns whether anything changed.
+   */
+  clearSelfIntroNames(): boolean {
+    let changed = false;
+    for (const s of this.speakers.values()) {
+      if (s.nameSource !== 'self-intro') continue;
+      delete s.nameSource;
+      if (s.origin === 'diarization') s.displayName = null;
+      changed = true;
+    }
+    if (changed) this._revision++;
+    return changed;
+  }
+
+  /**
+   * The speaker of a meeting participant (§16.5), created on first use with the participant's name (origin
+   * `platform`). An existing one is only looked up; names follow through {@link autoName}. Null at the cap.
+   */
+  platformSpeaker(pid: string, name: string | null): BindResult | null {
+    const existing = this.platformBindings.get(pid);
+    if (existing && this.speakers.has(existing)) return { id: existing, created: false };
+    const created = this.allocate('platform', (n) => `Speaker ${n}`);
+    if (!created) return null;
+    const check = name === null ? null : normalizeSpeakerName(name);
+    if (check?.ok) created.displayName = check.name;
+    created.origin = 'platform';
+    this.platformBindings.set(pid, created.id);
+    return { id: created.id, created: true };
+  }
+
+  /** The speaker already bound to a participant id, or null. */
+  platformSpeakerOf(pid: string): SpeakerId | null {
+    return this.platformBindings.get(pid) ?? null;
+  }
+
+  /** Participant id -> speaker id of every bound participant. */
+  platformBound(): Array<[pid: string, id: SpeakerId]> {
+    return [...this.platformBindings];
+  }
+
+  /** Ids of the speakers that stand for a meeting participant (base origin `platform`). */
+  platformSpeakerIds(): Set<SpeakerId> {
+    return new Set([...this.speakers.values()].filter((s) => s.baseOrigin === 'platform').map((s) => s.id));
+  }
+
   /** The synthetic "Me" / "Others" speaker (channel mode, ARCHITECTURE §17.7), created on first use. */
   channelSpeaker(which: 'me' | 'others'): BindResult | null {
     const label = which === 'me' ? 'Me' : 'Others';
@@ -208,6 +271,7 @@ export class SpeakerRegistry {
     if (s.displayName === displayName && s.origin === origin) return { ok: true, changed: false, speaker: publicSpeaker(s) };
     s.displayName = displayName;
     s.origin = origin;
+    delete s.nameSource;
     this._revision++;
     return { ok: true, changed: true, speaker: publicSpeaker(s) };
   }
@@ -225,6 +289,35 @@ export class SpeakerRegistry {
     if (s.displayName === check.name && s.origin === origin) return false;
     s.displayName = check.name;
     s.origin = origin;
+    delete s.nameSource;
+    this._revision++;
+    return true;
+  }
+
+  /**
+   * Name from the speaker's own introduction (ARCHITECTURE §17.12). Resolves merges. Only a speaker without a name
+   * (origin not manual/platform/channel) takes it; origin stays unchanged so a later manual rename wins. A second,
+   * different introduction on an automatically named speaker gives "A / B" (max two names). Returns whether anything changed.
+   */
+  selfIntroName(id: SpeakerId, name: string): boolean {
+    const s = this.rootOf(id);
+    if (!s || s.origin === 'manual' || s.origin === 'channel' || s.baseOrigin === 'channel') return false;
+    const check = normalizeSpeakerName(name);
+    if (!check.ok) return false;
+    let next: string;
+    if (s.displayName === null) {
+      if (s.origin !== 'diarization') return false;
+      next = check.name;
+    } else if (s.nameSource === 'self-intro') {
+      const parts = s.displayName.split(' / ');
+      if (parts.length >= 2 || parts.some((p) => p.toLowerCase() === check.name.toLowerCase())) return false;
+      next = `${s.displayName} / ${check.name}`;
+      if ([...next].length > MAX_SPEAKER_NAME_LENGTH) return false;
+    } else {
+      return false;
+    }
+    s.displayName = next;
+    s.nameSource = 'self-intro';
     this._revision++;
     return true;
   }
@@ -276,11 +369,18 @@ export class SpeakerRegistry {
       for (const other of this.speakers.values()) if (other.mergedInto === s.id) other.mergedInto = root.id;
       s.mergedInto = root.id;
     }
-    if (root.displayName === null) {
+    // A manual name of a merged source beats a root that only has a self-introduction name.
+    const manualDonor = moving.find((s) => s.origin === 'manual' && s.displayName !== null);
+    if (manualDonor && root.nameSource === 'self-intro') {
+      root.displayName = manualDonor.displayName;
+      root.origin = 'manual';
+      delete root.nameSource;
+    } else if (root.displayName === null) {
       const donor = moving.find((s) => s.displayName !== null);
       if (donor) {
         root.displayName = donor.displayName;
         root.origin = donor.origin;
+        if (donor.nameSource) root.nameSource = donor.nameSource;
       }
     }
     if (moving.some((s) => s.isLocalUser === true)) root.isLocalUser = true;
@@ -430,5 +530,6 @@ function parseStored(entry: unknown): StoredSpeaker | null {
     baseOrigin,
   };
   if (e.isLocalUser === true) speaker.isLocalUser = true;
+  if (e.nameSource === 'self-intro' && speaker.displayName !== null && origin !== 'manual') speaker.nameSource = 'self-intro';
   return speaker;
 }

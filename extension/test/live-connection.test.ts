@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ServerMessage } from '@p01/shared';
+import type { ServerMessageV3 as ServerMessage } from '@p01/shared';
 import { LiveConnection, MAX_BUFFERED_FRAMES, type ConnectionPhase } from '../src/offscreen/live-connection';
 import { FakeSocket, FakeTimers } from './fakes';
 
@@ -40,7 +40,7 @@ describe('LiveConnection', () => {
     s.open();
     expect(s.texts().map((m) => m.type)).toEqual(['auth', 'session.start']);
     expect(s.texts()[0]).toEqual({ type: 'auth', token: 'tok-abc' });
-    expect(s.texts()[1]).toMatchObject({ protocolVersion: 2, audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 } });
+    expect(s.texts()[1]).toMatchObject({ protocolVersion: 3, audio: { encoding: 'pcm_s16le', sampleRate: 16000, channels: 1 } });
     expect(s.binaries()).toHaveLength(0);
     s.receive(started);
     expect(s.binaries()).toHaveLength(1); // buffered frame flushed after session.started
@@ -70,7 +70,7 @@ describe('LiveConnection', () => {
     const s2 = sockets[1]!;
     s2.open();
     expect(s2.texts().map((m) => m.type)).toEqual(['auth', 'session.resume']);
-    expect(s2.texts()[1]).toEqual({ type: 'session.resume', protocolVersion: 2, sessionId: 'sess-1', resumeToken: 'rt-1' });
+    expect(s2.texts()[1]).toEqual({ type: 'session.resume', protocolVersion: 3, sessionId: 'sess-1', resumeToken: 'rt-1' });
     s2.receive({ type: 'session.snapshot', sessionId: 'sess-1', state: 'active', config: {}, startedAt: '', segments: [], partial: null, notes: { variants: [] }, liveNotes: null, finalNotes: [], services: {}, downloads: {} });
     expect(s2.binaries()).toHaveLength(2);
     expect(phases[phases.length - 1]).toBe('live');
@@ -132,5 +132,33 @@ describe('LiveConnection', () => {
       timers.advance(10_000);
     }
     expect(phases[phases.length - 1]).toBe('failed');
+  });
+
+  it('falls back to v2 on UNSUPPORTED_PROTOCOL_VERSION without surfacing the error', () => {
+    const { conn, sockets, messages, phases } = setup();
+    conn.connect();
+    sockets[0]!.open();
+    sockets[0]!.receive({ type: 'error', fatal: true, error: { code: 'UNSUPPORTED_PROTOCOL_VERSION', message: 'v2 only', retryable: false } });
+    expect(sockets).toHaveLength(2);
+    expect(messages).toEqual([]);
+    expect(phases).not.toContain('failed');
+    sockets[1]!.open();
+    expect(sockets[1]!.texts()[1]).toMatchObject({ type: 'session.start', protocolVersion: 2 });
+    sockets[1]!.receive(started);
+    expect(conn.currentPhase).toBe('live');
+  });
+
+  it('resume after a drop speaks v3, and a v2 fallback applies to resume too', () => {
+    const { conn, sockets, timers } = setup();
+    conn.connect();
+    sockets[0]!.open();
+    sockets[0]!.receive(started);
+    sockets[0]!.drop();
+    timers.advance(500);
+    sockets[1]!.open();
+    expect(sockets[1]!.texts()[1]).toMatchObject({ type: 'session.resume', protocolVersion: 3, sessionId: 'sess-1' });
+    sockets[1]!.receive({ type: 'error', fatal: true, error: { code: 'UNSUPPORTED_PROTOCOL_VERSION', message: 'x', retryable: false } });
+    sockets[2]!.open();
+    expect(sockets[2]!.texts()[1]).toMatchObject({ type: 'session.resume', protocolVersion: 2 });
   });
 });

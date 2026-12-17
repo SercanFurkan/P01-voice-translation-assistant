@@ -12,9 +12,10 @@ export class CallLog {
   }
 }
 
-export function fakeBackground(log: CallLog, opts: { url?: string; captureFails?: boolean; token?: string | null } = {}) {
+export function fakeBackground(log: CallLog, opts: { url?: string; captureFails?: boolean; token?: string | null; noticeVersion?: string | null; settings?: Record<string, unknown> } = {}) {
   let offscreenExists = false;
   const sent: unknown[] = [];
+  const store: Record<string, unknown> = { ...(opts.settings ? { settings: opts.settings } : {}) };
   const panelOptions: Array<{ tabId: number; enabled: boolean }> = [];
   const deps: BackgroundDeps = {
     tabCapture: {
@@ -42,11 +43,27 @@ export function fakeBackground(log: CallLog, opts: { url?: string; captureFails?
       setOptions: async (o) => {
         panelOptions.push({ tabId: o.tabId, enabled: o.enabled });
       },
+      open: async ({ tabId }) => {
+        log.add(`panel.open:${tabId}`);
+      },
     },
-    tabs: { get: async (id) => ({ id, url: opts.url ?? MEET_URL }) },
+    tabs: {
+      get: async (id) => ({ id, url: opts.url ?? MEET_URL }),
+      create: async ({ url }) => {
+        log.add(`tab.create:${url}`);
+      },
+    },
     tokens: { getToken: async () => (opts.token === undefined ? 'tok-abc' : opts.token) },
+    storage: {
+      get: async (k) => ({ [k as string]: store[k as string] }),
+      set: async (items) => void Object.assign(store, items),
+    },
+    backendUrl: 'http://127.0.0.1:8787',
+    fetchNoticeVersion: async () => (opts.noticeVersion === undefined ? '2026-12-02.1' : opts.noticeVersion),
+    now: () => Date.parse('2026-12-17T10:00:00.000Z'),
+    setTimeout: () => undefined,
   };
-  return { deps, sent, panelOptions };
+  return { deps, sent, panelOptions, store };
 }
 
 export class FakeSocket implements SocketLike {

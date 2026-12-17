@@ -11,6 +11,7 @@ import { MockLiveNotesUpdater } from './notes/mock-live-notes';
 import { MockNotesTranslator } from './notes/mock-notes-translator';
 import { ClaudeTranslator } from './translate/claude-translator';
 import { SonioxSttProvider } from './stt/soniox/provider';
+import { SonioxAsyncDiarizer } from './stt/soniox/async-diarizer';
 
 export { isProviderError } from './errors';
 export { MockSttProvider } from './stt/mock/mock-stt-provider';
@@ -28,6 +29,9 @@ function createRealStt(env: SpeechEnv): SpeechServices['stt'] {
     apiKey: env.sonioxApiKey as string,
     model: env.sonioxModel,
     wsUrl: env.sonioxWsUrl,
+    ...(env.endpointSensitivity !== undefined ? { endpointSensitivity: env.endpointSensitivity } : {}),
+    ...(env.endpointLatencyLevel !== undefined ? { endpointLatencyLevel: env.endpointLatencyLevel } : {}),
+    turnGapMs: env.turnGapMs,
   });
 }
 function createRealTranslator(env: SpeechEnv): SpeechServices['translator'] {
@@ -80,5 +84,9 @@ export const createSpeechServices: CreateSpeechServices = (env: EnvMap): SpeechS
     notes: { model: notes.model, mode: realLlm ? 'real' : 'mock' },
     liveNotes: { model: liveNotes.model, mode: realLlm ? 'real' : 'mock', enabled: cfg.liveNotes },
   };
-  return { stt, translator, notes, liveNotes, notesTranslator, modes };
+  // The post-meeting speaker pass exists only with a real speech key (ARCHITECTURE §17.13): mock mode keeps no audio.
+  const postDiarizer = realStt
+    ? new SonioxAsyncDiarizer({ apiKey: cfg.sonioxApiKey as string, model: cfg.sonioxAsyncModel, apiUrl: cfg.sonioxApiUrl })
+    : undefined;
+  return { stt, translator, notes, liveNotes, notesTranslator, modes, ...(postDiarizer ? { postDiarizer } : {}) };
 };

@@ -12,6 +12,8 @@ button.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
 button.stop { background: #dc2626; color: #fff; border-color: #dc2626; }
 .error { color: #dc2626; margin: 0; }
 .warning { color: #b45309; margin: 0; }
+.meet-line { margin: 0; font-size: 12px; opacity: .85; }
+.meet-line-off { opacity: .55; }
 .card { border: 1px solid #8884; border-radius: 8px; padding: 8px; }
 .code { font-size: 18px; letter-spacing: 3px; }
 .transcript { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
@@ -22,3 +24,8 @@ button.stop { background: #dc2626; color: #fff; border-color: #dc2626; }
 .notes h3 { margin: 4px 0; }
 .consent { border: 1px solid #8884; border-radius: 8px; display: flex; flex-direction: column; gap: 6px; }
 .consent .notice { margin: 0; font-size: 13px; }
+
+.spk { display: flex; align-items: center; gap: 6px; font-size: 12px; opacity: .85; margin-bottom: 1px; }
+.spk-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+.spk-1 { background: #5b8def; } .spk-2 { background: #e0925a; } .spk-3 { background: #5aa97c; } .spk-4 { background: #b27ad1; }
+.spk-5 { background: #d4a73c; } .spk-6 { background: #4fa8b8; } .spk-7 { background: #d17a8f; } .spk-8 { background: #8a9a5b; }

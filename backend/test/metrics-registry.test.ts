@@ -26,6 +26,7 @@ describe('MetricsRegistry', () => {
     reg.sessionRefused('SESSION_LIMIT_REACHED'); reg.sessionRefused('CAPACITY_REACHED'); reg.sessionRefused('CAPACITY_REACHED');
     reg.wsRejected('origin'); reg.wsRejected('perIp'); reg.wsRejected('perIp'); reg.wsRejected('unauthenticated'); reg.wsRejected('draining');
     reg.sttReconnect(); reg.sttDown(); reg.sttDown();
+    reg.postDiarization('ok'); reg.postDiarization('failed'); reg.postDiarization('ok'); reg.postDiarization('skipped');
     reg.translation(true); reg.translation(true); reg.translation(false);
     reg.notesCall('live', true); reg.notesCall('final', false); reg.notesCall('translation', true); reg.notesCall('live', true);
     reg.error('INTERNAL_ERROR'); reg.error('INTERNAL_ERROR');
@@ -38,7 +39,7 @@ describe('MetricsRegistry', () => {
     expect(s.sessions.endedTotal).toEqual({ user: 2, server_shutdown: 1 });
     expect(s.sessions.refusedTotal).toEqual({ SESSION_LIMIT_REACHED: 1, CAPACITY_REACHED: 2 });
     expect(s.ws.rejectedTotal).toEqual({ origin: 1, perIp: 2, unauthenticated: 1, draining: 1 });
-    expect(s.stt).toEqual({ reconnectsTotal: 1, downTotal: 2 });
+    expect(s.stt).toEqual({ reconnectsTotal: 1, downTotal: 2, postDiarization: { okTotal: 2, failedTotal: 1, skippedTotal: 1 } });
     expect(s.translation).toEqual({ doneTotal: 2, failedTotal: 1 });
     expect(s.notes).toEqual({ callsTotal: { live: 2, final: 1, translation: 1 }, failedTotal: 1 });
     expect(s.errorsTotal).toEqual({ INTERNAL_ERROR: 2 });

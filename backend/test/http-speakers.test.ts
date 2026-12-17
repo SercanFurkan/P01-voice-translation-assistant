@@ -55,7 +55,7 @@ const errorCode = (r: Reply) => (r.json as ApiErrorResponse).error.code;
 /** A running app whose STT is a FakeStt, so tests decide which speaker label each final carries. */
 async function boot(env: Record<string, string | undefined> = {}) {
   const stt = new FakeStt();
-  const app = await startTestApp({ MOCK_MODE: 'true', ...env }, createFakeServices({ stt }));
+  const app = await startTestApp({ MOCK_MODE: 'true', AUTO_SPEAKER_NAMES: 'false', ...env }, createFakeServices({ stt }));
   apps.push(app);
   return { app, stt };
 }
@@ -472,7 +472,7 @@ describe('side effects reach the sockets, the files and the notes state', () => 
         language: req.language,
         actionItems: [{ owner: 'GeneratedOwnerText', task: 'Send the deck', due: null, sourceSegmentIds: [], ownerSpeakerId: 'spk-2' }],
       });
-    const app = await startTestApp({ MOCK_MODE: 'true', }, createFakeServices({ stt, notes }));
+    const app = await startTestApp({ MOCK_MODE: 'true', AUTO_SPEAKER_NAMES: 'false' }, createFakeServices({ stt, notes }));
     apps.push(app);
     const { c, id } = await meeting(app, stt);
     c.send({ type: 'session.end' });

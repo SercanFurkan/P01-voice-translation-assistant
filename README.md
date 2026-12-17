@@ -31,6 +31,17 @@ MOCK_MODE=true npm start
 
 Open [http://127.0.0.1:8787](http://127.0.0.1:8787). The default bind address is loopback (`127.0.0.1`) and the default backend port is 8787. Keep it local until hosting is set up (issue #11).
 
+## Quick start / stop (Windows)
+
+Two double-clickable scripts in `scripts/` (PowerShell 5.1+, no admin rights):
+
+```powershell
+scripts\start.cmd   # builds the local code as-is (build:prod + extension), restarts the server, opens http://127.0.0.1:8787/app
+scripts\stop.cmd    # stops the server tree and any dev server of this repo on 8787/5173
+```
+
+`start` never touches git by default, so uncommitted work is safe. Options: `-Update` (opt-in `git pull --ff-only`, only on a clean tree with an upstream; never stash/reset/checkout), `-Port 8787`, `-NoBrowser`, `-Foreground`. If the port is busy with a Minuvo server of this repo it is stopped and restarted; a foreign process is never killed. `npm ci` runs only when `node_modules` is missing or `package-lock.json` changed since the last install. It prints the provider modes from `/api/config` (warning for mock). When the extension build changed, reload it on `chrome://extensions`. `stop.ps1 -DryRun` lists what would be stopped. Stopping ends a running meeting abruptly; saved segments remain.
+
 ## Accounts
 
 The backend has accounts (`/api/auth/signup`, `/login`, `/logout`, `/me`) with an HttpOnly session cookie, and short-lived tokens for the Chrome extension. Users live in a SQLite file, `./data/minuvo.db` by default (`DATABASE_PATH`). With `AUTH_REQUIRED=false` (default) the app still works without logging in; with `AUTH_REQUIRED=true` every meeting needs a logged-in user and each user sees only their own meetings. To keep meetings recorded before accounts visible, stop the server and run `npm run sessions:claim -w backend -- you@example.com`. Details: [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) §14.

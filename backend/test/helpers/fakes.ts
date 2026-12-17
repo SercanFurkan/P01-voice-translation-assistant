@@ -22,7 +22,7 @@ import { silentLogger, type Logger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
 import { FileSessionStore } from '../../src/storage/session-store';
 import { makeTmpDir } from './tmp';
-import type { ClientSink } from '../../src/session/types';
+import type { ClientSink, SendOptions } from '../../src/session/types';
 import { FAKE_MODES, FakeLiveNotes, FakeNotesGenerator, FakeNotesTranslator, createFakeServices } from './fake-services';
 
 export function err(code: ErrorInfo['code'], retryable = false, message = code): Error & ErrorInfo {
@@ -152,8 +152,11 @@ export class ManualTranslator implements Translator {
 
 export class CapturingSink implements ClientSink {
   messages: ServerMessage[] = [];
+  /** Indexes into `messages` of the ones sent with `{ v3Only: true }` (a v2 socket would drop them). */
+  v3Only = new Set<number>();
   closed: { code: number; reason: string } | null = null;
-  send(message: ServerMessage): void {
+  send(message: ServerMessage, options?: SendOptions): void {
+    if (options?.v3Only === true) this.v3Only.add(this.messages.length);
     this.messages.push(structuredClone(message));
   }
   close(code: number, reason: string): void {
@@ -167,6 +170,7 @@ export class CapturingSink implements ClientSink {
   }
   clear(): void {
     this.messages = [];
+    this.v3Only.clear();
   }
 }
 
@@ -206,6 +210,12 @@ export async function openHarness(
     glossary?: Glossary;
     /** Bookmark service with a test clock (ARCHITECTURE §22.4). Default: an in-memory one with the real clock. */
     bookmarks?: BookmarkService;
+    /** Post-meeting speaker pass (ARCHITECTURE §17.13); absent like in mock mode. */
+    postDiarizer?: SpeechServices['postDiarizer'];
+    usage?: SessionDeps['usage'];
+    metrics?: SessionDeps['metrics'];
+    /** Recording consent set before open (as the session manager does). */
+    consent?: Session['consent'];
   } = {},
 ): Promise<Harness> {
   const stt = opts.stt ?? new FakeStt();
@@ -213,11 +223,11 @@ export async function openHarness(
   const notes = opts.notes ?? new FakeNotesGenerator();
   const liveNotes = opts.liveNotes ?? new FakeLiveNotes();
   const notesTranslator = opts.notesTranslator ?? new FakeNotesTranslator();
-  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
+  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES, ...(opts.postDiarizer ? { postDiarizer: opts.postDiarizer } : {}) });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new FileSessionStore(config.dataDir, opts.log ?? silentLogger);
   const glossaries = new Map<string, Glossary>(opts.glossary ? [[opts.glossary.id, opts.glossary]] : []);
-  const deps: SessionDeps = { ...(opts.bookmarks ? { bookmarks: opts.bookmarks } : {}), glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
+  const deps: SessionDeps = { ...(opts.bookmarks ? { bookmarks: opts.bookmarks } : {}), glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}), ...(opts.usage ? { usage: opts.usage } : {}), ...(opts.metrics ? { metrics: opts.metrics } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.glossary ? { glossaryId: opts.glossary.id } : {}), ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },
@@ -225,6 +235,7 @@ export async function openHarness(
     deps,
   );
   if (opts.glossary) session.setGlossary(opts.glossary);
+  if (opts.consent) session.consent = opts.consent;
   await session.open();
   sink.clear();
   return { session, sink, stt, translator, notes, liveNotes, notesTranslator, services, deps, store, glossaries };
