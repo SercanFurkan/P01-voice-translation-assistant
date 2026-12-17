@@ -15,6 +15,7 @@ import { isValidConsent } from '../consent/notices';
 import { resolveNotesLanguages } from '../session/notes-languages';
 import { checkExtraTargetLanguages } from '../session/translation-direction';
 import { checkLevelsShape } from '../speakers/levels';
+import { parseMeetingParticipants, parseMeetingSpeaking } from './meeting-guards';
 
 export type ParseResult =
   | { ok: true; message: ClientMessageV3 }
@@ -59,6 +60,7 @@ function isShortString(v: unknown): v is string {
  *  - auth without a usable token string                 -> fatal UNAUTHENTICATED (§14.5)
  *  - audio.levels on a v2 connection or with a bad shape -> non-fatal INVALID_MESSAGE (§17.7)
  *  - moment.mark on a v2 connection, with a bad clientId, atMs or note -> non-fatal INVALID_MESSAGE (§22.4)
+ *  - meeting.participants / meeting.speaking on a v2 connection or with a bad shape -> non-fatal INVALID_MESSAGE (§16.5)
  *  - session.start config.glossaryId that is not a non-empty string (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE
  *    (an unknown or foreign id is checked by the session manager: fatal NOT_FOUND, §22.2)
  *  - session.start config.extraTargetLanguages not an array of strings (v3 only; ignored on v2) -> non-fatal INVALID_MESSAGE;
@@ -149,6 +151,14 @@ export function parseClientMessage(text: string, version: ProtocolVersion = 2): 
           ...(note.value !== null ? { note: note.value } : {}),
         },
       };
+    }
+
+    case 'meeting.participants':
+    case 'meeting.speaking': {
+      // v3 only (§16.5): on a v2 connection it is as unknown as any other v3 type.
+      if (version !== 3) return fail('INVALID_MESSAGE', 'Unknown message type.');
+      const parsed = raw.type === 'meeting.participants' ? parseMeetingParticipants(raw) : parseMeetingSpeaking(raw);
+      return parsed.ok ? { ok: true, message: parsed.message } : fail('INVALID_MESSAGE', parsed.message);
     }
 
     default:
