@@ -13,10 +13,23 @@ npm run build:extension
 1. Open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, choose `extension/dist`.
 2. Start the backend (`MOCK_MODE=true npm run dev` or `npm start`). The extension talks to `http://127.0.0.1:8787`
    (change with `VITE_BACKEND_URL=... npm run build:extension`; also add it to `host_permissions`).
-3. Log in to Minuvo in the same browser (the extension asks the backend for its own token), or use
-   **Kodla eşleştir** in the panel and type the code on the web app's pairing page.
-4. Optional: click **Mikrofon izni ver** once, so your own voice is included.
-5. Join a meeting, click the Minuvo icon, then **Başlat**.
+
+## How to use (one click)
+
+1. Install once (steps above).
+2. Log in to the Minuvo web app once in the same browser. If you are not logged in, the first click opens the login
+   page for you; log in, go back to the meeting tab and click again.
+3. In a meeting tab (Meet, Teams web, Zoom web) click the Minuvo icon, or press **Alt+M**: the panel opens and
+   captions start with your remembered languages (default Turkish <-> English) and microphone choice.
+4. First time only: tick "Anladim, katilimcilari bilgilendirecegim" in the panel once. From then on the click starts
+   without questions (asked again only when the server's recording notice changes). While recording, the panel has a
+   "bildirimi panoya kopyala" button to paste the notice into the meeting chat.
+5. Microphone: the first time use the single "Mikrofon izni ver" link once.
+
+Chrome only allows tab capture after you click the icon (or Alt+M) ON THAT TAB; a page reload resets it, so click the
+icon again after reloading the meeting. Side-panel buttons do not count. Pairing with a code is a small fallback link
+in the panel for another browser. Developer-only: `?minuvoDebug=1` (or `localStorage.minuvoDebug = '1'`) turns on
+pid-only Meet debug logs; no normal step needs it.
 
 Requires Chrome 116+ (tab capture from the service worker with an offscreen document). Edge is Chromium-based and should
 work the same; it still needs a manual check.
@@ -25,7 +38,7 @@ work the same; it still needs a manual check.
 
 - Meet, Teams web and Zoom web: frames reach the backend, the meeting stays audible, captions appear in the panel.
 - `pipelineMs` p50/p95 from the panel's latency pill or the backend logs (budget ≤ 3 s).
-- Which gestures allow `getMediaStreamId`: action click → panel → Start button (expected), keyboard shortcut (not set up).
+- Which gestures allow `getMediaStreamId`: action click → panel → Start button (expected), keyboard shortcut Alt+M (same as the click; confirm on a real meeting).
 - Cookie-based token from the service worker (`credentials: 'include'` to the backend origin).
 
 ## Tests

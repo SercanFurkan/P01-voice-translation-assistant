@@ -34,7 +34,13 @@
     }
   ],
   "action": {
-    "default_title": "Minuvo"
+    "default_title": "Minuvo (Alt+M)"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": { "default": "Alt+M" },
+      "description": "Open Minuvo and start in this meeting tab"
+    }
   },
   "side_panel": {
     "default_path": "sidepanel.html"

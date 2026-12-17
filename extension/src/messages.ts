@@ -17,9 +17,28 @@ export type PanelRequest =
   | { type: 'capture.stop' }
   | { type: 'pair.start' }
   | { type: 'auth.status' }
-  | { type: 'auth.logout' };
+  | { type: 'auth.logout' }
+  | { type: 'start.outcome' };
 
 export type StartFailure = 'CONSENT_MISSING' | 'NOT_MEETING_TAB' | 'ALREADY_RUNNING' | 'TAB_CAPTURE_FAILED' | 'NO_TOKEN';
+
+/** Short Turkish texts for the user; no technical wording. */
+export function friendlyStartError(error: StartFailure, raw = ''): string {
+  switch (error) {
+    case 'TAB_CAPTURE_FAILED':
+      return /not been invoked|activeTab|invoked/i.test(raw)
+        ? 'Bu sekmede Minuvo simgesine (veya Alt+M) bir kez tıklayın — sayfa yenilenince Chrome izni sıfırlar.'
+        : 'Sekmenin sesi alınamadı. Sayfayı yenileyip Minuvo simgesine (veya Alt+M) tekrar tıklayın.';
+    case 'NO_TOKEN':
+      return "Minuvo'ya giriş yapın, sonra simgeye tekrar tıklayın.";
+    case 'CONSENT_MISSING':
+      return 'Başlamadan önce katılımcıları bilgilendirdiğinizi onaylayın.';
+    case 'NOT_MEETING_TAB':
+      return 'Bir Google Meet, Teams veya Zoom toplantı sekmesi açın.';
+    case 'ALREADY_RUNNING':
+      return 'Minuvo zaten bir toplantıyı dinliyor.';
+  }
+}
 
 export type StartResult = { ok: true } | { ok: false; error: StartFailure; message: string };
 
@@ -29,8 +48,18 @@ export interface PairingView {
   expiresAt: string;
 }
 
+/** What the last toolbar click / shortcut did, for the panel (it opens after the click). */
+export type ClickOutcome =
+  | { kind: 'started' }
+  | { kind: 'panel_only' }
+  | { kind: 'consent_needed' }
+  | { kind: 'login_needed' }
+  | { kind: 'error'; error: StartFailure; message: string };
+
 export interface AuthStatus {
   hasToken: boolean;
+  /** The login tab is open and the service worker is waiting for the token (up to 2 minutes). */
+  loginPending?: boolean;
   pairing: PairingView | null;
 }
 
