@@ -2306,7 +2306,9 @@ accurate; the end-of-meeting notes (who decided what, who owns which task) are t
 **Switch.** `POST_DIARIZATION` (default = `DIARIZATION`; `false` disables everything incl. audio retention). The pass
 runs only when the session's effective `config.diarization` is true **and** `SpeechServices.postDiarizer` exists,
 which `createSpeechServices` sets only with a real `SONIOX_API_KEY` and `MOCK_MODE` off. Mock mode keeps no audio.
-A v3 per-session diarization override alone does not enable it unless `POST_DIARIZATION=true`.
+A v3 per-session diarization override alone does not enable it unless `POST_DIARIZATION=true`. A session whose consent
+was given with the old notice `2026-12-02.1` (it told participants that no audio is kept) keeps no audio and gets no
+pass (`noticeAllowsTempAudio`, `backend/src/consent/notices.ts`).
 
 **Audio retention** (`backend/src/session/audio-retention.ts`).
 - `Session.writeAudio` appends every accepted PCM frame (the same bytes, in the same order, that the `SttSupervisor`
@@ -2317,17 +2319,22 @@ A v3 per-session diarization override alone does not enable it unless `POST_DIAR
   deleted, the pass is skipped) instead of leaving a hole.
 - Cap `POST_DIARIZATION_MAX_MINUTES` (180, ≤ 300 = Soniox file limit): past it the file is deleted at once and the
   live speakers stay.
-- Deleted: after the provider call settled (success, error, or timeout + the provider's own cleanup), when the meeting
-  ends without a pass (empty meeting, server shutdown), on `dispose` (meeting deleted, start failed, eviction), and
-  when the first stream falls back to no diarization. Startup + every 6 h: `.pcm` files older than 24 h are swept
-  (younger ones may belong to another process on the same `DATA_DIR`). Never served over HTTP; `DATA_DIR` is gitignored.
+- Deleted as early as possible: as soon as the upload succeeded (`onUploaded` callback of `PostDiarizer.diarize`,
+  i.e. right after `POST /v1/files`), on timeout or abort (`dispose`) without waiting for the provider cleanup, after
+  the provider call settled (error paths), when the meeting ends without a pass (empty meeting, server shutdown), on
+  `dispose` (meeting deleted, start failed, eviction), when the first stream falls back to no diarization, if ending
+  fails unexpectedly, and by the meeting deletion flow (`meetings/deletion.ts`, step `temp_audio`). At startup every
+  `.pcm` is deleted (one process; no session runs yet); afterwards every 6 h the ones older than 24 h. Never served
+  over HTTP; `DATA_DIR` is gitignored.
 
 **Flow** (`Session.doEnd` → `runSpeakerPass`).
 1. Drain as before (§9.3). `notes.prepareEnd()` → variants `pending`; if the pass runs, `NotesInfo.speakerPass =
    'running'` (in memory only, never persisted) and `session.ended` carries it.
 2. In the background: close the file, call `postDiarizer.diarize({audioPath, audioMs, languageHints (same as live),
-   clientReferenceId: sessionId}, {signal})`. Limit = `POST_DIARIZATION_TIMEOUT_MS` (90 s) + ½ × audio length (upload of
-   ≈ 115 MB per hour + provider time). On timeout the call is aborted and the session moves on immediately.
+   clientReferenceId: sessionId}, {signal, onUploaded})`. One deadline covers closing the file and the call: min(
+   `POST_DIARIZATION_TIMEOUT_MS` (90 s) + ½ × audio length, `POST_DIARIZATION_MAX_TIMEOUT_MS` (4 min)), so the notes
+   never wait longer than the cap. On timeout the call is aborted and the session moves on immediately. A rename during
+   the pass does not mark the notes stale (they are generated after it).
 3. On success: async cost recorded (`UsageMeter.addPostStt(model, ms)`: cost only, audio minutes were counted live),
    then the re-attribution below is applied synchronously; then (all paths) `notes.status` without `speakerPass` (after
    the persist that re-renders the transcripts), then the final notes start as before (`notes.ready` …).
@@ -2339,14 +2346,16 @@ A v3 per-session diarization override alone does not enable it unless `POST_DIAR
 (`SONIOX_ASYNC_MODEL`). `POST /v1/files` (multipart `file` = 44-byte WAV header + the PCM file streamed from disk,
 `client_reference_id`) → `POST /v1/transcriptions {model, file_id, enable_speaker_diarization: true, language_hints,
 client_reference_id}` → poll `GET /v1/transcriptions/{id}` every 2 s until `completed` (`error` → `STT_BAD_REQUEST`)
-→ `GET /v1/transcriptions/{id}/transcript` (tokens; only `start_ms`, `end_ms`, `speaker` are kept, text is dropped) →
+→ `GET /v1/transcriptions/{id}/transcript` (tokens; only `start_ms`, `end_ms`, `speaker` are kept, text is dropped;
+both reads retry up to 2× on 429/5xx/network) →
 `DELETE /v1/transcriptions/{id}` and `DELETE /v1/files/{id}` in every path (best effort; Soniox deletes leftovers after
 30 days). HTTP errors map like the live API (401/403 auth, 402 quota, 429 rate limit, 400 bad request, 5xx/network →
-`STT_UNAVAILABLE`); messages are sanitized.
+`STT_UNAVAILABLE`); messages are sanitized. A non-https `SONIOX_API_URL` is rejected at startup.
 
 **Re-attribution** (`backend/src/speakers/reattribute.ts`, pure; applied by `Session.applyReattribution`).
 - A provider label is a cluster only with ≥ 1500 ms of token audio (the live `MIN_SPEAKER_AUDIO_MS` rule) and only if
-  it owns at least one segment.
+  it owns at least one segment; labels owning no segment are left out **before** pairing (a live speaker is never
+  taken by a label that is then dropped).
 - Eligible segments: no speaker, or a speaker whose root is not a channel speaker. Channel speakers (`origin:
   'channel'`, "Me"/"Others") and their segments are never touched.
 - Segment → the cluster with the most token audio inside `[startMs, endMs]` (ties: first heard). No labelled audio →
@@ -2355,7 +2364,8 @@ client_reference_id}` → poll `GET /v1/transcriptions/{id}` every 2 s until `co
   cluster): the live id and its manual/platform name go to the cluster that best covers that speaker's audio. Other
   clusters get new speakers (next ordinals, first-heard order, same cap). A live root without a partner is **merged**
   into the speaker of its best cluster (registry merge rules: an unnamed target adopts a manual name; old ids keep
-  resolving; no empty speakers).
+  resolving). Exception: a live root with a manual or platform name is **not** merged into a target that has a name
+  too (two named people are never folded into one); it stays as its own speaker, its segments still move.
 - Order of changes: self-introduction names are cleared (`clearSelfIntroNames`), clusters allocated, merges, segment
   `speakerId`s set (only where the root changes), self-introductions detected again over all segments in index order
   (§17.12 rules, `AUTO_SPEAKER_NAMES`). Segment text, ids and translations are never changed.
