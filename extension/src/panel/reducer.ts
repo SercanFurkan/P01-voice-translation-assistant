@@ -2,6 +2,8 @@ import type {
   ErrorInfo,
   MeetingNotes,
   NotesInfo,
+  Speaker,
+  SpeakerId,
   SessionConfig,
   SessionState,
   StatusMessage,
@@ -17,6 +19,7 @@ export interface PanelRow {
   /** null = still a partial. */
   final: boolean;
   revision: number;
+  speakerId?: SpeakerId;
   translation: { text: string | null; status: 'pending' | 'streaming' | 'done' | 'failed' | 'skipped' } | null;
 }
 
@@ -27,6 +30,8 @@ export interface PanelState {
   config: SessionConfig | null;
   /** Ordered by segment index; partial last. */
   rows: PanelRow[];
+  /** Full speaker list incl. merged ones (protocol v3); empty on a v2 server. */
+  speakers: Speaker[];
   status: Pick<StatusMessage, 'stt' | 'translation' | 'liveNotes'> | null;
   liveNotes: MeetingNotes | null;
   finalNotes: MeetingNotes[];
@@ -44,6 +49,7 @@ export const initialPanelState: PanelState = {
   sessionState: null,
   config: null,
   rows: [],
+  speakers: [],
   status: null,
   liveNotes: null,
   finalNotes: [],
@@ -61,6 +67,7 @@ function fromSegment(s: TranscriptSegment): PanelRow {
     text: s.text,
     final: true,
     revision: Number.MAX_SAFE_INTEGER,
+    ...(s.speakerId ? { speakerId: s.speakerId } : {}),
     translation: s.translation ? { text: s.translation.text, status: s.translation.status } : null,
   };
 }
@@ -110,10 +117,11 @@ export function reducePanel(state: PanelState, event: PanelEvent): PanelState {
         sessionId: msg.sessionId,
         sessionState: msg.state,
         config: msg.config,
+        speakers: msg.speakers ?? [],
         rows: [
           ...msg.segments.map(fromSegment),
           ...(msg.partial && msg.partial.text
-            ? [{ id: msg.partial.segmentId, index: Number.MAX_SAFE_INTEGER, text: msg.partial.text, final: false, revision: msg.partial.revision, translation: null }]
+            ? [{ id: msg.partial.segmentId, index: Number.MAX_SAFE_INTEGER, text: msg.partial.text, final: false, revision: msg.partial.revision, ...(msg.partial.speakerId ? { speakerId: msg.partial.speakerId } : {}), translation: null }]
             : []),
         ],
         notes: msg.notes,
@@ -127,11 +135,13 @@ export function reducePanel(state: PanelState, event: PanelEvent): PanelState {
       if (msg.text === '') return { ...state, rows: state.rows.filter((r) => r.id !== msg.segmentId) };
       return {
         ...state,
-        rows: upsert(state.rows, { id: msg.segmentId, index: Number.MAX_SAFE_INTEGER, text: msg.text, final: false, revision: msg.revision, translation: null }),
+        rows: upsert(state.rows, { id: msg.segmentId, index: Number.MAX_SAFE_INTEGER, text: msg.text, final: false, revision: msg.revision, ...(msg.speakerId ? { speakerId: msg.speakerId } : {}), translation: null }),
       };
     }
     case 'transcript.final':
       return { ...state, rows: upsert(state.rows, fromSegment(msg.segment)) };
+    case 'speakers.update':
+      return { ...state, speakers: msg.speakers };
     case 'translation.partial':
       return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: msg.text, status: 'streaming' }) };
     case 'translation.final':
@@ -152,8 +162,8 @@ export function reducePanel(state: PanelState, event: PanelEvent): PanelState {
       return { ...state, finalNotes: upsertNotes(state.finalNotes, msg.notes) };
     case 'notes.status':
       return { ...state, notes: msg.notes };
-    case 'pong':
-      return state;
+    default:
+      return state; // pong and v3 messages the panel does not show
   }
 }
 

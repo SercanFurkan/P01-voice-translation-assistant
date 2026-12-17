@@ -1,4 +1,4 @@
-import type { LanguageCode, ServerMessage, SessionConsentInput } from '@p01/shared';
+import type { LanguageCode, ServerMessageV3, SessionConsentInput } from '@p01/shared';
 
 /** Options chosen in the side panel before starting. */
 export interface CaptureOptions {
@@ -46,7 +46,7 @@ export type CapturePhase = 'idle' | 'starting' | 'live' | 'reconnecting' | 'endi
 
 /** What the panel folds into its state: server messages plus local capture events. */
 export type PanelEvent =
-  | { kind: 'server'; msg: ServerMessage }
+  | { kind: 'server'; msg: ServerMessageV3 }
   | { kind: 'phase'; phase: CapturePhase }
   | { kind: 'warning'; code: 'MIC_DENIED' | 'AUDIO_DROPPED'; text: string }
   | { kind: 'failure'; code: string; text: string };
