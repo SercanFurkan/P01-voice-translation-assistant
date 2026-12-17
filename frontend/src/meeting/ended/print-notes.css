@@ -1,0 +1,33 @@
+/* Print additions for the notes page: numbered decisions, who said it, bold owners. Colour-free on purpose. */
+@media print {
+  .pn-decisions {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    counter-reset: decision;
+  }
+  .pn-decisions li {
+    position: relative;
+    margin-block-end: 6pt;
+    padding: 5pt 8pt 5pt 26pt;
+    border-inline-start: 3pt solid #147d6c;
+    break-inside: avoid;
+    counter-increment: decision;
+  }
+  .pn-decisions li::before {
+    content: counter(decision);
+    position: absolute;
+    inset-inline-start: 8pt;
+    font-weight: 800;
+  }
+  .pn-decisions strong,
+  .pn-actions td:first-child {
+    font-weight: 800;
+  }
+  .pn-who {
+    display: block;
+    margin-block-start: 2pt;
+    font-size: 9pt;
+    font-weight: 700;
+  }
+}

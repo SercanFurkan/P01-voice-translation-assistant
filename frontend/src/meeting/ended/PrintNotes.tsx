@@ -1,12 +1,14 @@
 import { createPortal } from 'react-dom';
-import type { MeetingNotes, TranscriptSegment } from '@p01/shared';
+import type { MeetingNotes, NoteItem, TranscriptSegment } from '@p01/shared';
 import { Logo } from '../../components/Logo';
 import { copy, UI_LANG } from '../../copy/copy';
-import { ownerLabel, speakerNames, type SpeakerIndex } from '../../speakers/speaker-index';
+import { ownerLabel } from '../../speakers/speaker-index';
 import { useSpeakerIndex } from '../../speakers/speakers-context';
 import { formatClock } from '../../state/session-store';
+import { attributeItem, attributionText, segmentLookup, type SegmentLookup } from './notes-attribution';
 import '../../speakers/speakers.css';
 import '../../styles/print.css';
+import './print-notes.css';
 
 export interface PrintNotesProps {
   /** The notes to print; null prints the transcript only, with a clear message. */
@@ -39,12 +41,24 @@ function Missing({ children }: { children: string }) {
   return <span className="pn-missing">{children}</span>;
 }
 
-function itemText(item: { text: string; speakerIds?: string[] }, speakers: SpeakerIndex): string {
-  const who = speakerNames(item.speakerIds, speakers);
-  return who.length > 0 ? `${item.text} (${who.join(', ')})` : item.text;
+/** Item text with who said it on its own line, so it survives a black and white printout. */
+function Item({ item, lookup }: { item: NoteItem; lookup: SegmentLookup }) {
+  const speakers = useSpeakerIndex();
+  const who = attributionText(attributeItem(item, lookup, speakers));
+  return (
+    <>
+      <span>{item.text}</span>
+      {who ? (
+        <span className="pn-who">
+          <bdi>{who}</bdi>
+        </span>
+      ) : null}
+    </>
+  );
 }
 
-function NotesSections({ notes }: { notes: MeetingNotes }) {
+function NotesSections({ notes, segments }: { notes: MeetingNotes; segments: readonly TranscriptSegment[] }) {
+  const lookup = segmentLookup(segments);
   const lang = notes.language;
   const speakers = useSpeakerIndex();
   const keywords = readKeywords(notes);
@@ -66,31 +80,18 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
         </section>
       ) : null}
 
-      {notes.keyPoints.length > 0 ? (
-        <section className="pn-section">
-          <h2 lang={UI_LANG}>Key points</h2>
-          <ul className="pn-list">
-            {notes.keyPoints.map((item, index) => (
-              <li key={index} dir="auto">
-                {itemText(item, speakers)}
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
-
       <section className="pn-section">
         <h2 lang={UI_LANG}>{copy.notes.decisions}</h2>
         {notes.decisions.length === 0 ? (
           <p className="pn-empty">{copy.notes.noDecisions}</p>
         ) : (
-          <ul className="pn-list">
+          <ol className="pn-decisions">
             {notes.decisions.map((item, index) => (
               <li key={index} dir="auto">
-                {itemText(item, speakers)}
+                <Item item={item} lookup={lookup} />
               </li>
             ))}
-          </ul>
+          </ol>
         )}
       </section>
 
@@ -110,7 +111,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
             <tbody>
               {notes.actionItems.map((item, index) => (
                 <tr key={index}>
-                  <td>{ownerLabel(item, speakers) ? <bdi>{ownerLabel(item, speakers)}</bdi> : <Missing>{copy.notes.unassigned}</Missing>}</td>
+                  <td>{ownerLabel(item, speakers) ? <strong><bdi>{ownerLabel(item, speakers)}</bdi></strong> : <Missing>{copy.notes.unassigned}</Missing>}</td>
                   <td dir="auto">{item.task}</td>
                   <td>{item.due ? <bdi>{item.due}</bdi> : <Missing>{copy.notes.noDue}</Missing>}</td>
                 </tr>
@@ -120,6 +121,19 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
         )}
       </section>
 
+      {notes.keyPoints.length > 0 ? (
+        <section className="pn-section">
+          <h2 lang={UI_LANG}>Key points</h2>
+          <ul className="pn-list">
+            {notes.keyPoints.map((item, index) => (
+              <li key={index} dir="auto">
+                <Item item={item} lookup={lookup} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+
       <section className="pn-section">
         <h2 lang={UI_LANG}>{copy.notes.openQuestions}</h2>
         {notes.openQuestions.length === 0 ? (
@@ -128,7 +142,7 @@ function NotesSections({ notes }: { notes: MeetingNotes }) {
           <ul className="pn-list">
             {notes.openQuestions.map((item, index) => (
               <li key={index} dir="auto">
-                {itemText(item, speakers)}
+                <Item item={item} lookup={lookup} />
               </li>
             ))}
           </ul>
@@ -168,7 +182,7 @@ export function PrintNotes({ notes, segments, languages, startedAt, durationMs }
       </header>
 
       {notes ? (
-        <NotesSections notes={notes} />
+        <NotesSections notes={notes} segments={segments} />
       ) : (
         <p className="pn-banner" role="note">
           Meeting notes are not available for this meeting. The transcript follows.
