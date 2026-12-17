@@ -36,11 +36,11 @@ Open [http://127.0.0.1:8787](http://127.0.0.1:8787). The default bind address is
 Two double-clickable scripts in `scripts/` (PowerShell 5.1+, no admin rights):
 
 ```powershell
-scripts\start.cmd   # git pull --ff-only (clean tree only), npm ci if needed, build:prod + extension, server in a new window
+scripts\start.cmd   # builds the local code as-is (build:prod + extension), restarts the server, opens http://127.0.0.1:8787/app
 scripts\stop.cmd    # stops the server tree and any dev server of this repo on 8787/5173
 ```
 
-Options: `start.ps1 -Port 8787 -NoUpdate -Foreground`, `stop.ps1 -DryRun`. `start` refuses to run if the port is busy or `.env` is missing, and prints the provider modes from `/api/config` (with a warning for mock). When the extension build changed, reload it on `chrome://extensions`. Stopping ends a running meeting abruptly; saved segments remain.
+`start` never touches git by default, so uncommitted work is safe. Options: `-Update` (opt-in `git pull --ff-only`, only on a clean tree with an upstream; never stash/reset/checkout), `-Port 8787`, `-NoBrowser`, `-Foreground`. If the port is busy with a Minuvo server of this repo it is stopped and restarted; a foreign process is never killed. `npm ci` runs only when `node_modules` is missing or `package-lock.json` changed since the last install. It prints the provider modes from `/api/config` (warning for mock). When the extension build changed, reload it on `chrome://extensions`. `stop.ps1 -DryRun` lists what would be stopped. Stopping ends a running meeting abruptly; saved segments remain.
 
 ## Accounts
 
