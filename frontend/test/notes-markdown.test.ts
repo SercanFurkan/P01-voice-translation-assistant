@@ -33,7 +33,7 @@ describe('escapeMarkdown', () => {
 describe('buildNotesMarkdown', () => {
   it('writes every section in order', () => {
     const md = buildNotesMarkdown({ notes: withKeywords, segments: [seg({ text: 'Merhaba.', startMs: 65_000 })] });
-    const order = ['# Lansman planı', '## Summary', 'Ekip lansman', '**Keywords:**', '## Key points', '## Decisions', '## Action items', '## Open questions', '## Transcript'];
+    const order = ['# Lansman planı', '## Summary', 'Ekip lansman', '**Keywords:**', '## Decisions', '## Action items', '## Key points', '## Open questions', '## Transcript'];
     let last = -1;
     for (const part of order) {
       const at = md.indexOf(part);
@@ -45,13 +45,13 @@ describe('buildNotesMarkdown', () => {
   it('uses bullets for key points, decisions and open questions', () => {
     const md = buildNotesMarkdown({ notes, segments: [] });
     expect(md).toContain('- Lansman takvimde');
-    expect(md).toContain('- Lansman 1 Aralık');
+    expect(md).toContain('1. Lansman 1 Aralık');
     expect(md).toContain('- Kurumsal paket fiyatı ne olacak?');
   });
 
   it('writes action items as to-dos with who and when', () => {
     const md = buildNotesMarkdown({ notes, segments: [] });
-    expect(md).toContain('- [ ] Ayşe: Duyuruyu hazırla (due: önümüzdeki cuma)');
+    expect(md).toContain('- [ ] **Ayşe**: Duyuruyu hazırla (due: önümüzdeki cuma)');
     expect(md).toContain('- [ ] Toplantı odasını ayır');
     expect(md).not.toContain('Unassigned');
   });
@@ -117,7 +117,7 @@ describe('buildNotesMarkdown', () => {
     const md = buildNotesMarkdown({ notes: tricky, segments: [] });
     expect(md).toContain('# Q3 ' + esc('*plan*') + ' ' + esc('[draft]'));
     expect(md).toContain(BS + '# Not a heading');
-    expect(md).toContain('- Use snake' + BS + '_case names');
+    expect(md).toContain('1. Use snake' + BS + '_case names');
   });
 
   it('adds the meeting date under the title when given', () => {
