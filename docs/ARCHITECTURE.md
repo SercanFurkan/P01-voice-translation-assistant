@@ -2235,7 +2235,7 @@ inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.
 - `AUTO_SPEAKER_NAMES` (default `true`; needs diarization). Each final segment that has a `speakerId` goes through
   `detectSelfIntroduction(text, language)` (`backend/src/speakers/self-intro.ts`: pure, deterministic, English and
   Turkish, high precision; no LLM, no cost). Entry point in the session: `Session.onSegmentSpeakerAssigned(segment)`;
-  call it whenever a segment gets a speakerId, also when a backfill assigns one later.
+  it is called from the `segmentAttributed` hook (new finals and backfilled finals alike), i.e. after the segment was sent with its `speakerId`, so a fresh final goes `speakers.update` (new speaker) -> `transcript.final` -> `speakers.update` (name).
 - Applying (`SpeakerRegistry.selfIntroName`, resolved through merges): a speaker with no name and origin `diarization`
   gets `displayName = name` and `nameSource: 'self-intro'` (additive `Speaker` field). The origin is NOT set to
   `manual`, so a later manual rename always wins; a manual, platform or channel name is never touched. Channel speakers

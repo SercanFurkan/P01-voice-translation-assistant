@@ -731,7 +731,6 @@ export class Session {
     }
     this.segments.push(segment);
     this.segmentsById.set(segment.id, segment);
-    this.onSegmentSpeakerAssigned(segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
     if (speakerId !== undefined) this.segmentAttributed(segment, 'final');
@@ -770,8 +769,8 @@ export class Session {
    * which are often a new speaker's first words ("Hi, I'm ..."). Subclasses/tests may observe it.
    */
   protected segmentAttributed(segment: TranscriptSegment, how: 'final' | 'backfill'): void {
-    void segment;
     void how;
+    this.onSegmentSpeakerAssigned(segment);
   }
 
   /** True once levels arrived on a session that captures both the mic and the tab. */

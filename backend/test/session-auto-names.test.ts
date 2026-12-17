@@ -9,12 +9,12 @@ const names = (h: Harness) => h.session.speakers.list().map((s) => s.displayName
 const say = (h: Harness, text: string, label: string, start = 0) => h.stt.current.final(text, 'en', start, start + 2000, label);
 
 describe('automatic names from self-introductions (session)', () => {
-  it('names the speaker, announces it before the final and marks nameSource', async () => {
+  it('names the speaker, announces it right after the final (hook order) and marks nameSource', async () => {
     const h = await diarized();
     h.sink.clear();
     say(h, "Hi, my name is Hasan.", '1');
     const types = h.sink.messages.map((m: ServerMessageV3) => m.type).filter((t) => t === 'speakers.update' || t === 'transcript.final');
-    expect(types).toEqual(['speakers.update', 'speakers.update', 'transcript.final']);
+    expect(types).toEqual(['speakers.update', 'transcript.final', 'speakers.update']);
     expect(h.session.speakers.list()[0]).toMatchObject({ displayName: 'Hasan', origin: 'diarization', nameSource: 'self-intro' });
     h.session.dispose();
   });
@@ -98,6 +98,20 @@ describe('automatic names from self-introductions (session)', () => {
     say(h, "Hi, my name is Hasan.", '1');
     const update = h.sink.ofType('speakers.update')[0]!;
     expect(toV2(update)).toBeNull();
+    h.session.dispose();
+  });
+});
+
+describe('backfilled first line', () => {
+  it('a pending first final "Hi, I\'m Hasan" names the speaker once a later final crosses the threshold', async () => {
+    const h = await diarized();
+    h.stt.current.final("Hi, I'm Hasan.", 'en', 0, 600, '1');
+    expect(h.session.speakers.list()).toEqual([]);
+    h.sink.clear();
+    h.stt.current.final('Nice to meet you all.', 'en', 700, 2500, '1');
+    const updates = h.sink.ofType('speakers.update');
+    expect(updates.at(-1)!.speakers[0]).toMatchObject({ displayName: 'Hasan', nameSource: 'self-intro' });
+    expect(h.session.speakers.get('spk-1')).toMatchObject({ displayName: 'Hasan' });
     h.session.dispose();
   });
 });
