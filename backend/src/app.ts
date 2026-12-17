@@ -35,6 +35,7 @@ import type { HealthProbe } from './metrics/types';
 import { UsageLedger } from './usage/ledger';
 import type { UsagePrices } from './usage/prices';
 import { SessionManager } from './session/session-manager';
+import { sweepTempAudio, tempAudioDir } from './session/audio-retention';
 import { createSessionStorage } from './storage/factory';
 import { loadSpeechServices } from './services';
 import { WsGateway } from './ws/gateway';
@@ -289,6 +290,11 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
 
   retention?.start();
   usage.start();
+  // Temp audio of the speaker pass (ARCHITECTURE §17.13): crash leftovers older than 24 h go now and every 6 h.
+  const audioLog = log.child({ component: 'tmp-audio' });
+  void sweepTempAudio(tempAudioDir(config.dataDir), audioLog);
+  const audioSweep = setInterval(() => void sweepTempAudio(tempAudioDir(config.dataDir), audioLog), 6 * 3_600_000);
+  audioSweep.unref();
   const port = (server.address() as AddressInfo).port;
   if (config.port === 0 && !options.env.ALLOWED_ORIGINS?.trim()) config.allowedOrigins = defaultAllowedOrigins(port);
   const host = config.host.includes(':') ? `[${config.host}]` : config.host;
@@ -301,6 +307,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     liveNotes: services.modes.liveNotes.enabled ? `${services.modes.liveNotes.model}(${services.modes.liveNotes.mode})` : 'off',
     authRequired: config.authRequired,
     storage: config.storageBackend,
+    speakerPass: config.postDiarization && services.postDiarizer ? services.postDiarizer.model : 'off',
   });
 
   if (config.production) for (const warning of checkProduction(options.env, config).warnings) log.warn(warning);
@@ -312,6 +319,7 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
     closing ??= (async () => {
       beginDrain();
       log.info('closing: ending sessions');
+      clearInterval(audioSweep);
       await retention?.close();
       await sessions.shutdown().catch((err: unknown) => log.error('session shutdown failed', { err }));
       gateway.closeAll('server closing');

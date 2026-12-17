@@ -1,0 +1,119 @@
+import { describe, expect, it } from 'vitest';
+import type { PostDiarizationToken, Speaker, TranscriptSegment } from '@p01/shared';
+import { planReattribution } from '../src/speakers/reattribute';
+
+const spk = (n: number, over: Partial<Speaker> = {}): Speaker => ({
+  id: `spk-${n}`,
+  ordinal: n,
+  label: `Speaker ${n}`,
+  displayName: null,
+  origin: 'diarization',
+  mergedInto: null,
+  ...over,
+});
+
+const seg = (i: number, speakerId?: string, startMs = i * 2000, endMs = startMs + 2000): TranscriptSegment => ({
+  id: `seg-${String(i + 1).padStart(6, '0')}`,
+  index: i,
+  text: `line ${i}`,
+  language: 'en',
+  startMs,
+  endMs,
+  source: 'mic',
+  translation: { status: 'done', language: 'tr', text: `satır ${i}` },
+  finalizedAt: '2026-12-17T10:00:00.000Z',
+  ...(speakerId !== undefined ? { speakerId } : {}),
+});
+
+/** One token over the inner 1800 ms of segment i. */
+const tok = (i: number, speaker: string): PostDiarizationToken => ({ startMs: i * 2000 + 100, endMs: i * 2000 + 1900, speaker });
+
+describe('planReattribution', () => {
+  it('6 clusters where live had 4: one-to-one reuse by overlap, new speakers in first-heard order', () => {
+    const live = ['spk-1', 'spk-1', 'spk-2', 'spk-2', 'spk-3', 'spk-4', 'spk-1', 'spk-1', 'spk-2', 'spk-2', 'spk-3', 'spk-4'];
+    const truth = ['R', 'S', 'T', 'U', 'V', 'W', 'R', 'S', 'T', 'U', 'V', 'W'];
+    const plan = planReattribution({
+      segments: live.map((id, i) => seg(i, id)),
+      speakers: [spk(1), spk(2), spk(3), spk(4)],
+      tokens: truth.map((label, i) => tok(i, label)),
+    });
+    expect(plan.clusters.map((c) => [c.label, c.reuse])).toEqual([
+      ['R', 'spk-1'],
+      ['S', null],
+      ['T', 'spk-2'],
+      ['U', null],
+      ['V', 'spk-3'],
+      ['W', 'spk-4'],
+    ]);
+    expect([...plan.segmentLabels.values()]).toEqual(truth);
+    expect(plan.merges).toEqual([]);
+  });
+
+  it('the majority by token audio wins inside a segment; unlabelled segments are left out', () => {
+    const plan = planReattribution({
+      segments: [seg(0, 'spk-1'), seg(1, 'spk-1')],
+      speakers: [spk(1)],
+      tokens: [
+        { startMs: 0, endMs: 700, speaker: 'A' },
+        { startMs: 700, endMs: 2000, speaker: 'B' },
+        { startMs: 5000, endMs: 7000, speaker: 'A' },
+        { startMs: 9000, endMs: 10_000, speaker: 'B' },
+      ],
+    });
+    expect(plan.segmentLabels.get('seg-000001')).toBe('B');
+    expect(plan.segmentLabels.has('seg-000002')).toBe(false);
+  });
+
+  it('labels below MIN_SPEAKER_AUDIO_MS are ignored', () => {
+    const plan = planReattribution({
+      segments: [seg(0, 'spk-1'), seg(1, 'spk-1')],
+      speakers: [spk(1)],
+      tokens: [tok(0, 'A'), { startMs: 2100, endMs: 2500, speaker: 'stray' }, { startMs: 2500, endMs: 3900, speaker: 'A' }],
+    });
+    expect(plan.clusters.map((c) => c.label)).toEqual(['A']);
+    expect(plan.segmentLabels.get('seg-000002')).toBe('A');
+  });
+
+  it('a live speaker without a partner is merged into its best cluster (reconnect split one person)', () => {
+    const plan = planReattribution({
+      segments: [seg(0, 'spk-1'), seg(1, 'spk-2'), seg(2, 'spk-3'), seg(3, 'spk-2')],
+      speakers: [spk(1), spk(2), spk(3, { displayName: 'Ayşe', origin: 'manual' })],
+      tokens: [tok(0, 'A'), tok(1, 'B'), tok(2, 'A'), tok(3, 'B')],
+    });
+    expect(plan.clusters.map((c) => [c.label, c.reuse])).toEqual([
+      ['A', 'spk-1'],
+      ['B', 'spk-2'],
+    ]);
+    expect(plan.merges).toEqual([{ from: 'spk-3', label: 'A' }]);
+  });
+
+  it('segments without a speaker get one; merged live speakers count as their root', () => {
+    const plan = planReattribution({
+      segments: [seg(0), seg(1, 'spk-2'), seg(2, 'spk-1')],
+      speakers: [spk(1), spk(2, { mergedInto: 'spk-1' })],
+      tokens: [tok(0, 'A'), tok(1, 'A'), tok(2, 'A')],
+    });
+    expect(plan.clusters).toEqual([{ label: 'A', audioMs: 5400, firstMs: 100, reuse: 'spk-1' }]);
+    expect(plan.segmentLabels.size).toBe(3);
+  });
+
+  it('channel speakers are never touched or counted', () => {
+    const plan = planReattribution({
+      segments: [seg(0, 'spk-1'), seg(1, 'spk-2')],
+      speakers: [spk(1, { label: 'Me', origin: 'channel', isLocalUser: true }), spk(2)],
+      tokens: [tok(0, 'A'), tok(1, 'A')],
+    });
+    expect(plan.segmentLabels.has('seg-000001')).toBe(false);
+    expect(plan.clusters.map((c) => c.reuse)).toEqual(['spk-2']);
+  });
+
+  it('a label heard only where there is no segment is not a speaker; no tokens = empty plan', () => {
+    const plan = planReattribution({
+      segments: [seg(0, 'spk-1')],
+      speakers: [spk(1)],
+      tokens: [tok(0, 'A'), { startMs: 10_000, endMs: 14_000, speaker: 'ghost' }],
+    });
+    expect(plan.clusters.map((c) => c.label)).toEqual(['A']);
+    expect(planReattribution({ segments: [seg(0, 'spk-1')], speakers: [spk(1)], tokens: [] }).clusters).toEqual([]);
+  });
+});
