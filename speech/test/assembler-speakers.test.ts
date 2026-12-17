@@ -180,3 +180,60 @@ describe('assembler: speakers', () => {
     ]);
   });
 });
+
+describe('assembler: short turns after a pause (DEFAULT_TURN_GAP_MS)', () => {
+  it('a short reply of another speaker after a pause, at the end of a sentence, is its own segment (each kind of close)', () => {
+    // "...the plan" (1) [pause 500 ms] "Yes." (2, 300 ms) with no punctuation between the turns.
+    const head = [fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' the', 700, 900, '1'), fin(' plan', 900, 1300, '1')];
+    const sentence = finals(run([[...head, fin(' Yes', 1800, 2100, '2'), fin('.', 2100, 2110)]]));
+    expect(sentence.map((f) => [f.text, f.speaker, f.startMs, f.endMs])).toEqual([
+      ['That is the plan', '1', 0, 1300],
+      ['Yes.', '2', 1800, 2110],
+    ]);
+    for (const closer of [END, FIN]) {
+      const out = finals(run([[...head, fin(' yes', 1800, 2100, '2'), closer]]));
+      expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is the plan', '1'], ['yes', '2']]);
+    }
+    const a = new TokenAssembler();
+    a.push([...head, fin(' yes', 1800, 2100, '2')]);
+    expect(finals(a.flush(true)).map((f) => f.speaker)).toEqual(['1', '2']);
+  });
+
+  it('the same short run without a pause (a label flip) stays in the segment, as before', () => {
+    const out = finals(run([[fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' it', 700, 1000, '1'), fin(' yes', 1300, 1600, '2'), fin('.', 1600, 1610)]]));
+    expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is it yes.', '1']]);
+  });
+
+  it('a run that starts inside a word (no leading space) is never a turn, even after a gap', () => {
+    const out = finals(run([[fin('Bi', 0, 400, '1'), fin('cy', 400, 800, '1'), fin('cle', 1400, 1600, '2'), fin('.', 1600, 1610)]]));
+    expect(out).toHaveLength(1);
+  });
+
+  it('a short leading turn after a pause is not absorbed into the following run', () => {
+    // "Right." (1, 300 ms) [pause 600 ms] "So we ship it" (2, long)
+    const ev = run([[fin('Right', 0, 300, '1'), fin(' so', 900, 1300, '2'), fin(' we', 1300, 1600, '2'), fin(' ship', 1600, 2000, '2'), fin('.', 2000, 2010)]]);
+    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['Right', '1'], ['so we ship.', '2']]);
+  });
+
+  it('a fast exchange without punctuation keeps every turn with its own speaker', () => {
+    const ev = run([[
+      fin('You', 0, 200, '1'), fin(' ride', 200, 400, '1'), fin(' a', 400, 500, '1'), fin(' bike', 500, 800, '1'),
+      fin(' yes', 1300, 1450, '2'),
+      fin(' really', 1900, 2300, '1'), fin('?', 2300, 2310),
+    ]]);
+    expect(finals(ev).map((f) => [f.text, f.speaker])).toEqual([['You ride a bike', '1'], ['yes', '2'], ['really?', '1']]);
+  });
+
+  it('a short interjection needs a pause on both sides to split; otherwise the majority rule stays', () => {
+    const onlyBefore = run([[fin('We', 0, 700, '1'), fin(' mm', 1200, 1400, '2'), fin(' agree', 1400, 2200, '1'), fin('.', 2200, 2210)]]);
+    expect(finals(onlyBefore).map((f) => [f.text, f.speaker])).toEqual([['We mm agree.', '1']]);
+    const onlyAfter = run([[fin('We', 0, 700, '1'), fin(' mm', 700, 900, '2'), fin(' agree', 1400, 2200, '1'), fin('.', 2200, 2210)]]);
+    expect(finals(onlyAfter).map((f) => [f.text, f.speaker])).toEqual([['We mm agree.', '1']]);
+  });
+
+  it('turnGapMs: Infinity restores the old behaviour', () => {
+    const head = [fin('That', 0, 400, '1'), fin(' is', 400, 700, '1'), fin(' the', 700, 900, '1'), fin(' plan', 900, 1300, '1')];
+    const out = finals(run([[...head, fin(' Yes', 1800, 2100, '2'), fin('.', 2100, 2110)]], { turnGapMs: Infinity }));
+    expect(out.map((f) => [f.text, f.speaker])).toEqual([['That is the plan Yes.', '1']]);
+  });
+});
