@@ -34,7 +34,7 @@ work the same; it still needs a manual check.
 
 ## Who is speaking (Google Meet, issue #3 phase A)
 
-A content script (`src/meet/`, built to `dist/content-meet.js`) reads Meet's page and reports who is in the call and who
+A content script (`src/meet/`, built to `dist/content-meeting.js`) reads Meet's page and reports who is in the call and who
 speaks. The offscreen document turns it into `meeting.participants` / `meeting.speaking` on the session timeline and sends
 it **only if** `GET /api/config` has `features.platformSpeakers === true` (today it does not, so nothing is sent and nothing
 changes). No signal (no tiles, selectors broken) also means nothing changes. Selector table and sources:

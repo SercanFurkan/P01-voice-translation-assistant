@@ -46,8 +46,8 @@ const speakingEvents = (sent: MeetClientMessage[]) => sent.flatMap((m) => (m.typ
 describe('MeetSignalForwarder: the server gate', () => {
   it('gate unknown: nothing is sent (signals wait); gate true: roster first, then edges, on the session timeline', () => {
     const { f, timers, sent, wall } = setup();
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(-300) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(-300) }] });
     timers.advance(2000);
     expect(sent).toEqual([]);
     f.setGate(true);
@@ -59,8 +59,8 @@ describe('MeetSignalForwarder: the server gate', () => {
   it('gate closed (server does not advertise platformSpeakers): nothing is ever sent, nothing is kept', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(false);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
     timers.advance(5000);
     f.onOffline();
     f.onOnline();
@@ -80,19 +80,19 @@ describe('MeetSignalForwarder: batching and limits', () => {
   it('edges are batched: nothing before 500 ms, then one message; at most 100 events per message', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(-2000), participants: ROSTER });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(-2000), participants: ROSTER });
     timers.advance(10); // roster goes out at once
     expect(sent.map((m) => m.type)).toEqual(['meeting.participants']);
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
     timers.advance(400);
     expect(sent).toHaveLength(1);
     timers.advance(150);
     expect(sent).toHaveLength(2);
     // Alternate p1 on/off 250 times: each flips the model, so each is an edge.
     const flips = Array.from({ length: 250 }, (_, i) => ({ pid: 'p1', speaking: i % 2 === 1, at: wall(i + 1) }));
-    f.handle({ kind: 'speaking', events: flips.slice(0, 100) });
-    f.handle({ kind: 'speaking', events: flips.slice(100, 200) });
-    f.handle({ kind: 'speaking', events: flips.slice(200) });
+    f.handle({ kind: 'speaking', platform: 'meet', events: flips.slice(0, 100) });
+    f.handle({ kind: 'speaking', platform: 'meet', events: flips.slice(100, 200) });
+    f.handle({ kind: 'speaking', platform: 'meet', events: flips.slice(200) });
     timers.advance(600);
     const speaking = sent.filter((m) => m.type === 'meeting.speaking');
     expect(speaking.length).toBeGreaterThan(2);
@@ -106,7 +106,7 @@ describe('MeetSignalForwarder: batching and limits', () => {
     const big = Array.from({ length: 70 }, (_, i) => ({ pid: `p${i}`, name: `Person ${i}`, isSelf: i === 69 }));
     big.push({ pid: 'p0', name: 'Dup', isSelf: false }, { pid: 'x', name: '‮​', isSelf: false });
     big.push({ pid: 'long', name: 'N'.repeat(200) + '\u0007', isSelf: false });
-    f.handle({ kind: 'participants', at: wall(0), participants: big });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: big });
     timers.advance(10);
     const msg = sent[0]!;
     expect(msg.type).toBe('meeting.participants');
@@ -121,10 +121,10 @@ describe('MeetSignalForwarder: batching and limits', () => {
   it('garbage from the content script is ignored', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: 'nope' as never });
-    f.handle({ kind: 'participants', at: Number.NaN, participants: ROSTER });
-    f.handle({ kind: 'speaking', events: 'nope' as never });
-    f.handle({ kind: 'speaking', events: [null, { pid: '', speaking: true, at: 1 }, { pid: 'p1', speaking: 'yes', at: 1 }, { pid: 'p1', speaking: true, at: Number.NaN }] as never });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: 'nope' as never });
+    f.handle({ kind: 'participants', platform: 'meet', at: Number.NaN, participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: 'nope' as never });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [null, { pid: '', speaking: true, at: 1 }, { pid: 'p1', speaking: 'yes', at: 1 }, { pid: 'p1', speaking: true, at: Number.NaN }] as never });
     timers.advance(2000);
     expect(sent).toEqual([]);
   });
@@ -132,12 +132,12 @@ describe('MeetSignalForwarder: batching and limits', () => {
   it('an edge for someone who is not in the roster is never sent', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'stranger', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'stranger', speaking: true, at: wall(0) }] });
     timers.advance(2000);
     expect(speakingEvents(sent)).toEqual([]);
     // ... but once the roster has them, the running state is applied.
-    f.handle({ kind: 'participants', at: wall(2000), participants: [...ROSTER, { pid: 'stranger', name: 'Cem Example', isSelf: false }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(2000), participants: [...ROSTER, { pid: 'stranger', name: 'Cem Example', isSelf: false }] });
     timers.advance(2000);
     expect(speakingEvents(sent)).toEqual([{ pid: 'stranger', speaking: true, at: expect.any(Number) }]);
   });
@@ -147,14 +147,14 @@ describe('MeetSignalForwarder: open intervals', () => {
   it('stop() closes every open interval before it is silent', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(0) }, { pid: 'p2', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(0) }, { pid: 'p2', speaking: true, at: wall(0) }] });
     timers.advance(600);
     timers.advance(300);
     f.stop();
     const edges = speakingEvents(sent);
     expect(edges.filter((e) => !e.speaking).map((e) => e.pid).sort()).toEqual(['p1', 'p2']);
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(5000) }] });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(5000) }] });
     timers.advance(5000);
     expect(speakingEvents(sent)).toHaveLength(edges.length); // ignored after stop
   });
@@ -162,8 +162,8 @@ describe('MeetSignalForwarder: open intervals', () => {
   it('disconnect closes open intervals; reconnect re-sends the roster and re-opens who still speaks', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
     timers.advance(1000);
     sent.length = 0;
     f.onOffline();
@@ -181,8 +181,8 @@ describe('MeetSignalForwarder: open intervals', () => {
     let ok = false;
     const { f, timers, sent, wall } = setup({ transportOk: () => ok });
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p2', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p2', speaking: true, at: wall(0) }] });
     timers.advance(3000);
     expect(sent).toEqual([]);
     ok = true;
@@ -194,8 +194,8 @@ describe('MeetSignalForwarder: open intervals', () => {
   it('edge times per person never go backwards after conversion', () => {
     const { f, timers, sent, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(-100) }, { pid: 'p1', speaking: false, at: wall(-400) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(-100) }, { pid: 'p1', speaking: false, at: wall(-400) }] });
     timers.advance(1000);
     const [a, b] = speakingEvents(sent);
     expect(b!.at).toBeGreaterThanOrEqual(a!.at);
@@ -207,7 +207,7 @@ describe('MeetSignalForwarder: open intervals', () => {
     const f = new MeetSignalForwarder({ timeline: new SessionTimeline(), timers, send: (m) => (sent.push(m), true) });
     f.setGate(true);
     f.onOnline();
-    f.handle({ kind: 'participants', at: timers.now(), participants: ROSTER });
+    f.handle({ kind: 'participants', platform: 'meet', at: timers.now(), participants: ROSTER });
     timers.advance(2000);
     expect(sent).toEqual([]);
   });
@@ -217,8 +217,8 @@ describe('privacy', () => {
   it('forwarder logs carry ids only, never names', () => {
     const { f, timers, logs, wall } = setup();
     f.setGate(true);
-    f.handle({ kind: 'participants', at: wall(0), participants: ROSTER });
-    f.handle({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
+    f.handle({ kind: 'participants', platform: 'meet', at: wall(0), participants: ROSTER });
+    f.handle({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: wall(0) }] });
     timers.advance(2000);
     f.stop();
     expect(logs.length).toBeGreaterThan(0);
@@ -259,7 +259,7 @@ async function runnerWith(gate: (() => Promise<boolean>) | undefined) {
 }
 
 const meetTexts = (s: FakeSocket) => s.texts().filter((m) => m.type.startsWith('meeting.'));
-const SIGNAL_ROSTER = { kind: 'participants', at: 0, participants: ROSTER } as const;
+const SIGNAL_ROSTER = { kind: 'participants', platform: 'meet', at: 0, participants: ROSTER } as const;
 
 describe('MeetingRunner: Meet signal gate end to end', () => {
   it('server without features.platformSpeakers (today): no meeting.* message, the session is unaffected', async () => {
@@ -268,7 +268,7 @@ describe('MeetingRunner: Meet signal gate end to end', () => {
     sockets[0]!.receive(STARTED);
     frame();
     runner.handleMeetSignal({ ...SIGNAL_ROSTER, at: timers.now() });
-    runner.handleMeetSignal({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: timers.now() }] });
+    runner.handleMeetSignal({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: timers.now() }] });
     timers.advance(3000);
     runner.stop();
     expect(meetTexts(sockets[0]!)).toEqual([]);
@@ -297,7 +297,7 @@ describe('MeetingRunner: Meet signal gate end to end', () => {
       frame();
     }
     runner.handleMeetSignal({ ...SIGNAL_ROSTER, at: timers.now() });
-    runner.handleMeetSignal({ kind: 'speaking', events: [{ pid: 'p1', speaking: true, at: timers.now() }] });
+    runner.handleMeetSignal({ kind: 'speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: timers.now() }] });
     timers.advance(1000);
     runner.stop();
     const types = sockets[0]!.texts().map((m) => m.type);

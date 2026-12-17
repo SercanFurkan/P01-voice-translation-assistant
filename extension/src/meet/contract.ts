@@ -8,7 +8,8 @@
  * They are never logged. Debug logs use the (opaque) participant id only.
  */
 
-export const MEET_PLATFORM = 'meet' as const;
+export type MeetingPlatform = 'meet' | 'teams' | 'zoom';
+export const MEETING_PLATFORMS: readonly MeetingPlatform[] = ['meet', 'teams', 'zoom'];
 
 /** Hard limits of the contract. */
 export const MAX_PARTICIPANTS = 50;
@@ -30,7 +31,7 @@ export interface MeetParticipant {
 /** Full replace of the roster. `at` = session audio timeline, ms. */
 export interface MeetParticipantsMessage {
   type: 'meeting.participants';
-  platform: typeof MEET_PLATFORM;
+  platform: MeetingPlatform;
   at: number;
   participants: MeetParticipant[];
 }
@@ -44,39 +45,41 @@ export interface SpeakingEdge {
 
 export interface MeetSpeakingMessage {
   type: 'meeting.speaking';
-  platform: typeof MEET_PLATFORM;
+  platform: MeetingPlatform;
   events: SpeakingEdge[];
 }
 
-/** What the extension may send to the server for Meet. Only if `features.platformSpeakers === true`. */
+/** What the extension may send to the server for a meeting platform. Only if `features.platformSpeakers === true`. */
 export type MeetClientMessage = MeetParticipantsMessage | MeetSpeakingMessage;
 
 /* ---- inside the extension ---- */
 
 /** Content script -> offscreen document. Timestamps are wall-clock (`Date.now()`); the offscreen side converts. */
 export type MeetSignal =
-  | { kind: 'participants'; at: number; participants: MeetParticipant[] }
-  | { kind: 'speaking'; events: SpeakingEdge[] };
+  | { kind: 'participants'; platform: MeetingPlatform; at: number; participants: MeetParticipant[] }
+  | { kind: 'speaking'; platform: MeetingPlatform; events: SpeakingEdge[] };
 
 export interface MeetSignalEnvelope {
   target: 'offscreen';
-  type: 'meet.signal';
+  type: 'speakers.signal';
   signal: MeetSignal;
 }
 
 /** Service worker -> content script: a capture of this tab started or ended (signals flow only while active). */
 export interface MeetCaptureCommand {
-  type: 'meet.capture';
+  type: 'speakers.capture';
   active: boolean;
 }
 
 /** Side panel -> content script (answered with a MeetStatus). */
 export interface MeetStatusRequest {
-  type: 'meet.status.get';
+  type: 'speakers.status.get';
 }
 
 /** What the side panel shows. The names stay on this device (panel only). */
 export interface MeetStatus {
+  /** Which platform adapter reads this tab (null = not on a call page). */
+  platform: MeetingPlatform | null;
   /** The tab is on a call URL and the tracker runs. */
   inCall: boolean;
   participants: number;
@@ -133,7 +136,10 @@ export function shortPid(pid: string): string {
 export function isMeetSignalEnvelope(raw: unknown): raw is MeetSignalEnvelope {
   if (typeof raw !== 'object' || raw === null) return false;
   const m = raw as { target?: unknown; type?: unknown; signal?: unknown };
-  if (m.target !== 'offscreen' || m.type !== 'meet.signal') return false;
-  const s = m.signal as { kind?: unknown } | null;
-  return typeof s === 'object' && s !== null && (s.kind === 'participants' || s.kind === 'speaking');
+  if (m.target !== 'offscreen' || m.type !== 'speakers.signal') return false;
+  const s = m.signal as { kind?: unknown; platform?: unknown } | null;
+  return (
+    typeof s === 'object' && s !== null && (s.kind === 'participants' || s.kind === 'speaking') &&
+    (MEETING_PLATFORMS as readonly unknown[]).includes(s.platform)
+  );
 }

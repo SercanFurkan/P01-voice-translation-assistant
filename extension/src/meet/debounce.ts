@@ -1,6 +1,6 @@
-import type { Activity } from './churn';
 import { PARTICIPANTS_DEBOUNCE_MS, type MeetParticipant, type SpeakingEdge } from './contract';
-import { START_DEBOUNCE_MS, STOP_DEBOUNCE_MS } from './selectors';
+import type { Activity } from './roster';
+import { START_DEBOUNCE_MS, STOP_DEBOUNCE_MS } from './timing';
 
 interface PersonState {
   speaking: boolean;

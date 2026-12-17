@@ -1,5 +1,5 @@
-import type { ChurnTracker, Activity } from './churn';
-import type { PersonGroup, RosterScan } from './dom-reader';
+import type { Activity, PersonGroup, RawSpeaking, RosterScan } from '../../roster';
+import type { ChurnTracker } from './churn';
 import {
   ARIA_SPEAKING_NEGATIVE,
   ARIA_SPEAKING_POSITIVE,
@@ -10,16 +10,7 @@ import {
   SPEAKING_TRUE_ATTRIBUTES,
 } from './selectors';
 
-export type StrategyId = 'attr' | 'aria' | 'meter' | 'leaf' | 'tile' | 'class';
-
-/** What the strategies agree on right now: who looks like speaking, with first/last activity time. */
-export interface RawSpeaking {
-  speaking: Map<string, Activity>;
-  /** Strategy ids that produced at least one speaking person this tick. */
-  via: StrategyId[];
-  /** A strategy lit up too many tiles at once (layout change, not speech): the tick must not change state. */
-  ambiguous: boolean;
-}
+type StrategyId = 'attr' | 'aria' | 'meter' | 'leaf' | 'tile' | 'class';
 
 interface Result {
   id: StrategyId;

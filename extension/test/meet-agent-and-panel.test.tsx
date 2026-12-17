@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { BackgroundController } from '../src/background/controller';
 import { MeetPageAgent, debugRequested } from '../src/meet/agent';
+import { ALL_ADAPTERS } from '../src/meet/platforms';
 import type { MeetSignalEnvelope, MeetStatus } from '../src/meet/contract';
 import { MeetIndicator } from '../src/panel/MeetIndicator';
 import { STALE_MS, describeMeetStatus } from '../src/panel/meet-status';
@@ -21,6 +22,7 @@ function agentHarness(href: string) {
   const logs: string[] = [];
   const obs = fakeObserver();
   const agent = new MeetPageAgent({
+    adapters: ALL_ADAPTERS,
     doc: document,
     href: () => ctl.href,
     now: () => t,
@@ -58,15 +60,16 @@ describe('MeetPageAgent', () => {
     const h = agentHarness(CALL);
     h.run(1500, [meter(101)]);
     expect(h.sent).toEqual([]);
-    h.agent.handleMessage({ type: 'meet.capture', active: true });
+    h.agent.handleMessage({ type: 'speakers.capture', active: true });
     h.run(600, [meter(101)]);
     const kinds = h.sent.map((e) => e.signal.kind);
     expect(kinds).toContain('participants');
     expect(kinds).toContain('speaking');
-    for (const e of h.sent) expect(e).toMatchObject({ target: 'offscreen', type: 'meet.signal' });
+    for (const e of h.sent) expect(e).toMatchObject({ target: 'offscreen', type: 'speakers.signal' });
     const roster = h.sent.find((e) => e.signal.kind === 'participants')!.signal;
+    expect(roster.platform).toBe('meet');
     expect(roster.kind === 'participants' && roster.participants).toHaveLength(4);
-    h.agent.handleMessage({ type: 'meet.capture', active: false });
+    h.agent.handleMessage({ type: 'speakers.capture', active: false });
     const count = h.sent.length;
     h.run(3000, [meter(102)]);
     expect(h.sent).toHaveLength(count);
@@ -74,7 +77,7 @@ describe('MeetPageAgent', () => {
 
   it('leaving the call closes speaking intervals (edge sent while capture is on)', () => {
     const h = agentHarness(CALL);
-    h.agent.handleMessage({ type: 'meet.capture', active: true });
+    h.agent.handleMessage({ type: 'speakers.capture', active: true });
     h.run(1500, [meter(101)]);
     h.ctl.href = 'https://meet.google.com/';
     h.run(400);
@@ -85,7 +88,7 @@ describe('MeetPageAgent', () => {
   it('answers meet.status.get and ignores unknown messages', () => {
     const h = agentHarness(CALL);
     h.run(1000, [meter(103)]);
-    const status = h.agent.handleMessage({ type: 'meet.status.get' }) as MeetStatus;
+    const status = h.agent.handleMessage({ type: 'speakers.status.get' }) as MeetStatus;
     expect(status).toMatchObject({ inCall: true, participants: 4, speaking: ['Cem Example'] });
     expect(h.agent.handleMessage({ type: 'whatever' })).toBeUndefined();
     expect(h.agent.handleMessage(null)).toBeUndefined();
@@ -93,7 +96,7 @@ describe('MeetPageAgent', () => {
 
   it('debug logging is opt-in and names never appear', () => {
     const h = agentHarness(CALL);
-    h.agent.handleMessage({ type: 'meet.capture', active: true });
+    h.agent.handleMessage({ type: 'speakers.capture', active: true });
     h.run(2000, [meter(101)]);
     expect(h.logs.length).toBeGreaterThan(0);
     expect(h.logs.join('\n')).not.toMatch(/Example|Ada|Bora|Cem|You/);
@@ -125,10 +128,10 @@ describe('BackgroundController tells the Meet tab when a capture starts and ends
     await c.start(7, OPTS);
     c.onCaptureFinished();
     expect(told).toEqual([
-      [7, { type: 'meet.capture', active: true }],
-      [7, { type: 'meet.capture', active: false }],
-      [7, { type: 'meet.capture', active: true }],
-      [7, { type: 'meet.capture', active: false }],
+      [7, { type: 'speakers.capture', active: true }],
+      [7, { type: 'speakers.capture', active: false }],
+      [7, { type: 'speakers.capture', active: true }],
+      [7, { type: 'speakers.capture', active: false }],
     ]);
   });
 
@@ -142,7 +145,7 @@ describe('BackgroundController tells the Meet tab when a capture starts and ends
 });
 
 describe('side panel line', () => {
-  const status = (p: Partial<MeetStatus> = {}): MeetStatus => ({ inCall: true, participants: 4, speaking: ['Ada Example'], strategies: ['meter'], signalAgeMs: 200, ...p });
+  const status = (p: Partial<MeetStatus> = {}): MeetStatus => ({ platform: 'meet', inCall: true, participants: 4, speaking: ['Ada Example'], strategies: ['meter'], signalAgeMs: 200, ...p });
 
   it('shows participants and the speaker', () => {
     expect(describeMeetStatus(status(), true)).toEqual({ text: 'Meet: 4 katılımcı · konuşan: Ada Example', hasSignal: true });
@@ -161,7 +164,7 @@ describe('side panel line', () => {
   });
 
   it('the component renders the line (no signal before the first answer)', () => {
-    const html = renderToStaticMarkup(<MeetIndicator tabId={null} serverAccepts={null} />);
+    const html = renderToStaticMarkup(<MeetIndicator tabId={null} serverAccepts={null} platform="meet" />);
     expect(html).toContain('Meet sinyali yok');
     expect(html).toContain('meet-line');
   });

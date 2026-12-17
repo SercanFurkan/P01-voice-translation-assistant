@@ -1,10 +1,11 @@
 /**
- * Content script for https://meet.google.com/* (classic script, bundled to one file by vite.content.config.ts).
+ * Content script for Google Meet, Teams web and Zoom web (classic script, bundled to one file by vite.content.config.ts).
  * Read-only: it never writes to the page, never clicks, never sends anything to a web server. It tells the extension
  * who is in the call and who speaks (see ./agent.ts); the offscreen document decides whether the backend gets it.
  */
 import { MeetPageAgent, debugRequested } from './agent';
 import type { MeetSignalEnvelope } from './contract';
+import { ALL_ADAPTERS } from './platforms';
 
 function readLocalStorageFlag(): string | null {
   try {
@@ -24,7 +25,9 @@ async function boot(): Promise<void> {
   const debug = debugRequested(location.search, readLocalStorageFlag(), stored);
 
   const agent: MeetPageAgent = new MeetPageAgent({
+    adapters: ALL_ADAPTERS,
     doc: document,
+    getStyle: (el, pseudo) => getComputedStyle(el, pseudo),
     href: () => location.href,
     now: () => Date.now(),
     setInterval: (fn, ms) => setInterval(fn, ms),

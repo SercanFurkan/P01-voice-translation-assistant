@@ -9,7 +9,8 @@ import {
   sanitizePid,
   shortPid,
 } from '../src/meet/contract';
-import { cleanName, scanRoster, toParticipants } from '../src/meet/dom-reader';
+import { cleanName, scanRoster } from '../src/meet/platforms/meet/reader';
+import { toParticipants } from '../src/meet/roster';
 import { addTile, load, pidOfDevice, tile } from './meet-helpers';
 
 describe('contract helpers', () => {
@@ -53,8 +54,9 @@ describe('contract helpers', () => {
   });
 
   it('validates the runtime envelope shape', () => {
-    expect(isMeetSignalEnvelope({ target: 'offscreen', type: 'meet.signal', signal: { kind: 'speaking', events: [] } })).toBe(true);
-    expect(isMeetSignalEnvelope({ target: 'offscreen', type: 'meet.signal', signal: { kind: 'other' } })).toBe(false);
+    expect(isMeetSignalEnvelope({ target: 'offscreen', type: 'speakers.signal', signal: { kind: 'speaking', platform: 'teams', events: [] } })).toBe(true);
+    expect(isMeetSignalEnvelope({ target: 'offscreen', type: 'speakers.signal', signal: { kind: 'speaking', platform: 'skype', events: [] } })).toBe(false);
+    expect(isMeetSignalEnvelope({ target: 'offscreen', type: 'speakers.signal', signal: { kind: 'other' } })).toBe(false);
     expect(isMeetSignalEnvelope({ target: 'offscreen', type: 'offscreen.start' })).toBe(false);
     expect(isMeetSignalEnvelope(null)).toBe(false);
   });

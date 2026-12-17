@@ -1,8 +1,9 @@
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { ChurnTracker } from '../src/meet/churn';
+import { ChurnTracker } from '../src/meet/platforms/meet/churn';
 import type { MeetParticipant, SpeakingEdge } from '../src/meet/contract';
 import { RosterDebouncer, SpeakingDebouncer } from '../src/meet/debounce';
+import { meetAdapter } from '../src/meet/platforms/meet/adapter';
 import { MeetTracker } from '../src/meet/tracker';
 import { NAMES, addTile, fakeObserver, load, pidOfDevice, tile } from './meet-helpers';
 
@@ -17,6 +18,7 @@ function harness(fixtureName: string | null) {
   const logs: string[] = [];
   const obs = fakeObserver();
   const tracker = new MeetTracker({
+    adapter: meetAdapter,
     root: document,
     now: () => t,
     onParticipants: (participants, at) => roster.push({ participants, at }),

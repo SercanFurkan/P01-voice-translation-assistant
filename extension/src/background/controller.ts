@@ -56,7 +56,7 @@ export class BackgroundController {
     await this.ensureOffscreen();
     this.captureTabId = tabId;
     await this.deps.runtime.sendMessage({ target: 'offscreen', type: 'offscreen.start', streamId, token, options });
-    if (meetingPlatform(tab.url) === 'meet') void this.tellContentScript(tabId, true);
+    void this.tellContentScript(tabId, true);
     return { ok: true };
   }
 
@@ -87,10 +87,10 @@ export class BackgroundController {
     this.captureTabId = null;
   }
 
-  /** The Meet content script forwards speaker signals only while a capture of its tab runs. No receiver = fine. */
+  /** The content script forwards speaker signals only while a capture of its tab runs. No receiver = fine. */
   private async tellContentScript(tabId: number, active: boolean): Promise<void> {
     try {
-      await this.deps.tabs.sendMessage?.(tabId, { type: 'meet.capture', active });
+      await this.deps.tabs.sendMessage?.(tabId, { type: 'speakers.capture', active });
     } catch {
       /* no content script in this tab (not Meet, or not loaded yet) */
     }

@@ -1,12 +1,13 @@
-import { ChurnTracker } from './churn';
+import type { PlatformAdapter, SpeakingSource } from './adapter';
 import { shortPid, type MeetParticipant, type MeetStatus, type SpeakingEdge } from './contract';
 import { RosterDebouncer, SpeakingDebouncer } from './debounce';
-import { pidOf, scanRoster, toParticipants, type RosterScan } from './dom-reader';
-import { TILE_SELECTOR } from './selectors';
-import { SpeakingDetector } from './speaking';
+import { toParticipants, type RosterScan } from './roster';
 
 export interface TrackerOptions {
+  adapter: PlatformAdapter;
   root: Document;
+  /** `getComputedStyle` of the page window (Teams reads the speaking ring from a pseudo-element). */
+  getStyle?: (el: Element, pseudo?: string) => { opacity?: string };
   /** Wall clock (`Date.now()`); tests pass a manual clock. */
   now: () => number;
   /** Roster to send (full replace), already debounced. */
@@ -25,16 +26,17 @@ const LEAVE_GRACE_MS = 1_000;
 const AMBIGUOUS_HOLD_MS = 2_000;
 
 /**
- * Reads Meet's DOM: who is in the call and who speaks. Call `tick()` every POLL_MS; the MutationObserver only records
- * class-attribute bursts. Read-only: never writes to the page. Fail-safe: no tiles, no strategy hit, an exception while
+ * Reads a meeting page through its platform adapter: who is in the call and who speaks. Call `tick()` every POLL_MS;
+ * if the platform animates through classes, the MutationObserver only records class-attribute bursts for the adapter.
+ * Read-only: never writes to the page. Fail-safe: no tiles, no strategy hit, an exception while
  * reading, all mean "no signal" and nothing is emitted.
  */
 export class MeetTracker {
-  private readonly churn = new ChurnTracker();
-  private readonly detector = new SpeakingDetector(this.churn);
+  private readonly source: SpeakingSource;
   private readonly speaking = new SpeakingDebouncer();
   private readonly roster = new RosterDebouncer();
   private observer: MutationObserver | null = null;
+  private started = false;
   private shareElements = new WeakSet<Element>();
   private selfPid: string | null = null;
   private current: MeetParticipant[] = [];
@@ -45,10 +47,19 @@ export class MeetTracker {
   private lastPrune = 0;
   private lastLoggedRosterSize = -1;
 
-  constructor(private readonly opts: TrackerOptions) {}
+  constructor(private readonly opts: TrackerOptions) {
+    const getStyle = opts.getStyle ?? ((el: Element, pseudo?: string) => getComputedStyle(el, pseudo));
+    this.source = opts.adapter.createSource({ getStyle });
+  }
+
+  get platform() {
+    return this.opts.adapter.id;
+  }
 
   start(): void {
     if (this.observer) return;
+    this.started = true;
+    if (!this.opts.adapter.locateTile) return; // no class-mutation signal on this platform: polling only
     const body = this.opts.root.body ?? this.opts.root.documentElement;
     if (!body) return;
     const make = this.opts.createObserver ?? ((cb) => new MutationObserver(cb));
@@ -60,6 +71,7 @@ export class MeetTracker {
   stop(): void {
     this.observer?.disconnect();
     this.observer = null;
+    this.started = false;
     const edges = this.speaking.closeAll(this.opts.now());
     if (edges.length > 0) this.opts.onSpeaking(edges);
   }
@@ -71,10 +83,8 @@ export class MeetTracker {
       for (const r of records) {
         if (r.type !== 'attributes') continue;
         const target = r.target as Element;
-        const tile = target.closest?.(TILE_SELECTOR);
-        if (!tile || this.shareElements.has(tile)) continue;
-        const pid = pidOf(tile);
-        if (pid) this.churn.note(target, pid, now);
+        const pid = this.opts.adapter.locateTile?.(target, this.shareElements);
+        if (pid) this.source.note?.(target, pid, now);
       }
     } catch {
       /* observe-only: a surprise in the DOM must never reach the page */
@@ -91,7 +101,7 @@ export class MeetTracker {
 
   private tickUnsafe(): void {
     const now = this.opts.now();
-    const scan: RosterScan = scanRoster(this.opts.root, this.selfPid);
+    const scan: RosterScan = this.opts.adapter.scan(this.opts.root, this.selfPid);
     this.selfPid = scan.selfPid;
     this.shareElements = new WeakSet(scan.shareElements);
     const participants = toParticipants(scan);
@@ -108,7 +118,7 @@ export class MeetTracker {
       this.missingSince.set(prev.pid, since);
       if (now - since >= LEAVE_GRACE_MS) {
         this.missingSince.delete(prev.pid);
-        this.churn.forget(prev.pid);
+        this.source.forget?.(prev.pid);
         const edges = this.speaking.drop(prev.pid, now);
         if (edges.length > 0) this.opts.onSpeaking(edges);
       }
@@ -127,7 +137,7 @@ export class MeetTracker {
     }
 
     const named2 = scan.people.filter((p) => named.has(p.pid));
-    const detection = this.detector.detect({ ...scan, people: named2 }, now);
+    const detection = this.source.detect({ ...scan, people: named2 }, now);
     if (detection.ambiguous) {
       this.ambiguousSince ??= now;
       if (now - this.ambiguousSince < AMBIGUOUS_HOLD_MS) return; // hold the state through a layout change
@@ -146,7 +156,7 @@ export class MeetTracker {
     }
     if (now - this.lastPrune > 5_000) {
       this.lastPrune = now;
-      this.churn.prune(now);
+      this.source.prune?.(now);
     }
   }
 
@@ -162,7 +172,8 @@ export class MeetTracker {
     const now = this.opts.now();
     const names = new Map(this.current.map((p) => [p.pid, p.name]));
     return {
-      inCall: this.observer !== null,
+      platform: this.opts.adapter.id,
+      inCall: this.started,
       participants: this.current.length,
       speaking: this.speaking.speakingNow.map((pid) => names.get(pid)).filter((n): n is string => !!n),
       strategies: [...this.lastVia],

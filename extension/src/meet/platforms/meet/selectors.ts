@@ -76,15 +76,9 @@ export const METER_SILENT_CLASS = 'gjg47c';
 /** Obfuscated speaking classes (older builds). Last resort. */
 export const KNOWN_SPEAKING_CLASSES = ['Oaajhc', 'HX2H7', 'wEsLMd', 'OgVli'] as const;
 
-/* ---- timing (ms) ---- */
+/* ---- class-mutation burst rules ---- */
 
-/** Poll interval of the speaking state. */
-export const POLL_MS = 200;
-/** A speaker must be seen this long before a start edge is sent; a silence this long before a stop edge. */
-export const START_DEBOUNCE_MS = 150;
-export const STOP_DEBOUNCE_MS = 400;
-
-/** Class-mutation burst rules (meter animates about every 100 ms while talking). */
+/** Meter animates about every 100 ms while talking. */
 export const METER_WINDOW_MS = 600;
 export const METER_MIN_MUTATIONS = 2;
 export const LEAF_WINDOW_MS = 600;

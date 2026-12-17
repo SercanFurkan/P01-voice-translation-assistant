@@ -1,25 +1,29 @@
-import type { MeetStatus } from '../meet/contract';
+import type { MeetStatus, MeetingPlatform } from '../meet/contract';
 
 /** A reading older than this means the content script stopped seeing tiles. */
 export const STALE_MS = 5_000;
 
+export const PLATFORM_LABEL: Record<MeetingPlatform, string> = { meet: 'Meet', teams: 'Teams', zoom: 'Zoom' };
+
 export interface MeetLine {
   text: string;
-  /** false = "Meet sinyali yok" */
+  /** false = "<Platform> sinyali yok" */
   hasSignal: boolean;
 }
 
 /**
- * The one-line indicator in the side panel, so the user can see during the demo that Meet detection works.
- * `serverAccepts`: the backend advertises `features.platformSpeakers` (null = not known yet). Names are shown here on
- * this device only; they are not logged anywhere.
+ * The one-line indicator in the side panel, so the user can see during the demo that speaker detection works.
+ * `platform`: what the tab is (from its URL), used for the label when there is no reading yet. `serverAccepts`: the
+ * backend advertises `features.platformSpeakers` (null = not known yet). Names are shown here on this device only; they
+ * are not logged anywhere.
  */
-export function describeMeetStatus(status: MeetStatus | null, serverAccepts: boolean | null): MeetLine {
+export function describeMeetStatus(status: MeetStatus | null, serverAccepts: boolean | null, platform: MeetingPlatform = 'meet'): MeetLine {
+  const label = PLATFORM_LABEL[status?.platform ?? platform];
   if (!status || !status.inCall || status.participants === 0 || status.signalAgeMs === null || status.signalAgeMs > STALE_MS) {
-    return { text: 'Meet sinyali yok', hasSignal: false };
+    return { text: `${label} sinyali yok`, hasSignal: false };
   }
   const speaking = status.speaking.length > 0 ? status.speaking.slice(0, 2).join(', ') + (status.speaking.length > 2 ? ' +' : '') : '—';
-  let text = `Meet: ${status.participants} katılımcı · konuşan: ${speaking}`;
+  let text = `${label}: ${status.participants} katılımcı · konuşan: ${speaking}`;
   if (serverAccepts === false) text += ' · sunucu kullanmıyor';
   return { text, hasSignal: true };
 }

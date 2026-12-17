@@ -1,9 +1,13 @@
-import { isMeetCallUrl, type MeetSignalEnvelope, type MeetStatus } from './contract';
-import { POLL_MS } from './selectors';
+import type { PlatformAdapter } from './adapter';
+import type { MeetSignalEnvelope, MeetStatus } from './contract';
+import { POLL_MS } from './timing';
 import { MeetTracker } from './tracker';
 
 export interface AgentDeps {
+  /** The platform readers this script knows; the first whose `isCallUrl` matches the page is used. */
+  adapters: readonly PlatformAdapter[];
   doc: Document;
+  getStyle?: (el: Element, pseudo?: string) => { opacity?: string };
   /** Current page URL (Meet is a single-page app: it changes without a reload). */
   href: () => string;
   now: () => number;
@@ -16,11 +20,11 @@ export interface AgentDeps {
   createObserver?: (cb: MutationCallback) => MutationObserver;
 }
 
-const IDLE_STATUS: MeetStatus = { inCall: false, participants: 0, speaking: [], strategies: [], signalAgeMs: null };
+const IDLE_STATUS: MeetStatus = { platform: null, inCall: false, participants: 0, speaking: [], strategies: [], signalAgeMs: null };
 
 /**
  * The content script's brain, with every browser dependency injected. It runs the tracker while the tab is on a call
- * URL and forwards signals only while the service worker says a capture of this tab is running, so an idle extension
+ * URL of a known platform and forwards signals only while the service worker says a capture of this tab is running, so an idle extension
  * costs the page almost nothing and sends nothing.
  */
 export class MeetPageAgent {
@@ -43,9 +47,9 @@ export class MeetPageAgent {
 
   /** One poll: follow the URL, then read the page. */
   poll(): void {
-    const inCall = isMeetCallUrl(this.deps.href());
-    if (inCall && !this.tracker) this.createTracker();
-    else if (!inCall && this.tracker) this.dropTracker();
+    const adapter = this.deps.adapters.find((a) => a.isCallUrl(this.deps.href())) ?? null;
+    if (this.tracker && this.tracker.platform !== adapter?.id) this.dropTracker();
+    if (adapter && !this.tracker) this.createTracker(adapter);
     this.tracker?.tick();
   }
 
@@ -65,30 +69,33 @@ export class MeetPageAgent {
   handleMessage(raw: unknown): MeetStatus | undefined {
     if (typeof raw !== 'object' || raw === null) return undefined;
     const m = raw as { type?: unknown; active?: unknown };
-    if (m.type === 'meet.capture') {
+    if (m.type === 'speakers.capture') {
       this.setCapture(m.active === true);
       return undefined;
     }
-    if (m.type === 'meet.status.get') return this.status();
+    if (m.type === 'speakers.status.get') return this.status();
     return undefined;
   }
 
-  private createTracker(): void {
+  private createTracker(adapter: PlatformAdapter): void {
+    const platform = adapter.id;
     const t = new MeetTracker({
+      adapter,
       root: this.deps.doc,
       now: this.deps.now,
+      ...(this.deps.getStyle ? { getStyle: this.deps.getStyle } : {}),
       onParticipants: (participants, at) => {
-        if (this.capturing) this.deps.send({ target: 'offscreen', type: 'meet.signal', signal: { kind: 'participants', at, participants } });
+        if (this.capturing) this.deps.send({ target: 'offscreen', type: 'speakers.signal', signal: { kind: 'participants', platform, at, participants } });
       },
       onSpeaking: (events) => {
-        if (this.capturing) this.deps.send({ target: 'offscreen', type: 'meet.signal', signal: { kind: 'speaking', events } });
+        if (this.capturing) this.deps.send({ target: 'offscreen', type: 'speakers.signal', signal: { kind: 'speaking', platform, events } });
       },
       ...(this.deps.log ? { log: this.deps.log } : {}),
       ...(this.deps.createObserver ? { createObserver: this.deps.createObserver } : {}),
     });
     this.tracker = t;
     t.start();
-    this.deps.log?.('tracker on (call url)');
+    this.deps.log?.(`tracker on (${platform} call url)`);
   }
 
   private dropTracker(): void {

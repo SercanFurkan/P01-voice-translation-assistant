@@ -7,12 +7,10 @@ import {
   TILE_MIN_MUTATIONS,
   TILE_WINDOW_MS,
 } from './selectors';
+import type { Activity } from '../../roster';
 
-/** First/last time of a signal that is active now. */
-export interface Activity {
-  since: number;
-  last: number;
-}
+export type { Activity };
+
 
 /** How long timestamps are kept (longest window is 600 ms; keep a little more for late reads). */
 const KEEP_MS = 2_000;

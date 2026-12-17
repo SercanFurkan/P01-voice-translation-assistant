@@ -2,7 +2,7 @@ import {
   EDGE_BATCH_MS,
   MAX_EDGES_PER_MESSAGE,
   MAX_PARTICIPANTS,
-  MEET_PLATFORM,
+  type MeetingPlatform,
   sanitizeName,
   sanitizePid,
   shortPid,
@@ -44,6 +44,7 @@ export class MeetSignalForwarder {
   private gate: boolean | null = null;
   private online = false;
   private stopped = false;
+  private platform: MeetingPlatform = 'meet';
   private roster: MeetParticipant[] | null = null;
   private rosterWall = 0;
   private rosterDirty = false;
@@ -71,6 +72,14 @@ export class MeetSignalForwarder {
   /** A signal from the content script (untrusted: validated and sanitised here). */
   handle(signal: MeetSignal): void {
     if (this.stopped || this.gate === false) return;
+    if (this.platform !== signal.platform) {
+      // One tab, one platform per meeting; a different platform means a new page: start from a clean state.
+      this.platform = signal.platform;
+      this.pending = [];
+      this.roster = null;
+      this.current.clear();
+      this.open.clear();
+    }
     if (signal.kind === 'participants') {
       const roster = sanitizeRoster(signal.participants);
       if (!roster || !Number.isFinite(signal.at)) return;
@@ -165,7 +174,7 @@ export class MeetSignalForwarder {
     if (this.rosterDirty && this.roster) {
       const at = this.deps.timeline.toTimelineMs(this.rosterWall);
       if (at === null) return this.retryLater(); // no audio yet: the timeline does not exist
-      const msg: MeetClientMessage = { type: 'meeting.participants', platform: MEET_PLATFORM, at, participants: this.roster };
+      const msg: MeetClientMessage = { type: 'meeting.participants', platform: this.platform, at, participants: this.roster };
       if (!this.deps.send(msg)) return;
       this.rosterDirty = false;
       this.deps.log?.(`participants sent n=${this.roster.length}`);
@@ -180,7 +189,7 @@ export class MeetSignalForwarder {
         this.lastAt.set(e.pid, clamped);
         events.push({ pid: e.pid, speaking: e.speaking, at: clamped });
       }
-      if (events.length > 0 && !this.deps.send({ type: 'meeting.speaking', platform: MEET_PLATFORM, events })) return;
+      if (events.length > 0 && !this.deps.send({ type: 'meeting.speaking', platform: this.platform, events })) return;
       this.pending.splice(0, batch.length);
       for (const e of events) this.deps.log?.(`edge ${e.speaking ? 'start' : 'stop'} pid=${shortPid(e.pid)}`);
     }

@@ -1,4 +1,5 @@
-import { MAX_PARTICIPANTS, sanitizeName, sanitizePid, type MeetParticipant } from './contract';
+import { sanitizeName, sanitizePid } from '../../contract';
+import { resolveSelfPid, type PersonGroup, type RosterScan } from '../../roster';
 import {
   ICON_CLASS_PATTERN,
   JUNK_NAME_PATTERN,
@@ -19,28 +20,7 @@ import {
 /** Which independent signal marked a person as the local participant. */
 export type SelfStrategy = 'control' | 'attr' | 'label';
 
-/** One person as Meet renders them (a camera tile, the same person in a spotlight/filmstrip, a People-list row). */
-export interface PersonGroup {
-  pid: string;
-  /** Cleaned display name; null if no strategy produced a usable one. */
-  name: string | null;
-  /** The name is just Meet's label for "me" ("You", "Siz"), not a real name. */
-  nameIsBareLabel: boolean;
-  /** Strategies that flagged this person as self (may be empty). */
-  selfSignals: Set<SelfStrategy>;
-  /** At least one camera tile (not only a People-list row). */
-  hasTile: boolean;
-  elements: Element[];
-}
-
-export interface RosterScan {
-  people: PersonGroup[];
-  /** Participant id of the local participant, or null if no signal pointed to exactly one person. */
-  selfPid: string | null;
-  /** Elements that are a screen-share/presentation tile (never a person). */
-  shareElements: Element[];
-}
-
+const SELF_ORDER = ['control', 'attr', 'label'] as const;
 const SELF_LABEL_SET = new Set<string>(SELF_LABELS);
 const SELF_SUFFIX = new RegExp(`\\s*[(\\[]\\s*(?:${SELF_LABELS.join('|')})\\s*[)\\]]\\s*$`, 'iu');
 
@@ -193,29 +173,7 @@ export function scanRoster(root: ParentNode, previousSelfPid: string | null = nu
   const people = groups.filter((g) => g.hasTile || !g.name || !tileNames.has(g.name.toLowerCase()));
 
   // Self: first strategy with exactly one candidate decides; sticky if nothing decides but the last one still exists.
-  let selfPid: string | null = null;
-  for (const strategy of ['control', 'attr', 'label'] as const) {
-    const candidates = people.filter((g) => g.selfSignals.has(strategy));
-    if (candidates.length === 1) {
-      selfPid = candidates[0]!.pid;
-      break;
-    }
-  }
-  if (selfPid === null && previousSelfPid !== null && people.some((g) => g.pid === previousSelfPid)) selfPid = previousSelfPid;
+  const selfPid = resolveSelfPid(people, SELF_ORDER, previousSelfPid);
 
   return { people, selfPid, shareElements };
-}
-
-/** The roster as sent to the server: named people only, self first, at most MAX_PARTICIPANTS, stable order. */
-export function toParticipants(scan: RosterScan): MeetParticipant[] {
-  const out: MeetParticipant[] = [];
-  for (const g of scan.people) {
-    const isSelf = g.pid === scan.selfPid;
-    if (!g.name) continue;
-    // "You" is only a name for the self tile; elsewhere it is an unresolved label, not a person.
-    if (g.nameIsBareLabel && !isSelf) continue;
-    out.push({ pid: g.pid, name: g.name, isSelf });
-  }
-  out.sort((a, b) => Number(b.isSelf) - Number(a.isSelf));
-  return out.slice(0, MAX_PARTICIPANTS);
 }

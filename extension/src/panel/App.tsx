@@ -95,6 +95,7 @@ export function App() {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [state.rows.length]);
 
+  const platformOfTab = meetingPlatform(tabUrl);
   const speakerViews = useMemo(() => buildSpeakerViews(state.speakers), [state.speakers]);
   const running = state.phase === 'starting' || state.phase === 'live' || state.phase === 'reconnecting' || state.phase === 'ending';
 
@@ -138,7 +139,7 @@ export function App() {
         {state.lastPipelineMs !== null && <span className="pill">{(state.lastPipelineMs / 1000).toFixed(1)} sn</span>}
       </header>
 
-      {meetingPlatform(tabUrl) === 'meet' && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} />}
+      {platformOfTab !== null && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} platform={platformOfTab} />}
 
       {auth && !auth.hasToken && !running && (
         <section className="card">
