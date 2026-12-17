@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { AUDIO_FORMAT } from '@p01/shared';
+import { AUDIO_FORMAT, type SttStreamOptions } from '@p01/shared';
 import { parseSpeechEnv } from '../src/env';
 import { buildStartMessage } from '../src/stt/soniox/messages';
 import { SonioxSttProvider } from '../src/stt/soniox/provider';
@@ -51,7 +51,7 @@ describe('SonioxSttProvider sends the configured endpoint options', () => {
   const handlers = { onPartial: () => undefined, onFinal: () => undefined, onClose: () => undefined };
 
   it('only when given', async () => {
-    const opts = { languageHints: ['en'], audio: AUDIO_FORMAT, maxEndpointDelayMs: 1000 };
+    const opts: SttStreamOptions = { languageHints: ['en'], audio: AUDIO_FORMAT, maxEndpointDelayMs: 1000 };
     const plain = await new SonioxSttProvider({ apiKey: 'k-0123456789', wsUrl: fake.url, openSettleMs: 30 }).openStream(opts, handlers);
     const tuned = await new SonioxSttProvider({ apiKey: 'k-0123456789', wsUrl: fake.url, openSettleMs: 30, endpointSensitivity: -0.5, endpointLatencyLevel: 1 }).openStream(opts, handlers);
     const [first, second] = fake.texts.map((t) => JSON.parse(t as string) as Record<string, unknown>);
