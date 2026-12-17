@@ -1556,6 +1556,9 @@ negotiation from issue #4, which does not exist yet. Phase D (calendar) is split
 Update: issue #4 has landed. Protocol v3 (negotiation, `speakers.update`, the speaker registry and the speaker REST
 routes) is now available, see §17; wiring the name mapper and the `meeting.*` messages to it is still open here.
 
+Update 2026-12-17: **phase A server side done** (§16.5): `meeting.participants` / `meeting.speaking` (v3), guards,
+per-segment attribution to meeting participants, the name mapper wired, the post-meeting pass keeps platform speakers.
+
 ### 16.1 Recording notice and consent (phase C, done)
 
 - Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-17.1`; `2026-12-02.1` still accepted, its "no audio is kept" sentence became untrue with §17.13), Turkish and English; other
@@ -1585,11 +1588,56 @@ intervals (shifted back by `SPEAKER_NAME_OFFSET_MS`, default 500 ms); propose a 
 share wins; manual names never change; the "You" tile and the mic-dominant speaker get the account user's name.
 Calling it every 10 finals and at the end, and emitting `speakers.update`, comes with #4's speaker model.
 
+Wired 2026-12-17 (§16.5): the session runs it every 10 finals (`NAME_MAPPER_EVERY`) and once at the end.
+
 ### 16.4 Still open on #3
 
-Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
-`meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
-participant names with the session (#6 → §20.11 deletes the speakers rows and the whole session folder).
+Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages; Meet
+done on the extension side, Teams/Zoom web in progress). `meeting-events.jsonl` is **not** written (decision: the raw
+event stream is kept in memory only, §16.5). Participant names reach disk only as speaker names, deleted with the
+session (#6 → §20.11 deletes the speakers rows and the whole session folder).
+
+### 16.5 Meeting platform speakers, server side (phase A, done 2026-12-17)
+
+The extension reads who the meeting page shows as speaking and the display names (Meet now; Teams web, Zoom web next)
+and streams them; it only does so when `GET /api/config` returns `features.platformSpeakers: true`.
+
+**Contract** (v3 client → server only; a v2 socket gets the non-fatal `INVALID_MESSAGE` "Unknown message type."; source
+of truth on the client side: `extension/src/meet/contract.ts`; types in `shared/src/protocol.ts`):
+
+| Message | Fields | Limits / guard (`backend/src/ws/meeting-guards.ts`) |
+|---|---|---|
+| `meeting.participants` | `platform: 'meet'\|'teams'\|'zoom'`, `at` (session audio ms), `participants: [{pid, name, isSelf}]` | full replace; ≤ 50 participants; `pid` 1–128 chars after stripping invisibles (a repeated pid: last wins); `name` string, Cc/Cf (control, bidi, zero-width) stripped, whitespace collapsed, cut to 60 code points, then the speaker-name rules (`normalizeSpeakerName`), unusable → `''`; `isSelf` boolean; `0 ≤ at ≤ 24 h` |
+| `meeting.speaking` | `platform`, `events: [{pid, speaking, at}]` | 1–100 edges; `speaking` boolean; `0 ≤ at ≤ 24 h` |
+
+Bad shape → non-fatal `INVALID_MESSAGE` (the message never echoes a name). Rate limit per connection: 20 meeting
+messages per second (the extension sends ≤ ~4/s); beyond, messages are dropped and one non-fatal `RATE_LIMITED` error
+is sent per window. Without a session (or after the end) the messages are ignored, like `audio.levels`.
+
+**State** (`backend/src/speakers/platform-timeline.ts`, per session, memory only): the roster (pid → sanitized name,
+isSelf) and speaking intervals per pid on the session timeline (open interval = still speaking; a participant who
+leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals). Never persisted, never logged; names
+only reach disk as speaker display names (deleted with the session).
+
+**Attribution** (`Session.onSttFinal`, before diarization): shift the intervals back by `SPEAKER_NAME_OFFSET_MS`
+(500 ms, the page's indicator lag) and find the participants covering ≥ 60 % of the segment `[startMs, endMs]`. Exactly
+one → the segment goes to that participant's speaker (registry `platformSpeaker(pid, name)`: created on first use,
+`origin`/`baseOrigin` = `platform`, announced with `speakers.update` **before** the `transcript.final`, ordering rule of
+§17). None or several (overlapping talk, silence on the page, late join before the roster) → the diarization speaker
+exactly as before. Names: the page name; the own tile (`isSelf`, or a "You"/"Sen" tile) gets the account user's name and
+`isLocalUser`; no account name → unnamed. Roster renames follow via `autoName(…, 'platform')`; a manual name always
+wins, and resetting it (`PATCH` with `null`) returns to the page name. **Fail-safe:** without meeting messages nothing
+changes (same segments, same speakers).
+
+**Name mapper** (§16.3) for the diarization speakers the per-segment attribution did not cover: live every 10 finals
+(names only, `speakers.update`), and once at the end before the final notes, where a diarization speaker whose
+proposed name is a participant's (by the page name, even if the user renamed that participant's speaker) is merged
+into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed.
+
+**Post-meeting pass (§17.13).** Platform speakers are fixed: their segments are never re-labelled and they are never
+merged away. Their segments only serve as evidence: an async cluster with ≥ 60 % and ≥ 3 s of its audio inside one
+platform speaker's segments *is* that person and takes the platform speaker's id, so that person's remaining
+(diarization) segments join them. Ordering at the end: speaker pass → name mapper → final notes.
 
 ---
 
@@ -2258,7 +2306,9 @@ accurate; the end-of-meeting notes (who decided what, who owns which task) are t
 **Switch.** `POST_DIARIZATION` (default = `DIARIZATION`; `false` disables everything incl. audio retention). The pass
 runs only when the session's effective `config.diarization` is true **and** `SpeechServices.postDiarizer` exists,
 which `createSpeechServices` sets only with a real `SONIOX_API_KEY` and `MOCK_MODE` off. Mock mode keeps no audio.
-A v3 per-session diarization override alone does not enable it unless `POST_DIARIZATION=true`.
+A v3 per-session diarization override alone does not enable it unless `POST_DIARIZATION=true`. A session whose consent
+was given with the old notice `2026-12-02.1` (it told participants that no audio is kept) keeps no audio and gets no
+pass (`noticeAllowsTempAudio`, `backend/src/consent/notices.ts`).
 
 **Audio retention** (`backend/src/session/audio-retention.ts`).
 - `Session.writeAudio` appends every accepted PCM frame (the same bytes, in the same order, that the `SttSupervisor`
@@ -2269,17 +2319,22 @@ A v3 per-session diarization override alone does not enable it unless `POST_DIAR
   deleted, the pass is skipped) instead of leaving a hole.
 - Cap `POST_DIARIZATION_MAX_MINUTES` (180, ≤ 300 = Soniox file limit): past it the file is deleted at once and the
   live speakers stay.
-- Deleted: after the provider call settled (success, error, or timeout + the provider's own cleanup), when the meeting
-  ends without a pass (empty meeting, server shutdown), on `dispose` (meeting deleted, start failed, eviction), and
-  when the first stream falls back to no diarization. Startup + every 6 h: `.pcm` files older than 24 h are swept
-  (younger ones may belong to another process on the same `DATA_DIR`). Never served over HTTP; `DATA_DIR` is gitignored.
+- Deleted as early as possible: as soon as the upload succeeded (`onUploaded` callback of `PostDiarizer.diarize`,
+  i.e. right after `POST /v1/files`), on timeout or abort (`dispose`) without waiting for the provider cleanup, after
+  the provider call settled (error paths), when the meeting ends without a pass (empty meeting, server shutdown), on
+  `dispose` (meeting deleted, start failed, eviction), when the first stream falls back to no diarization, if ending
+  fails unexpectedly, and by the meeting deletion flow (`meetings/deletion.ts`, step `temp_audio`). At startup every
+  `.pcm` is deleted (one process; no session runs yet); afterwards every 6 h the ones older than 24 h. Never served
+  over HTTP; `DATA_DIR` is gitignored.
 
 **Flow** (`Session.doEnd` → `runSpeakerPass`).
 1. Drain as before (§9.3). `notes.prepareEnd()` → variants `pending`; if the pass runs, `NotesInfo.speakerPass =
    'running'` (in memory only, never persisted) and `session.ended` carries it.
 2. In the background: close the file, call `postDiarizer.diarize({audioPath, audioMs, languageHints (same as live),
-   clientReferenceId: sessionId}, {signal})`. Limit = `POST_DIARIZATION_TIMEOUT_MS` (90 s) + ½ × audio length (upload of
-   ≈ 115 MB per hour + provider time). On timeout the call is aborted and the session moves on immediately.
+   clientReferenceId: sessionId}, {signal, onUploaded})`. One deadline covers closing the file and the call: min(
+   `POST_DIARIZATION_TIMEOUT_MS` (90 s) + ½ × audio length, `POST_DIARIZATION_MAX_TIMEOUT_MS` (4 min)), so the notes
+   never wait longer than the cap. On timeout the call is aborted and the session moves on immediately. A rename during
+   the pass does not mark the notes stale (they are generated after it).
 3. On success: async cost recorded (`UsageMeter.addPostStt(model, ms)`: cost only, audio minutes were counted live),
    then the re-attribution below is applied synchronously; then (all paths) `notes.status` without `speakerPass` (after
    the persist that re-renders the transcripts), then the final notes start as before (`notes.ready` …).
@@ -2291,14 +2346,16 @@ A v3 per-session diarization override alone does not enable it unless `POST_DIAR
 (`SONIOX_ASYNC_MODEL`). `POST /v1/files` (multipart `file` = 44-byte WAV header + the PCM file streamed from disk,
 `client_reference_id`) → `POST /v1/transcriptions {model, file_id, enable_speaker_diarization: true, language_hints,
 client_reference_id}` → poll `GET /v1/transcriptions/{id}` every 2 s until `completed` (`error` → `STT_BAD_REQUEST`)
-→ `GET /v1/transcriptions/{id}/transcript` (tokens; only `start_ms`, `end_ms`, `speaker` are kept, text is dropped) →
+→ `GET /v1/transcriptions/{id}/transcript` (tokens; only `start_ms`, `end_ms`, `speaker` are kept, text is dropped;
+both reads retry up to 2× on 429/5xx/network) →
 `DELETE /v1/transcriptions/{id}` and `DELETE /v1/files/{id}` in every path (best effort; Soniox deletes leftovers after
 30 days). HTTP errors map like the live API (401/403 auth, 402 quota, 429 rate limit, 400 bad request, 5xx/network →
-`STT_UNAVAILABLE`); messages are sanitized.
+`STT_UNAVAILABLE`); messages are sanitized. A non-https `SONIOX_API_URL` is rejected at startup.
 
 **Re-attribution** (`backend/src/speakers/reattribute.ts`, pure; applied by `Session.applyReattribution`).
 - A provider label is a cluster only with ≥ 1500 ms of token audio (the live `MIN_SPEAKER_AUDIO_MS` rule) and only if
-  it owns at least one segment.
+  it owns at least one segment; labels owning no segment are left out **before** pairing (a live speaker is never
+  taken by a label that is then dropped).
 - Eligible segments: no speaker, or a speaker whose root is not a channel speaker. Channel speakers (`origin:
   'channel'`, "Me"/"Others") and their segments are never touched.
 - Segment → the cluster with the most token audio inside `[startMs, endMs]` (ties: first heard). No labelled audio →
@@ -2307,7 +2364,8 @@ client_reference_id}` → poll `GET /v1/transcriptions/{id}` every 2 s until `co
   cluster): the live id and its manual/platform name go to the cluster that best covers that speaker's audio. Other
   clusters get new speakers (next ordinals, first-heard order, same cap). A live root without a partner is **merged**
   into the speaker of its best cluster (registry merge rules: an unnamed target adopts a manual name; old ids keep
-  resolving; no empty speakers).
+  resolving). Exception: a live root with a manual or platform name is **not** merged into a target that has a name
+  too (two named people are never folded into one); it stays as its own speaker, its segments still move.
 - Order of changes: self-introduction names are cleared (`clearSelfIntroNames`), clusters allocated, merges, segment
   `speakerId`s set (only where the root changes), self-introductions detected again over all segments in index order
   (§17.12 rules, `AUTO_SPEAKER_NAMES`). Segment text, ids and translations are never changed.

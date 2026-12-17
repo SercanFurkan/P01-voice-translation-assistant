@@ -8,6 +8,16 @@ import type { ConsentRecord, LanguageCode, SessionConsentInput } from '@p01/shar
 export const NOTICE_VERSION = '2026-12-17.1';
 /** 2026-12-02.1 said "no audio recording is kept"; since the post-meeting speaker pass (§17.13) audio is kept temporarily. */
 export const ACCEPTED_NOTICE_VERSIONS: readonly string[] = [NOTICE_VERSION, '2026-12-02.1'];
+/**
+ * Accepted notice versions that told participants that no audio is kept: a session confirmed with one of them never
+ * keeps audio, so it gets no post-meeting speaker pass (ARCHITECTURE §17.13).
+ */
+export const NO_AUDIO_NOTICE_VERSIONS: readonly string[] = ['2026-12-02.1'];
+
+/** False when the participants were told that no audio is kept. */
+export function noticeAllowsTempAudio(noticeVersion: string | null | undefined): boolean {
+  return noticeVersion == null || !NO_AUDIO_NOTICE_VERSIONS.includes(noticeVersion);
+}
 
 const NOTICES: Partial<Record<LanguageCode, string>> & { en: string } = {
   tr:

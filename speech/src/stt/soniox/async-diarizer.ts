@@ -1,5 +1,5 @@
 import { openAsBlob } from 'node:fs';
-import type { PostDiarizationRequest, PostDiarizationResult, PostDiarizationToken, PostDiarizer } from '@p01/shared';
+import type { PostDiarizationRequest, PostDiarizationResult, PostDiarizationToken, PostDiarizeOptions, PostDiarizer } from '@p01/shared';
 import { SpeechError } from '../../errors';
 import { mapSonioxStatus, sanitizeMessage } from './errors';
 
@@ -21,6 +21,8 @@ export const DEFAULT_POLL_MS = 2000;
 const REQUEST_TIMEOUT_MS = 30_000;
 /** Cleanup calls run after an abort too, so they get their own short limit. */
 const CLEANUP_TIMEOUT_MS = 10_000;
+/** Retries of a status / transcript read on 429, 5xx or a network error. */
+const READ_RETRIES = 2;
 const MAX_LABEL_LENGTH = 16;
 
 /** WAV header for PCM s16le, 16 kHz, mono with `dataBytes` of samples. */
@@ -128,13 +130,15 @@ export class SonioxAsyncDiarizer implements PostDiarizer {
   constructor(private readonly options: SonioxAsyncOptions) {
     this.model = options.model ?? DEFAULT_ASYNC_MODEL;
     this.apiUrl = (options.apiUrl ?? DEFAULT_API_URL).replace(/\/+$/, '');
+    // The key and the meeting audio never travel in clear text.
+    if (!/^https:\/\//i.test(this.apiUrl)) throw new Error('SONIOX_API_URL must be an https:// URL.');
     this.pollMs = options.pollMs ?? DEFAULT_POLL_MS;
     this.http = options.fetch ?? fetch;
     this.openFile = options.openFile ?? ((path) => openAsBlob(path));
     this.sleep = options.sleep ?? defaultSleep;
   }
 
-  async diarize(request: PostDiarizationRequest, opts: { signal?: AbortSignal } = {}): Promise<PostDiarizationResult> {
+  async diarize(request: PostDiarizationRequest, opts: PostDiarizeOptions = {}): Promise<PostDiarizationResult> {
     const signal = opts.signal;
     let fileId: string | null = null;
     let transcriptionId: string | null = null;
@@ -148,6 +152,11 @@ export class SonioxAsyncDiarizer implements PostDiarizer {
       const file = (await this.call('POST', '/v1/files', { body: form, signal, timeout: false })) as { id?: unknown };
       fileId = typeof file.id === 'string' ? file.id : null;
       if (fileId === null) throw new SpeechError('STT_UNAVAILABLE', 'Speech service returned no file id.', { retryable: true });
+      try {
+        opts.onUploaded?.(); // the caller deletes its local copy now
+      } catch {
+        /* the caller's problem; the transcription goes on */
+      }
 
       const created = (await this.call('POST', '/v1/transcriptions', {
         json: {
@@ -169,15 +178,27 @@ export class SonioxAsyncDiarizer implements PostDiarizer {
           throw new SpeechError('STT_BAD_REQUEST', `Speech service could not transcribe the recording${detail ? `: ${detail}` : ''}`, { retryable: false });
         }
         await this.sleep(this.pollMs, signal);
-        state = (await this.call('GET', `/v1/transcriptions/${encodeURIComponent(transcriptionId)}`, { signal })) as TranscriptionJson;
+        state = (await this.read(`/v1/transcriptions/${encodeURIComponent(transcriptionId)}`, signal)) as TranscriptionJson;
       }
-      const transcript = await this.call('GET', `/v1/transcriptions/${encodeURIComponent(transcriptionId)}/transcript`, { signal });
+      const transcript = await this.read(`/v1/transcriptions/${encodeURIComponent(transcriptionId)}/transcript`, signal);
       const audioMs = typeof state.audio_duration_ms === 'number' && Number.isFinite(state.audio_duration_ms) ? state.audio_duration_ms : null;
       return { tokens: parseTokens(transcript), audioMs };
     } finally {
       // Delete what we created, in this order (a transcription references its file). Never throws.
       if (transcriptionId !== null) await this.cleanup(`/v1/transcriptions/${encodeURIComponent(transcriptionId)}`);
       if (fileId !== null) await this.cleanup(`/v1/files/${encodeURIComponent(fileId)}`);
+    }
+  }
+
+  /** GET with up to READ_RETRIES retries on a retryable error (429, 5xx, network): polling must not fail on a blip. */
+  private async read(path: string, signal: AbortSignal | undefined): Promise<unknown> {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.call('GET', path, { signal });
+      } catch (err) {
+        if (signal?.aborted || attempt >= READ_RETRIES || !(err instanceof SpeechError) || !err.retryable) throw err;
+        await this.sleep(Math.max(err.retryAfterMs ?? 0, this.pollMs), signal);
+      }
     }
   }
 

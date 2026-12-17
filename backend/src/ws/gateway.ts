@@ -22,6 +22,7 @@ import { isClosingAfterBodyError } from '../http/body';
 import { clientIp, ipLimitKey, userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
 import type { ClientSink, SendOptions } from '../session/types';
+import { MeetingMessageBudget } from './meeting-guards';
 import { levelsRejectionMessage, parseClientMessage } from './guards';
 import { DEFAULT_HEARTBEAT, startHeartbeat, type HeartbeatOptions } from './heartbeat';
 import { toV2 } from './v2-projection';
@@ -196,6 +197,8 @@ class Connection implements ClientSink {
   private tokenAuthed = false;
   /** Protocol version of this socket: set by the first successful session.start/resume. Until then it is v2. */
   private version: ProtocolVersion = 2;
+  /** meeting.participants / meeting.speaking budget of this connection (§16.5). */
+  private readonly meetingBudget = new MeetingMessageBudget();
   private readonly stopHeartbeat: () => void;
 
   constructor(
@@ -314,7 +317,7 @@ class Connection implements ClientSink {
         try {
           const userId = this.auth.user?.id ?? null;
           const consent = msg.config.consent ? consentRecord(msg.config.consent, userId) : null;
-          const session = await this.app.sessions.start(msg.config, this, userId, consent);
+          const session = await this.app.sessions.start(msg.config, this, userId, consent, this.auth.user?.name ?? null);
           if (this.ws.readyState === this.ws.OPEN) this.session = session;
           else session.detach(this);
         } catch (err) {
@@ -351,6 +354,19 @@ class Connection implements ClientSink {
         // A hint only: before a session exists, or after it ended, it is silently ignored. Never stored or logged.
         const rejected = this.session?.addLevels(msg) ?? null;
         if (rejected) this.sendError(errorInfo('INVALID_MESSAGE', levelsRejectionMessage(rejected)), false);
+        return;
+      }
+
+      case 'meeting.participants':
+      case 'meeting.speaking': {
+        // A hint like audio.levels (§16.5): ignored without a session; names are never logged.
+        const budget = this.meetingBudget.take();
+        if (budget !== 'ok') {
+          if (budget === 'first_drop') this.sendError(errorInfo('RATE_LIMITED', 'Too many meeting messages; some were dropped.', true), false);
+          return;
+        }
+        if (msg.type === 'meeting.participants') this.session?.onMeetingParticipants(msg);
+        else this.session?.onMeetingSpeaking(msg);
         return;
       }
 

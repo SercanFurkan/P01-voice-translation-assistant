@@ -549,6 +549,11 @@ One line per change; evidence and the open provider-side issues are in the speec
   [limits](https://docs.soniox.com/stt/async/limits-and-quotas) · [models](https://docs.soniox.com/stt/models) ·
   [pricing](https://soniox.com/pricing).
 
+### 7.8 Meeting page speakers beat voice separation (2026-12-17, user-approved)
+- The meeting page knows who is speaking and their names; when exactly one participant covers ≥ 60 % of a segment it
+  wins over diarization, otherwise diarization stays (fail-safe, no cost). Raw events stay in memory only (no
+  `meeting-events.jsonl`), names are never logged; no new dependency (ARCHITECTURE §16.5).
+
 ---
 
 ## 8. Meetings on the database (issue #6) — status: **designed 2026-12-04**

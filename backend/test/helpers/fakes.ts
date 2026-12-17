@@ -214,6 +214,8 @@ export async function openHarness(
     postDiarizer?: SpeechServices['postDiarizer'];
     usage?: SessionDeps['usage'];
     metrics?: SessionDeps['metrics'];
+    /** Recording consent set before open (as the session manager does). */
+    consent?: Session['consent'];
   } = {},
 ): Promise<Harness> {
   const stt = opts.stt ?? new FakeStt();
@@ -233,6 +235,7 @@ export async function openHarness(
     deps,
   );
   if (opts.glossary) session.setGlossary(opts.glossary);
+  if (opts.consent) session.consent = opts.consent;
   await session.open();
   sink.clear();
   return { session, sink, stt, translator, notes, liveNotes, notesTranslator, services, deps, store, glossaries };

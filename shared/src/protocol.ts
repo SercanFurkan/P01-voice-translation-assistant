@@ -665,8 +665,49 @@ export interface MomentMarkMessage {
   note?: string;
 }
 
+/* ---- Meeting platform speakers (v3 only, ARCHITECTURE §16.5): who the meeting page shows as speaking ---- */
+
+export type MeetingPlatform = 'meet' | 'teams' | 'zoom';
+export const MEETING_PLATFORMS: readonly MeetingPlatform[] = ['meet', 'teams', 'zoom'];
+/** Contract limits (the extension enforces them too). */
+export const MAX_MEETING_PARTICIPANTS = 50;
+export const MAX_PARTICIPANT_NAME_LENGTH = 80;
+export const MAX_PARTICIPANT_ID_LENGTH = 128;
+export const MAX_SPEAKING_EDGES_PER_MESSAGE = 100;
+
+export interface MeetingParticipant {
+  /** Stable opaque id from the meeting page (never a name). */
+  pid: string;
+  /** Display name as the page shows it (sanitized, ≤ 80 characters; may be empty). Never logged. */
+  name: string;
+  /** The local user's own tile. */
+  isSelf: boolean;
+}
+
+/** v3 only: full replace of the roster. `at` = session audio timeline ms. */
+export interface MeetingParticipantsMessage {
+  type: 'meeting.participants';
+  platform: MeetingPlatform;
+  at: number;
+  participants: MeetingParticipant[];
+}
+
+export interface SpeakingEdge {
+  pid: string;
+  speaking: boolean;
+  /** Session audio timeline ms. */
+  at: number;
+}
+
+/** v3 only: speaking indicator edges, batched (≤ 100 per message). */
+export interface MeetingSpeakingMessage {
+  type: 'meeting.speaking';
+  platform: MeetingPlatform;
+  events: SpeakingEdge[];
+}
+
 /** Every client message a v3 connection may send. ClientMessage stays the v2 set. */
-export type ClientMessageV3 = ClientMessage | AudioLevelsMessage | MomentMarkMessage;
+export type ClientMessageV3 = ClientMessage | AudioLevelsMessage | MomentMarkMessage | MeetingParticipantsMessage | MeetingSpeakingMessage;
 export type ClientMessageV3Type = ClientMessageV3['type'];
 
 /* ------------------------------------------------------------------ */
@@ -1151,6 +1192,8 @@ export interface ConfigResponse {
     liveNotes: boolean;
     /** Server default (DIARIZATION); v3 clients may override it per session. */
     diarization?: boolean;
+    /** The server accepts `meeting.participants` / `meeting.speaking` (v3) and attributes segments with them (§16.5). */
+    platformSpeakers?: boolean;
   };
   limits: { maxSessionMinutes: number; resumeGraceMs: number; liveNotesIntervalMs: number };
   services: ServiceModes;
@@ -1705,10 +1748,16 @@ export interface PostDiarizationResult {
  * Rejects with ProviderError: STT_AUTH_FAILED | STT_QUOTA_EXCEEDED | STT_RATE_LIMITED | STT_BAD_REQUEST |
  * STT_UNAVAILABLE | STT_STREAM_DROPPED (aborted: rejects with the signal's reason or an AbortError).
  */
+export interface PostDiarizeOptions {
+  signal?: AbortSignal;
+  onUploaded?: () => void;
+}
+
 export interface PostDiarizer {
   readonly provider: string;
   readonly model: string;
-  diarize(request: PostDiarizationRequest, options?: { signal?: AbortSignal }): Promise<PostDiarizationResult>;
+  /** `onUploaded` runs once the provider holds the audio (the caller may delete its local copy then). */
+  diarize(request: PostDiarizationRequest, options?: PostDiarizeOptions): Promise<PostDiarizationResult>;
 }
 
 export interface SpeechServices {

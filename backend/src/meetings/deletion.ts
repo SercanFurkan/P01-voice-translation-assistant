@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import type { SessionId } from '@p01/shared';
 import type { Logger } from '../log';
 import { isValidSessionId } from '../storage/session-store';
+import { tempAudioDir } from '../session/audio-retention';
 import type { MeetingRepository } from './repository';
 
 export type DeletionReason = 'user' | 'account' | 'retention';
@@ -63,6 +64,8 @@ export class MeetingDeletion {
       await related();
       // Folder, then rows: each of them is what makes the meeting reachable (files / db mode), so it goes last-ish and
       // any failure leaves a meeting that a repeated DELETE can still find and finish.
+      // Temp audio of the speaker pass (§17.13), normally already gone; force: a missing file is fine.
+      await step('temp_audio', () => rm(join(tempAudioDir(d.dataDir), `${id}.pcm`), { force: true }));
       await step('folder', () => (d.removeDir ?? ((p) => rm(p, { recursive: true, force: true })))(join(d.dataDir, 'sessions', id)));
       await step('rows', () => d.repository?.deleteSession(id));
       // The folder step is asynchronous: an export render or a share/export job that was already running may have

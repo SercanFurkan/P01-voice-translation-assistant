@@ -54,7 +54,7 @@ describe('GET /api/config', () => {
     expect(body.languages).toEqual(LANGUAGES);
     expect(body.defaults).toEqual({ sourceLanguage: 'tr', targetLanguage: 'en', bidirectional: true, notesLanguage: 'tr' });
     expect(body.audio).toEqual({ ...AUDIO_FORMAT, frameDurationMs: 100 });
-    expect(body.features).toEqual({ translatePartials: true, liveNotes: true, diarization: false });
+    expect(body.features).toEqual({ translatePartials: true, liveNotes: true, diarization: false, platformSpeakers: true });
     expect(body.limits).toEqual({ maxSessionMinutes: 60, resumeGraceMs: 5000, liveNotesIntervalMs: 180_000 });
     expect(body.services).toEqual(FAKE_MODES);
   });

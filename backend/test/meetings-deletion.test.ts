@@ -94,6 +94,17 @@ describe('MeetingDeletion.deleteSession (ARCHITECTURE §20.11)', () => {
     expect(s.unforgets).toEqual([A]);
   });
 
+  it('deletes the temp audio of that session only (speaker pass leftovers, §17.13)', async () => {
+    const s = setup();
+    const dir = join(s.dataDir, 'tmp-audio');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${A}.pcm`), 'x');
+    writeFileSync(join(dir, `${B}.pcm`), 'x');
+    expect(await s.del.deleteSession(A, 'user')).toBe('deleted');
+    expect(existsSync(join(dir, `${A}.pcm`))).toBe(false);
+    expect(existsSync(join(dir, `${B}.pcm`))).toBe(true);
+  });
+
   it('works when the folder never existed and when repeated', async () => {
     const s = setup();
     await s.del.deleteSession(A, 'user');

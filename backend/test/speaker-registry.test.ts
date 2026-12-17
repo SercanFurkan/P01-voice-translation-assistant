@@ -534,3 +534,24 @@ describe('post-meeting speaker pass helpers (ARCHITECTURE §17.13)', () => {
     expect(reg.revision).toBe(rev + 1);
   });
 });
+
+describe('platform speakers (§16.5)', () => {
+  it('one speaker per participant id, origin platform, manual wins, base origin survives a round trip', () => {
+    const reg = new SpeakerRegistry();
+    const a = reg.platformSpeaker('p1', 'Ayşe')!;
+    expect(a.created).toBe(true);
+    expect(reg.platformSpeaker('p1', 'Other')).toEqual({ id: a.id, created: false });
+    expect(reg.get(a.id)).toMatchObject({ displayName: 'Ayşe', origin: 'platform' });
+    expect(reg.platformSpeakerOf('p1')).toBe(a.id);
+    expect(reg.autoName(a.id, 'Ayşe K', 'platform')).toBe(true);
+    reg.rename(a.id, 'Boss');
+    expect(reg.autoName(a.id, 'Ayşe L', 'platform')).toBe(false);
+    reg.rename(a.id, null);
+    expect(reg.get(a.id)).toMatchObject({ origin: 'platform' });
+    const back = SpeakerRegistry.fromFile(JSON.parse(JSON.stringify(reg.toFile())));
+    expect(back.platformSpeakerIds()).toEqual(new Set([a.id]));
+    const unnamed = reg.platformSpeaker('p2', null)!;
+    expect(reg.get(unnamed.id)).toMatchObject({ displayName: null, origin: 'platform' });
+  });
+});
+
