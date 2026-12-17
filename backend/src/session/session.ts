@@ -67,6 +67,7 @@ import type { ClientSink, SendOptions } from './types';
 import { PendingSpeakerBackfill } from './pending-speaker-backfill';
 import { SessionAudioRecorder, tempAudioDir } from './audio-retention';
 import { planReattribution } from '../speakers/reattribute';
+import { noticeAllowsTempAudio } from '../consent/notices';
 import { PlatformTimeline, type Participant } from '../speakers/platform-timeline';
 import { isSelfTile, proposeSpeakerNames, type SpeakerInput } from '../speakers/name-mapper';
 import { speakerIndex } from '../speakers/resolve';
@@ -222,6 +223,8 @@ export class Session {
   private audio: SessionAudioRecorder | null = null;
   /** Aborts a running speaker pass (dispose). */
   private speakerPassAbort: AbortController | null = null;
+  /** Deletes the audio of the running pass (idempotent); set while the provider call runs. */
+  private speakerPassDiscard: (() => Promise<void>) | null = null;
   /** Speaker pass + start of the final notes after `session.ended` (§17.13); null when there is none. */
   private afterEnd: Promise<void> | null = null;
   /** Deletion of the temp audio once the provider call settled (it may outlive a timed-out pass). */
@@ -474,6 +477,8 @@ export class Session {
   private createRecorder(): SessionAudioRecorder | null {
     const { config, services } = this.deps;
     if (!config.postDiarization || this.config.diarization !== true || !services.postDiarizer) return null;
+    // Participants told "no audio is kept" (old notice): keep none.
+    if (!noticeAllowsTempAudio(this.consent?.noticeVersion)) return null;
     const maxBytes = config.postDiarizationMaxMinutes * 60_000 * 32;
     return new SessionAudioRecorder(tempAudioDir(config.dataDir), this.id, maxBytes, this.log);
   }
@@ -580,6 +585,7 @@ export class Session {
     this.queue.abortAll();
     this.disposed = true;
     this.speakerPassAbort?.abort(new Error('session disposed'));
+    if (this.speakerPassDiscard) this.audioCleanup = this.speakerPassDiscard();
     this.dropAudio();
     this.deps.usage?.release(this.id);
     const closingStt = this.supervisor?.abort();
@@ -1215,19 +1221,29 @@ export class Session {
       this.deps.metrics?.postDiarization?.('skipped');
       this.dropAudio();
     }
-    await this.persistFinal();
-    this.logStats(reason);
-    this.send({
-      type: 'session.ended',
-      sessionId: this.id,
-      endedAt: this.endedAt.toISOString(),
-      durationMs: Math.max(0, this.endedAt.getTime() - this.startedAt.getTime()),
-      segmentCount: this.segments.length,
-      reason,
-      downloads: downloadsFor(this.id),
-      notes: this.notes.info(),
-    });
-    this.onTerminal?.(this);
+    try {
+      await this.persistFinal();
+      this.logStats(reason);
+      this.send({
+        type: 'session.ended',
+        sessionId: this.id,
+        endedAt: this.endedAt.toISOString(),
+        durationMs: Math.max(0, this.endedAt.getTime() - this.startedAt.getTime()),
+        segmentCount: this.segments.length,
+        reason,
+        downloads: downloadsFor(this.id),
+        notes: this.notes.info(),
+      });
+      this.onTerminal?.(this);
+    } catch (err) {
+      // Never leave the pass "running" or the audio on disk behind an unexpected error.
+      if (speakerPass) {
+        this.notes.endSpeakerPass();
+        this.deps.metrics?.postDiarization?.('skipped');
+        this.dropAudio();
+      }
+      throw err;
+    }
 
     // 4. Final notes run in the background; the client gets notes.ready / notes.status. With the speaker pass they
     // start only after it (applied, failed or timed out).
@@ -1239,13 +1255,15 @@ export class Session {
         .finally(() => {
           this.notes.endSpeakerPass();
           if (!this.disposed) this.notes.start();
-        });
+        })
+        .catch((err: unknown) => this.log.error('final notes did not start', { error: err instanceof Error ? err.name : 'unknown' }));
     } else if (startNotes && this.platform.hasData) {
       this.afterEnd = this.applyPlatformNames(true)
         .catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }))
         .finally(() => {
           if (!this.disposed) this.notes.start();
-        });
+        })
+        .catch((err: unknown) => this.log.error('final notes did not start', { error: err instanceof Error ? err.name : 'unknown' }));
     } else if (startNotes) this.notes.start();
   }
 
@@ -1386,8 +1404,10 @@ export class Session {
   /* ------------------------------------------------------------------ */
 
   /** Limit of one speaker pass: POST_DIARIZATION_TIMEOUT_MS + half the audio length (upload + provider time). */
+  /** min(POST_DIARIZATION_TIMEOUT_MS + audio / 2, POST_DIARIZATION_MAX_TIMEOUT_MS): the notes never wait longer. */
   private speakerPassLimitMs(audioMs: number): number {
-    return this.deps.config.postDiarizationTimeoutMs + Math.round(audioMs / 2);
+    const cfg = this.deps.config;
+    return Math.min(cfg.postDiarizationTimeoutMs + Math.round(audioMs / 2), cfg.postDiarizationMaxTimeoutMs ?? 240_000);
   }
 
   /**
@@ -1401,33 +1421,43 @@ export class Session {
     this.audio = null;
     if (!recorder || !diarizer) return;
     const startedAt = Date.now();
-    const recording = await recorder.finish();
-    if (!recording || this.disposed) {
-      this.deps.metrics?.postDiarization?.('skipped');
-      this.audioCleanup = recorder.discard();
-      return;
-    }
-    const ctrl = new AbortController();
-    this.speakerPassAbort = ctrl;
-    const limitMs = this.speakerPassLimitMs(recording.audioMs);
+    // One deadline for everything the notes wait on (closing the file included).
+    const limitMs = this.speakerPassLimitMs(recorder.audioMs);
     let timer: NodeJS.Timeout | undefined;
     const timedOut = new Promise<'timeout'>((resolve) => {
       timer = setTimeout(() => resolve('timeout'), limitMs);
       timer.unref();
     });
+    const finishing = recorder.finish();
+    const finished = await Promise.race([finishing, timedOut]);
+    if (finished === 'timeout' || !finished || this.disposed) {
+      clearTimeout(timer);
+      this.deps.metrics?.postDiarization?.(finished === 'timeout' ? 'failed' : 'skipped');
+      if (finished === 'timeout') this.log.warn('speaker pass timed out, live speakers are kept', { limitMs });
+      this.audioCleanup = finishing.then(
+        () => recorder.discard(),
+        () => recorder.discard(),
+      );
+      return;
+    }
+    const recording = finished;
+    const ctrl = new AbortController();
+    this.speakerPassAbort = ctrl;
+    // The local file goes as soon as the provider holds the audio (upload done), on timeout / abort, or when the call
+    // is over, whichever comes first.
+    let discarded: Promise<void> | null = null;
+    const discard = (): Promise<void> => (discarded ??= recorder.discard());
     const call = diarizer.diarize(
       { audioPath: recording.path, audioMs: Math.round(recording.audioMs), languageHints: this.languageHints(), clientReferenceId: this.id },
-      { signal: ctrl.signal },
+      { signal: ctrl.signal, onUploaded: () => void (this.audioCleanup = discard()) },
     );
-    // The file goes as soon as the provider call is over, whatever the outcome.
-    this.audioCleanup = call.then(
-      () => recorder.discard(),
-      () => recorder.discard(),
-    );
+    this.audioCleanup = call.then(discard, discard);
+    this.speakerPassDiscard = discard;
     try {
       const outcome = await Promise.race([call, timedOut]);
       if (outcome === 'timeout') {
         ctrl.abort(new Error('speaker pass timed out'));
+        this.audioCleanup = discard();
         this.deps.metrics?.postDiarization?.('failed');
         this.log.warn('speaker pass timed out, live speakers are kept', { limitMs, audioMs: Math.round(recording.audioMs) });
         return;
@@ -1444,6 +1474,7 @@ export class Session {
     } finally {
       clearTimeout(timer);
       this.speakerPassAbort = null;
+      this.speakerPassDiscard = null;
     }
   }
 
@@ -1474,9 +1505,18 @@ export class Session {
       idOf.set(cluster.label, id);
     }
     let merged = 0;
+    let kept = 0;
     for (const m of plan.merges) {
       const target = idOf.get(m.label);
       if (target === undefined || this.speakers.root(m.from) === this.speakers.root(target)) continue;
+      // Two named people are never folded into one: a speaker the user (or the meeting page) named stays its own
+      // speaker when the target has a name too; its segments may still move.
+      const from = this.speakers.get(this.speakers.root(m.from) ?? m.from);
+      const into = this.speakers.get(this.speakers.root(target) ?? target);
+      if (from && into && (from.origin === 'manual' || from.origin === 'platform') && from.displayName !== null && into.displayName !== null) {
+        kept++;
+        continue;
+      }
       if (this.speakers.merge([m.from], target).ok) merged++;
     }
     const changed: TranscriptSegment[] = [];
@@ -1504,7 +1544,7 @@ export class Session {
       }
     }
     const after = this.speakers.list().filter((s) => s.mergedInto === null && s.origin !== 'channel').length;
-    return { clusters: plan.clusters.length, liveSpeakers: before, speakers: after, created, merged, changedSegments: changed.length };
+    return { clusters: plan.clusters.length, liveSpeakers: before, speakers: after, created, merged, kept, changedSegments: changed.length };
   }
 
   private async closeStream(): Promise<void> {

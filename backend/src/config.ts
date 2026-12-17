@@ -73,6 +73,8 @@ export interface AppConfig {
   postDiarization: boolean;
   /** POST_DIARIZATION_TIMEOUT_MS: base wait for the speaker pass; the limit is this + half the audio length. Default 90 s. */
   postDiarizationTimeoutMs: number;
+  /** POST_DIARIZATION_MAX_TIMEOUT_MS: hard cap of the whole pass (the notes never wait longer). Default 4 min. */
+  postDiarizationMaxTimeoutMs: number;
   /** POST_DIARIZATION_MAX_MINUTES: longer recordings skip the pass (live speakers stay). Default 180. */
   postDiarizationMaxMinutes: number;
   logLevel: LogLevel;
@@ -421,6 +423,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     autoSpeakerNames: bool('AUTO_SPEAKER_NAMES', true),
     postDiarization: bool('POST_DIARIZATION', diarization),
     postDiarizationTimeoutMs: int('POST_DIARIZATION_TIMEOUT_MS', 90_000, 1000, 3_600_000),
+    postDiarizationMaxTimeoutMs: int('POST_DIARIZATION_MAX_TIMEOUT_MS', 240_000, 1000, 3_600_000),
     postDiarizationMaxMinutes: int('POST_DIARIZATION_MAX_MINUTES', 180, 1, 300),
     logLevel,
     mockMode: bool('MOCK_MODE', false),

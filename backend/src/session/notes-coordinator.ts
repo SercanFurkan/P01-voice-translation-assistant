@@ -150,6 +150,8 @@ export class NotesCoordinator {
    * `current` (a rename or merge happened after generation started). Unknown revision counts as -1.
    */
   isStale(current: number): boolean {
+    // During the speaker pass the final notes have not started: they will use the speakers as they are then.
+    if (this.speakerPassRunning) return false;
     if (!this.variants.some((v) => v.status === 'ready' || v.status === 'pending')) return false;
     return (this.genRevision ?? -1) < current;
   }

@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { PostDiarizationRequest, PostDiarizationResult, PostDiarizationToken, PostDiarizer, ServerMessageV3 } from '@p01/shared';
+import type { PostDiarizationRequest, PostDiarizationResult, PostDiarizationToken, PostDiarizeOptions, PostDiarizer, ServerMessageV3 } from '@p01/shared';
 import { openHarness, tick, type Harness } from './helpers/fakes';
 import { tempAudioDir } from '../src/session/audio-retention';
 import { toV2 } from '../src/ws/v2-projection';
@@ -159,6 +159,121 @@ describe('post-meeting speaker pass (session)', () => {
     expect(h.session.speakers.get('spk-3')).toMatchObject({ mergedInto: 'spk-2' });
     expect(h.session.speakers.get('spk-2')).toMatchObject({ displayName: 'Ayşe', origin: 'manual' });
     expect(h.session.segments.map((s) => s.speakerId)).toEqual(['spk-1', 'spk-2', 'spk-1', 'spk-3']); // spk-3 resolves to spk-2
+  });
+
+  it('the local audio is deleted as soon as the upload is done, while the transcription still runs (review)', async () => {
+    let release!: () => void;
+    let presentAfterUpload: string[] | null = null;
+    class UploadingDiarizer extends FakePostDiarizer {
+      override async diarize(request: PostDiarizationRequest, options: PostDiarizeOptions = {}): Promise<PostDiarizationResult> {
+        this.requests.push(request);
+        options.onUploaded?.();
+        await tick(20);
+        presentAfterUpload = audioFiles(h);
+        await new Promise<void>((r) => (release = r));
+        return { tokens: [], audioMs: request.audioMs };
+      }
+    }
+    const { h } = await pass({}, new UploadingDiarizer());
+    h.session.writeAudio(new Uint8Array(SEG_MS * 32));
+    say(h, 0, 'Hello.', '1');
+    const ending = endAndSettle(h);
+    while (presentAfterUpload === null) await tick(10);
+    expect(presentAfterUpload).toEqual([]);
+    release();
+    await ending;
+    expect(h.notes.calls).toHaveLength(1);
+  });
+
+  it('a rename during the pass does not mark the notes stale (they are generated after it)', async () => {
+    let release!: () => void;
+    let entered = false;
+    class SlowDiarizer extends FakePostDiarizer {
+      override async diarize(request: PostDiarizationRequest): Promise<PostDiarizationResult> {
+        entered = true;
+        await new Promise<void>((r) => (release = r));
+        return { tokens: [], audioMs: request.audioMs };
+      }
+    }
+    const { h } = await pass({}, new SlowDiarizer());
+    h.session.writeAudio(new Uint8Array(SEG_MS * 32));
+    say(h, 0, 'Hello.', '1');
+    const ending = endAndSettle(h);
+    while (!entered) await tick(10);
+    const renamed = await h.session.renameSpeaker('spk-1', 'Rita');
+    expect(renamed).toMatchObject({ ok: true, notesStale: false });
+    release();
+    await ending;
+    expect(h.notes.calls[0]!.speakers?.[0]).toMatchObject({ displayName: 'Rita' });
+    expect((await h.session.renameSpeaker('spk-1', 'Rita B')) as { notesStale: boolean }).toMatchObject({ notesStale: true });
+  });
+
+  it('an error while ending never leaves the pass running or the audio on disk', async () => {
+    const { h, diarizer } = await pass();
+    h.session.writeAudio(new Uint8Array(SEG_MS * 32));
+    say(h, 0, 'Hello.', '1');
+    await tick(20);
+    expect(audioFiles(h)).toHaveLength(1);
+    h.store.writeTranscripts = () => {
+      throw new Error('disk gone');
+    };
+    const ending = h.session.end('user').catch(() => undefined);
+    for (let i = 0; i < 20; i++) {
+      for (const c of h.translator.calls.splice(0)) c.succeed();
+      await tick();
+    }
+    await ending;
+    await h.session.settled().catch(() => undefined);
+    await tick(20);
+    expect(h.session.notes.info().speakerPass).toBeUndefined();
+    expect(audioFiles(h)).toEqual([]);
+    expect(diarizer.requests).toHaveLength(0);
+  });
+
+  it('a named speaker is never merged into another named one: it stays, its segments still move (review)', async () => {
+    const { h, diarizer } = await pass();
+    h.session.writeAudio(new Uint8Array(8 * SEG_MS * 32));
+    say(h, 0, 'Good morning.', '1');
+    say(h, 1, 'Morning.', '2');
+    say(h, 2, 'Let us begin.', '1');
+    say(h, 3, 'We ship on Friday.', '3');
+    await h.session.renameSpeaker('spk-2', 'Bob');
+    await h.session.renameSpeaker('spk-3', 'Ayşe');
+    diarizer.tokens = [tok(0, 'A'), tok(1, 'B'), tok(2, 'A'), tok(3, 'B')];
+    await endAndSettle(h);
+    expect(h.session.speakers.get('spk-3')).toMatchObject({ displayName: 'Ayşe', origin: 'manual', mergedInto: null });
+    expect(h.session.speakers.get('spk-2')).toMatchObject({ displayName: 'Bob', origin: 'manual' });
+    expect(h.session.segments.map((s) => s.speakerId)).toEqual(['spk-1', 'spk-2', 'spk-1', 'spk-2']);
+  });
+
+  it('consent given with the old "no audio is kept" notice: no audio is kept, no pass', async () => {
+    const consent = { noticeVersion: '2026-12-02.1', method: 'user_confirmed' as const, confirmedAt: new Date().toISOString(), userId: null, recordedAt: new Date().toISOString() };
+    const { h, diarizer } = await pass({ consent });
+    h.session.writeAudio(new Uint8Array(3200));
+    await tick(20);
+    expect(audioFiles(h)).toEqual([]);
+    say(h, 0, 'Hello.', '1');
+    await endAndSettle(h);
+    expect(diarizer.requests).toHaveLength(0);
+    expect(h.notes.calls).toHaveLength(1);
+    // The current notice keeps it.
+    const now = await pass({ consent: { ...consent, noticeVersion: '2026-12-17.1' } });
+    now.h.session.writeAudio(new Uint8Array(3200));
+    await tick(20);
+    expect(audioFiles(now.h)).toHaveLength(1);
+    now.h.session.dispose();
+  });
+
+  it('the pass deadline is capped (POST_DIARIZATION_MAX_TIMEOUT_MS): notes never wait longer', async () => {
+    const { h, diarizer } = await pass({ env: { ...ENV, POST_DIARIZATION_TIMEOUT_MS: '1000', POST_DIARIZATION_MAX_TIMEOUT_MS: '1000' } });
+    diarizer.mode = 'hang';
+    h.session.writeAudio(new Uint8Array(60_000 * 32)); // uncapped: 1000 + 30 000 ms
+    say(h, 0, 'Hello.', '1');
+    const started = Date.now();
+    await endAndSettle(h);
+    expect(Date.now() - started).toBeLessThan(5000);
+    expect(diarizer.aborted).toBe(true);
+    expect(h.notes.calls).toHaveLength(1);
   });
 
   it('channel speakers are never re-attributed', async () => {
