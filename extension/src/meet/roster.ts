@@ -26,6 +26,8 @@ export interface RosterScan {
   selfPid: string | null;
   /** Elements that are a screen-share/presentation tile (never a person). */
   shareElements: Element[];
+  /** Zoom only: the name shown on the large tile that follows the dominant speaker (it keeps showing the last one). */
+  mirrorName?: string | null;
 }
 
 export type StrategyId = string;

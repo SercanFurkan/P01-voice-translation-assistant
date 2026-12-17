@@ -137,6 +137,10 @@ describe('MeetPageAgent: platform routing', () => {
     t += 200;
     agent.poll();
     expect(agent.status().platform).toBe('meet');
+    ctl.href = 'https://app.zoom.us/wc/123456789/join';
+    t += 200;
+    agent.poll();
+    expect(agent.status().platform).toBe('zoom');
     ctl.href = 'https://example.org/';
     t += 200;
     agent.poll();

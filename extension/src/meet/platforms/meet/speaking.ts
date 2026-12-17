@@ -57,7 +57,7 @@ export class SpeakingDetector {
     for (const r of results) take(r, merged);
 
     if (merged.size > 0) this.primaryProven = true;
-    if (!this.primaryProven) {
+    if (!this.primaryProven && !ambiguous) {
       const fallback: Result[] = [
         { id: 'tile', active: this.churn.tileActive(now) },
         { id: 'class', active: classSignal(people, now) },

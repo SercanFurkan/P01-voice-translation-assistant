@@ -121,3 +121,33 @@ describe('teams probe run', () => {
   });
 });
 
+describe('zoom probe run', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setUrl('https://app.zoom.us/wc/123456789/join');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('detects the platform, records the --active frame and the pane icon, prints no names, does not touch the DOM', async () => {
+    loadPlatformFixture('zoom', 'participants-pane.html');
+    document.querySelector('.speaker-bar-container__video-frame')!.classList.add('speaker-bar-container__video-frame--active');
+    const snapshot = document.body.innerHTML;
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(' ')));
+    (0, eval)(SOURCE);
+    await vi.advanceTimersByTimeAsync(21_000);
+    const text = lines.find((l) => l.startsWith('MINUVO_PROBE_JSON '))!.replace('MINUVO_PROBE_JSON ', '');
+    const result = JSON.parse(text);
+    expect(result.platform).toBe('zoom');
+    expect(Object.keys(result.participantTags).sort()).toEqual(['P1', 'P2', 'P3']); // Ada, Hasan, Dara (tile and row share a tag)
+    const series = Object.values(result.seriesPerTag).flatMap((s) => Object.keys(s as object));
+    expect(series).toContain('activeFrame');
+    expect(series).toContain('rowSpeakingIcon');
+    for (const secret of ['Ada', 'Dara', 'Hasan', 'Example']) expect(text, secret).not.toContain(secret);
+    expect(document.body.innerHTML).toBe(snapshot);
+  });
+});
+

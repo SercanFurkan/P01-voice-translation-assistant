@@ -54,6 +54,23 @@
       },
       // The speaking ring is drawn by ::before of the outline; its computed opacity is the signal.
       flags: [{ id: 'ringOpacity', selector: '[data-tid="voice-level-stream-outline"]', pseudo: '::before' }]
+    },
+    zoom: {
+      hosts: /(^|\.)zoom\.us$/,
+      // Frames (thumbnail, gallery), the large tile that repeats the dominant speaker, and the participants-pane rows.
+      tile: '.speaker-bar-container__video-frame,.gallery-video-container__video-frame,.speaker-active-container__video-frame,.participants-li',
+      idAttrs: [],
+      name: ['.video-avatar__avatar-footer span', '.video-avatar__avatar-footer', '.video-avatar__avatar-name', '.participants-item__display-name'],
+      meter: '[class*="video-frame"]',
+      self: '.participants-li[aria-label*="me)"]',
+      listRow: '.participants-li',
+      extraNames: function () { return []; },
+      // 'present' flags: 1 when the element exists inside (or is) the tile.
+      flags: [
+        { id: 'activeFrame', selector: '[class*="video-frame--active"]', kind: 'present' },
+        { id: 'rowSpeakingIcon', selector: '.participants-icon__voip-speaking-icon', kind: 'present' },
+        { id: 'nodeId', selector: 'video-player[node-id]', kind: 'present' }
+      ]
     }
   };
 
@@ -63,7 +80,7 @@
     if (PLATFORMS[k].hosts.test(host)) platformId = k;
   });
   var P = platformId ? PLATFORMS[platformId] : null;
-  var detected = platformId || (/(^|\.)zoom\.us$/.test(host) ? 'zoom' : 'unknown');
+  var detected = platformId || 'unknown';
   if (!P) {
     // Platform without a table yet: report only that, so the team knows what to add.
     var unsupported = JSON.stringify({ probe: 'minuvo', version: PROBE_VERSION, platform: detected, note: 'no selector table for this platform yet' });
@@ -274,6 +291,10 @@
         if (SPEAK_POS.test(l) && !SPEAK_NEG.test(l)) ariaHit = 1;
       });
       P.flags.forEach(function (f) {
+        if (f.kind === 'present') {
+          if (all(el, f.selector).length || el.matches(f.selector)) pushSeries(tag, f.id, 1);
+          return;
+        }
         var best = 0;
         all(el, f.selector).concat(el.matches(f.selector) ? [el] : []).forEach(function (t) {
           try {

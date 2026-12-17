@@ -57,3 +57,11 @@ Same path, adapter `src/meet/platforms/teams/` (selector table and sources in it
 (`teams:<hash>`, a second same-named person gets a suffix). Speaking = the tile's speaking-ring outline
 (`[data-tid="voice-level-stream-outline"]`, computed `::before` opacity); Teams updates it about once a second, so edges are
 coarser than on Meet. Your own tile has no ring: your voice comes from the microphone channel on the server side.
+
+### Zoom web client (app.zoom.us/wc/...)
+
+Adapter `src/meet/platforms/zoom/` (selectors and sources in its `selectors.ts`; fixtures in `test/fixtures/zoom/`). Ids come
+from `video-player[node-id]` when the page has it, else from the display name (`zoom:<hash>`). Speaking = the `--active`
+modifier on the participant's thumbnail frame, or the speaking icon in the participants pane (open the pane for a second
+signal). The large tile that repeats the dominant speaker is only a fallback (it keeps showing the last speaker in silence).
+Self is read from the pane row (`(Host, me)`), so open the pane once for the "You" tile to be recognised.
