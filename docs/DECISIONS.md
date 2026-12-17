@@ -492,6 +492,9 @@ Re-measure on a longer recording before relying on either number.
 
 With diarization off, every notes request is byte-identical to today, so the cost does not change.
 
+### 7.4b Auto names from self-introductions
+Rule-based detector ("my name is X", "benim adım X"; `AUTO_SPEAKER_NAMES`, default true) names a speaker live; a manual name always wins, two voices in one cluster show "A / B". No LLM, no new dependency (ARCHITECTURE §17.12).
+
 ### 7.5 Risks
 | Risk | Mitigation |
 |---|---|

@@ -64,6 +64,8 @@ export interface AppConfig {
   pdfChromiumSandbox: boolean;
   /** DIARIZATION: server default for speaker labels (v3 sessions may override it per session). */
   diarization: boolean;
+  /** AUTO_SPEAKER_NAMES: name speakers from their own introductions (needs diarization; ARCHITECTURE §17.12). Default true. */
+  autoSpeakerNames: boolean;
   logLevel: LogLevel;
   mockMode: boolean;
   /** DATABASE_PATH: SQLite file of the user store. Default `<DATA_DIR>/minuvo.db`; `:memory:` for tests. */
@@ -406,6 +408,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     pdfChromiumPath: blank(env.PDF_CHROMIUM_PATH) ? null : env.PDF_CHROMIUM_PATH!.trim(),
     pdfChromiumSandbox: bool('PDF_CHROMIUM_SANDBOX', true),
     diarization: bool('DIARIZATION', false),
+    autoSpeakerNames: bool('AUTO_SPEAKER_NAMES', true),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
     databasePath: blank(env.DATABASE_PATH)

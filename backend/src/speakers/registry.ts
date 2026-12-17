@@ -1,4 +1,4 @@
-import type { Speaker, SpeakerId, SpeakerOrigin } from '@p01/shared';
+import { MAX_SPEAKER_NAME_LENGTH, type Speaker, type SpeakerId, type SpeakerOrigin } from '@p01/shared';
 import type { Logger } from '../log';
 import { normalizeSpeakerName } from './names';
 
@@ -87,6 +87,7 @@ function publicSpeaker(s: StoredSpeaker): Speaker {
     mergedInto: s.mergedInto,
   };
   if (s.isLocalUser === true) out.isLocalUser = true;
+  if (s.nameSource === 'self-intro') out.nameSource = 'self-intro';
   return out;
 }
 
@@ -208,6 +209,7 @@ export class SpeakerRegistry {
     if (s.displayName === displayName && s.origin === origin) return { ok: true, changed: false, speaker: publicSpeaker(s) };
     s.displayName = displayName;
     s.origin = origin;
+    delete s.nameSource;
     this._revision++;
     return { ok: true, changed: true, speaker: publicSpeaker(s) };
   }
@@ -225,6 +227,35 @@ export class SpeakerRegistry {
     if (s.displayName === check.name && s.origin === origin) return false;
     s.displayName = check.name;
     s.origin = origin;
+    delete s.nameSource;
+    this._revision++;
+    return true;
+  }
+
+  /**
+   * Name from the speaker's own introduction (ARCHITECTURE §17.12). Resolves merges. Only a speaker without a name
+   * (origin not manual/platform/channel) takes it; origin stays unchanged so a later manual rename wins. A second,
+   * different introduction on an automatically named speaker gives "A / B" (max two names). Returns whether anything changed.
+   */
+  selfIntroName(id: SpeakerId, name: string): boolean {
+    const s = this.rootOf(id);
+    if (!s || s.origin === 'manual' || s.origin === 'channel' || s.baseOrigin === 'channel') return false;
+    const check = normalizeSpeakerName(name);
+    if (!check.ok) return false;
+    let next: string;
+    if (s.displayName === null) {
+      if (s.origin !== 'diarization') return false;
+      next = check.name;
+    } else if (s.nameSource === 'self-intro') {
+      const parts = s.displayName.split(' / ');
+      if (parts.length >= 2 || parts.some((p) => p.toLowerCase() === check.name.toLowerCase())) return false;
+      next = `${s.displayName} / ${check.name}`;
+      if ([...next].length > MAX_SPEAKER_NAME_LENGTH) return false;
+    } else {
+      return false;
+    }
+    s.displayName = next;
+    s.nameSource = 'self-intro';
     this._revision++;
     return true;
   }
@@ -281,6 +312,7 @@ export class SpeakerRegistry {
       if (donor) {
         root.displayName = donor.displayName;
         root.origin = donor.origin;
+        if (donor.nameSource) root.nameSource = donor.nameSource;
       }
     }
     if (moving.some((s) => s.isLocalUser === true)) root.isLocalUser = true;
@@ -430,5 +462,6 @@ function parseStored(entry: unknown): StoredSpeaker | null {
     baseOrigin,
   };
   if (e.isLocalUser === true) speaker.isLocalUser = true;
+  if (e.nameSource === 'self-intro' && speaker.displayName !== null && origin !== 'manual') speaker.nameSource = 'self-intro';
   return speaker;
 }

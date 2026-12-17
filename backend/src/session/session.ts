@@ -1,3 +1,4 @@
+import { detectSelfIntroduction } from '../speakers/self-intro';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   AUDIO_FORMAT,
@@ -726,6 +727,7 @@ export class Session {
     }
     this.segments.push(segment);
     this.segmentsById.set(segment.id, segment);
+    this.onSegmentSpeakerAssigned(segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
     // A bookmark made a moment ago may sit next to this line: link it and tell the client again (§22.4).
@@ -1286,6 +1288,22 @@ export class Session {
     const changed = this.speakers.autoName(id, name, origin);
     if (changed) this.announceSpeakers();
     return changed;
+  }
+
+  /**
+   * Single entry point of automatic naming from self-introductions (ARCHITECTURE §17.12). Call it whenever a final
+   * segment has (or newly gets) a speakerId, e.g. also when a late backfill assigns one. Synchronous, no I/O besides
+   * the same persist + speakers.update as any automatic change; a no-op without diarization, flag or speaker.
+   */
+  onSegmentSpeakerAssigned(segment: Pick<TranscriptSegment, 'text' | 'language' | 'speakerId'>): boolean {
+    const speakerId = segment.speakerId;
+    if (this.deps.config.autoSpeakerNames === false || this.config.diarization !== true || speakerId == null) return false;
+    const intro = detectSelfIntroduction(segment.text, segment.language ?? '');
+    if (!intro || !this.speakers.selfIntroName(speakerId, intro.name)) return false;
+    this.log.debug('speaker named from self-introduction', { speakerId });
+    if (this.hasEnded) void this.speakersChanged();
+    else this.announceSpeakers();
+    return true;
   }
 
   /** Number of translations still queued or running (tests / drain). */

@@ -2217,6 +2217,22 @@ Speech and backend build in parallel against exactly these points. Nothing else 
 `DIARIZATION` is read by the **backend** config only (speech never reads it). Display names cross the boundary only
 inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.
 
+### 17.12 Automatic names from self-introductions
+
+- `AUTO_SPEAKER_NAMES` (default `true`; needs diarization). Each final segment that has a `speakerId` goes through
+  `detectSelfIntroduction(text, language)` (`backend/src/speakers/self-intro.ts`: pure, deterministic, English and
+  Turkish, high precision; no LLM, no cost). Entry point in the session: `Session.onSegmentSpeakerAssigned(segment)`;
+  call it whenever a segment gets a speakerId, also when a backfill assigns one later.
+- Applying (`SpeakerRegistry.selfIntroName`, resolved through merges): a speaker with no name and origin `diarization`
+  gets `displayName = name` and `nameSource: 'self-intro'` (additive `Speaker` field). The origin is NOT set to
+  `manual`, so a later manual rename always wins; a manual, platform or channel name is never touched. Channel speakers
+  ("Me"/"Others") are never renamed. Persist and `speakers.update` as for any automatic change; an ended session
+  re-renders like a rename, and `notesStale` follows the revision.
+- Conflict: a second, different introduction on an automatically named speaker (the provider merged two voices) gives
+  `"Rita / Sue Carpenter"` (max two names, 60 characters); the same name again is a no-op. A manual rename or a reset
+  clears `nameSource`.
+- Names are never logged at info. Not used: `name-mapper.ts` (LLM-free rule is simpler and instant).
+
 ## 18. OAuth integrations and destination exports: Notion, Google Docs (issue #8)
 
 Status: **contract 2026-12-03** (branch `feat/8-oauth-integrations`, decided by the lead; no architect run that night).

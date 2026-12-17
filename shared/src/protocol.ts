@@ -252,6 +252,8 @@ export interface Speaker {
   mergedInto: SpeakerId | null;
   /** True for the speaker judged to be the person at this device (mic-dominant, ARCHITECTURE §17.7). Absent = false. */
   isLocalUser?: boolean;
+  /** Set when displayName came from the speaker's own introduction ("my name is ..."); absent for manual/none (ARCHITECTURE §17.12). */
+  nameSource?: 'self-intro';
 }
 
 /** What the client asks for in session.start (optional fields get server defaults). */
