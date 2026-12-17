@@ -2,6 +2,8 @@ import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
 import { LANGUAGES, type ConfigResponse, type ConsentNoticeResponse, type LanguageCode, type MeetingNotes } from '@p01/shared';
 import { BACKEND_URL } from '../config';
 import { PANEL_PORT, type AuthStatus, type CaptureOptions, type PanelPortMessage, type StartResult } from '../messages';
+import { resolveSpeaker } from './speakers';
+import { TranscriptRow } from './TranscriptRow';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from './reducer';
 
 type Action = { type: 'replay'; state: PanelState } | { type: 'event'; event: Parameters<typeof reducePanel>[1] };
@@ -188,13 +190,12 @@ export function App() {
       {state.warnings.map((w) => <p key={w} className="warning">{w}</p>)}
 
       <div className="transcript" ref={listRef} aria-live="polite">
-        {state.rows.map((r) => (
-          <div key={r.id} className={r.final ? 'row' : 'row partial'}>
-            <div className="orig">{r.text}</div>
-            {r.translation?.text && <div className="tr">{r.translation.text}</div>}
-            {r.translation?.status === 'failed' && <div className="tr failed">Çeviri alınamadı</div>}
-          </div>
-        ))}
+        {state.rows.map((r, i) => {
+          const view = resolveSpeaker(state.speakers, r.speakerId);
+          const prev = i > 0 ? resolveSpeaker(state.speakers, state.rows[i - 1]!.speakerId) : null;
+          const repeat = view !== null && prev !== null && prev.name === view.name && prev.colorIndex === view.colorIndex;
+          return <TranscriptRow key={r.id} row={r} speaker={repeat ? null : view} />;
+        })}
       </div>
 
       {state.sessionState !== 'ended' && state.liveNotes && (
@@ -220,7 +221,7 @@ export function App() {
               )}
             </p>
           )}
-          <a href={BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
+          <a href={state.sessionId ? `${BACKEND_URL}/app/meeting/${encodeURIComponent(state.sessionId)}` : BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
         </section>
       )}
     </main>

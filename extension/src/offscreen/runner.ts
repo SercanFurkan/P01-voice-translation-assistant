@@ -1,4 +1,4 @@
-import type { ServerMessage } from '@p01/shared';
+import type { ServerMessageV3 } from '@p01/shared';
 import type { CaptureOptions, PanelEvent } from '../messages';
 import { CaptureError, startCapture, type CaptureDeps, type CaptureHandle } from './capture';
 import { LiveConnection, type SocketFactory, type Timers } from './live-connection';
@@ -54,7 +54,7 @@ export class MeetingRunner {
         audioSources: this.capture.micActive ? ['tab', 'mic'] : ['tab'],
       },
       createSocket: this.deps.createSocket,
-      onMessage: (msg: ServerMessage) => this.deps.publish({ kind: 'server', msg }),
+      onMessage: (msg: ServerMessageV3) => this.deps.publish({ kind: 'server', msg }),
       onPhase: (phase) => {
         this.deps.publish({ kind: 'phase', phase: phase === 'connecting' ? 'starting' : phase });
         if (phase === 'ended' || phase === 'failed') this.release();
