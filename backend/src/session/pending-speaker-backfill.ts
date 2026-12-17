@@ -6,8 +6,9 @@ import type { SegmentId } from '@p01/shared';
  */
 export const MAX_PENDING_BACKFILL_SEGMENTS = 64;
 /**
- * A remembered final is only backfilled if it ended at most this long (stream audio time) before the final that
- * allocates its speaker. Older entries are dropped, so a label that never reaches the threshold leaks nothing.
+ * A remembered final is only backfilled if it ended at most this long before the final that allocates its speaker
+ * (session timeline: the supervisor already applied the stream offset, so every stream shares this clock). Older
+ * entries are dropped, so a label that never reaches the threshold leaks nothing.
  */
 export const PENDING_BACKFILL_WINDOW_MS = 120_000;
 
@@ -36,7 +37,7 @@ export class PendingSpeakerBackfill {
 
   /** Remember a final that carried `label` in `streamIndex` but got no speaker. */
   remember(streamIndex: number, label: string, segmentId: SegmentId, endMs: number): void {
-    this.prune(streamIndex, endMs);
+    this.prune(endMs);
     if (this.entries.some((e) => e.segmentId === segmentId)) return;
     this.entries.push({ key: keyOf(streamIndex, label), segmentId, endMs });
     if (this.entries.length > this.maxEntries) this.entries.splice(0, this.entries.length - this.maxEntries);
@@ -44,10 +45,10 @@ export class PendingSpeakerBackfill {
 
   /**
    * The label was just allocated by a final that starts at `nowMs`: the remembered finals of that label (oldest first)
-   * that ended within the window. They are forgotten, as are expired entries of the same stream.
+   * that ended within the window. They are forgotten, as are expired entries of every stream.
    */
   take(streamIndex: number, label: string, nowMs: number): SegmentId[] {
-    this.prune(streamIndex, nowMs);
+    this.prune(nowMs);
     const key = keyOf(streamIndex, label);
     const out = this.entries.filter((e) => e.key === key).map((e) => e.segmentId);
     this.entries = this.entries.filter((e) => e.key !== key);
@@ -58,10 +59,12 @@ export class PendingSpeakerBackfill {
     this.entries = [];
   }
 
-  /** Drop entries of `streamIndex` that ended more than the window before `nowMs` (other streams have their own clock). */
-  private prune(streamIndex: number, nowMs: number): void {
-    const prefix = `s${streamIndex}:`;
-    this.entries = this.entries.filter((e) => !e.key.startsWith(prefix) || nowMs - e.endMs <= this.windowMs);
+  /**
+   * Drop entries that ended more than the window before `nowMs`. All times are on the session timeline (finals reach
+   * the session with the supervisor's stream offset applied), so one clock serves every stream.
+   */
+  private prune(nowMs: number): void {
+    this.entries = this.entries.filter((e) => nowMs - e.endMs <= this.windowMs);
   }
 }
 

@@ -20,19 +20,20 @@ describe('PendingSpeakerBackfill', () => {
     expect(p.take(0, '1', 600)).toEqual(['seg-000001']);
   });
 
-  it('drops entries that ended more than the window before the allocating final (same stream only)', () => {
+  it('drops entries that ended more than the window before the allocating final, on one clock for every stream', () => {
     const p = new PendingSpeakerBackfill();
     p.remember(0, '2', 'seg-000001', 1000);
-    p.remember(1, '2', 'seg-000002', 1000);
-    expect(p.take(0, '2', 1000 + PENDING_BACKFILL_WINDOW_MS + 1)).toEqual([]);
+    p.remember(1, '2', 'seg-000002', 5000);
+    // Session timeline: a final of stream 1 far later also expires the old entry of stream 0.
+    expect(p.take(1, '7', 1000 + PENDING_BACKFILL_WINDOW_MS + 1)).toEqual([]);
     expect(p.size).toBe(1);
-    expect(p.take(1, '2', 1000 + PENDING_BACKFILL_WINDOW_MS)).toEqual(['seg-000002']); // exactly at the edge: kept
+    expect(p.take(1, '2', 5000 + PENDING_BACKFILL_WINDOW_MS)).toEqual(['seg-000002']); // exactly at the edge: kept
   });
 
-  it('remembering also expires old entries of that stream, so a label that never qualifies leaks nothing', () => {
+  it('remembering also expires old entries (any stream), so a label that never qualifies leaks nothing', () => {
     const p = new PendingSpeakerBackfill();
     p.remember(0, '9', 'seg-000001', 100);
-    p.remember(0, '8', 'seg-000002', 100 + PENDING_BACKFILL_WINDOW_MS + 1);
+    p.remember(1, '8', 'seg-000002', 100 + PENDING_BACKFILL_WINDOW_MS + 1);
     expect(p.size).toBe(1);
   });
 
