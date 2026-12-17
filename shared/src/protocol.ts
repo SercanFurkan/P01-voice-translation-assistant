@@ -1748,10 +1748,16 @@ export interface PostDiarizationResult {
  * Rejects with ProviderError: STT_AUTH_FAILED | STT_QUOTA_EXCEEDED | STT_RATE_LIMITED | STT_BAD_REQUEST |
  * STT_UNAVAILABLE | STT_STREAM_DROPPED (aborted: rejects with the signal's reason or an AbortError).
  */
+export interface PostDiarizeOptions {
+  signal?: AbortSignal;
+  onUploaded?: () => void;
+}
+
 export interface PostDiarizer {
   readonly provider: string;
   readonly model: string;
-  diarize(request: PostDiarizationRequest, options?: { signal?: AbortSignal }): Promise<PostDiarizationResult>;
+  /** `onUploaded` runs once the provider holds the audio (the caller may delete its local copy then). */
+  diarize(request: PostDiarizationRequest, options?: PostDiarizeOptions): Promise<PostDiarizationResult>;
 }
 
 export interface SpeechServices {

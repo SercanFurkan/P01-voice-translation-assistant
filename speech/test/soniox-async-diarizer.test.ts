@@ -16,7 +16,7 @@ interface Call {
 function fakeSoniox(opts: {
   statuses?: string[];
   tokens?: unknown[];
-  failOn?: { method: string; path: RegExp; status: number; body?: unknown };
+  failOn?: { method: string; path: RegExp; status: number; body?: unknown; times?: number };
   errorStatus?: { error_type: string; error_message: string };
 } = {}) {
   const calls: Call[] = [];
@@ -34,7 +34,7 @@ function fakeSoniox(opts: {
     }
     calls.push({ method, url, auth: headers.get('authorization'), body });
     const path = new URL(url).pathname;
-    if (opts.failOn && opts.failOn.method === method && opts.failOn.path.test(path)) return json(opts.failOn.status, opts.failOn.body ?? { message: `bad ${KEY}` });
+    if (opts.failOn && opts.failOn.method === method && opts.failOn.path.test(path) && (opts.failOn.times === undefined || opts.failOn.times-- > 0)) return json(opts.failOn.status, opts.failOn.body ?? { message: `bad ${KEY}` });
     if (method === 'POST' && path === '/v1/files') return json(201, { id: 'file-1', filename: 'meeting.wav', size: 1 });
     if (method === 'POST' && path === '/v1/transcriptions') return json(201, { id: 'tr-1', status: 'queued' });
     if (method === 'GET' && path === '/v1/transcriptions/tr-1') {
@@ -139,6 +139,34 @@ describe('SonioxAsyncDiarizer', () => {
     expect(five).toMatchObject({ code: 'STT_UNAVAILABLE', retryable: true });
     const quota = await diarizer(fakeSoniox({ failOn: { method: 'POST', path: /^\/v1\/files$/, status: 402 } })).diarize(REQ).then(() => { throw new Error('expected a rejection'); }, (e: unknown) => e as { code: string });
     expect(quota.code).toBe('STT_QUOTA_EXCEEDED');
+  });
+
+  it('onUploaded runs right after the upload, before the transcription is created', async () => {
+    const fake = fakeSoniox();
+    let callsAtUpload = -1;
+    await diarizer(fake).diarize(REQ, { onUploaded: () => void (callsAtUpload = fake.calls.length) });
+    expect(callsAtUpload).toBe(1);
+    expect(fake.calls[0]).toMatchObject({ method: 'POST', url: 'https://api.example.test/v1/files' });
+    // Not called when the upload fails.
+    let uploaded = false;
+    await diarizer(fakeSoniox({ failOn: { method: 'POST', path: /^\/v1\/files$/, status: 503 } }))
+      .diarize(REQ, { onUploaded: () => void (uploaded = true) })
+      .catch(() => undefined);
+    expect(uploaded).toBe(false);
+  });
+
+  it('polling retries a 429 / 5xx up to twice, then gives up', async () => {
+    const twice = fakeSoniox({ failOn: { method: 'GET', path: /^\/v1\/transcriptions\/tr-1$/, status: 503, times: 2 } });
+    await expect(diarizer(twice).diarize(REQ)).resolves.toMatchObject({ audioMs: 4000 });
+    const thrice = fakeSoniox({ failOn: { method: 'GET', path: /^\/v1\/transcriptions\/tr-1$/, status: 429, times: 3 } });
+    await expect(diarizer(thrice).diarize(REQ)).rejects.toMatchObject({ code: 'STT_RATE_LIMITED' });
+    expect(thrice.calls.filter((c) => c.method === 'DELETE')).toHaveLength(2);
+    const bad = fakeSoniox({ failOn: { method: 'GET', path: /^\/v1\/transcriptions\/tr-1$/, status: 400, times: 1 } });
+    await expect(diarizer(bad).diarize(REQ)).rejects.toMatchObject({ retryable: false });
+  });
+
+  it('rejects a non-https SONIOX_API_URL', () => {
+    expect(() => diarizer(fakeSoniox(), { apiUrl: 'http://api.soniox.com' })).toThrow(/https/);
   });
 
   it('a transcription with status "error" rejects and cleans up both', async () => {
