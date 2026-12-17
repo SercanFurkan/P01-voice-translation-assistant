@@ -41,7 +41,7 @@ changes). No signal (no tiles, selectors broken) also means nothing changes. Sel
 `src/meet/selectors.ts`. After installing or updating the extension, **reload the open Meet tab once** (Chrome does not inject
 content scripts into tabs that were open before).
 
-- Side panel line: `Meet: N katılımcı · konuşan: <ad>` or `Meet sinyali yok`. The Meet tab must stay visible (Meet stops
+- Side panel line: `Meet: N katılımcı · konuşan: <ad>` or `Meet sinyali yok` (`Teams`/`Zoom` on those tabs). The Meet tab must stay visible (Meet stops
   animating its speaking indicators in a background tab).
 - Debug log of the content script's decisions (participant ids and strategy names only, never names): open the Meet page with
   `?minuvoDebug=1`, or run `localStorage.minuvoDebug = '1'` in the page console and reload, then watch the console for
@@ -49,3 +49,11 @@ content scripts into tabs that were open before).
 - Real-page tuning: paste `tools/meet-probe.js` into the DevTools console of a real call (read-only, sends nothing, names
   replaced by `<NAME>`), talk in turns for 20 s, send back the JSON it prints.
 - Fixtures in `test/fixtures/meet/` are reconstructed from public reports, not recordings; see its README.
+
+### Microsoft Teams web (teams.microsoft.com, teams.live.com)
+
+Same path, adapter `src/meet/platforms/teams/` (selector table and sources in its `selectors.ts`; fixtures in
+`test/fixtures/teams/`). Teams tiles carry no participant id, so the extension derives an opaque id from the display name
+(`teams:<hash>`, a second same-named person gets a suffix). Speaking = the tile's speaking-ring outline
+(`[data-tid="voice-level-stream-outline"]`, computed `::before` opacity); Teams updates it about once a second, so edges are
+coarser than on Meet. Your own tile has no ring: your voice comes from the microphone channel on the server side.

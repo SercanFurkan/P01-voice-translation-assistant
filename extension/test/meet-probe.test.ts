@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { load, tile } from './meet-helpers';
+import { loadPlatformFixture } from './platform-helpers';
 
 const SOURCE = readFileSync(join(__dirname, '..', 'tools', 'meet-probe.js'), 'utf8');
 
@@ -90,3 +91,33 @@ describe('meet probe run', () => {
     expect(document.body.innerHTML).toBe(snapshot);
   });
 });
+
+describe('teams probe run', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    setUrl('https://teams.microsoft.com/v2/');
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it('detects the platform, tags tiles without ids, prints no names and does not touch the DOM', async () => {
+    loadPlatformFixture('teams', 'stage-grid.html');
+    const snapshot = document.body.innerHTML;
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => void lines.push(a.map(String).join(' ')));
+    (0, eval)(SOURCE);
+    await vi.advanceTimersByTimeAsync(21_000);
+    const text = lines.find((l) => l.startsWith('MINUVO_PROBE_JSON '))!.replace('MINUVO_PROBE_JSON ', '');
+    const result = JSON.parse(text);
+    expect(result.platform).toBe('teams');
+    expect(Object.keys(result.participantTags)).toHaveLength(4);
+    expect(result.structure[0].attrs['data-tid']).toBe('video-item-container-<NAME>');
+    expect(result.structure.some((s: { flagElements: Record<string, number> }) => (s.flagElements.ringOpacity ?? 0) > 0)).toBe(true);
+    expect(result.selfLikeTags.length).toBeGreaterThan(0);
+    for (const secret of ['Ada', 'Bora', 'Cem', 'Hasan', 'Example']) expect(text, secret).not.toContain(secret);
+    expect(document.body.innerHTML).toBe(snapshot);
+  });
+});
+

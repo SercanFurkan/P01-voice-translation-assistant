@@ -108,6 +108,42 @@ describe('MeetPageAgent', () => {
   });
 });
 
+describe('MeetPageAgent: platform routing', () => {
+  it('a Teams URL starts the Teams adapter and signals carry platform "teams"; leaving to Meet switches the adapter', () => {
+    document.body.innerHTML = '';
+    let t = 1_000_000;
+    const ctl = { href: 'https://teams.microsoft.com/v2/' };
+    const sent: MeetSignalEnvelope[] = [];
+    const agent = new MeetPageAgent({
+      adapters: ALL_ADAPTERS,
+      doc: document,
+      href: () => ctl.href,
+      now: () => t,
+      setInterval: () => 1,
+      clearInterval: () => undefined,
+      send: (e) => sent.push(e),
+    });
+    document.body.innerHTML =
+      '<div data-tid="video-item-container-Ada Example"><div data-tid="voice-level-stream-outline"></div></div><div data-tid="video-item-container-Bora Example"></div>';
+    agent.setCapture(true);
+    for (let i = 0; i < 6; i++) {
+      t += 200;
+      agent.poll();
+    }
+    expect(agent.status()).toMatchObject({ platform: 'teams', inCall: true, participants: 2 });
+    expect(sent.length).toBeGreaterThan(0);
+    for (const e of sent) expect(e.signal.platform).toBe('teams');
+    ctl.href = 'https://meet.google.com/abc-defg-hij';
+    t += 200;
+    agent.poll();
+    expect(agent.status().platform).toBe('meet');
+    ctl.href = 'https://example.org/';
+    t += 200;
+    agent.poll();
+    expect(agent.status()).toMatchObject({ platform: null, inCall: false });
+  });
+});
+
 describe('BackgroundController tells the Meet tab when a capture starts and ends', () => {
   const OPTS: CaptureOptions = {
     mic: false,

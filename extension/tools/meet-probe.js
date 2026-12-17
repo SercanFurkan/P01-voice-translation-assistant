@@ -32,7 +32,28 @@
       name: ['span.notranslate', '[data-self-name]', '[data-participant-name]', '.zWGUib'],
       meter: '[jsname="QgSmzd"]',
       self: '[jsname="nsKqzb"],[jsname="Ac69Jc"],[data-self-name]',
-      listRow: '[role="listitem"]'
+      listRow: '[role="listitem"]',
+      extraNames: function () { return []; },
+      flags: []
+    },
+    teams: {
+      hosts: /(^|\.)teams\.(microsoft|live)\.com$/,
+      tile: '[data-tid^="video-item-container-"],[data-tid="voice-level-stream-outline"]',
+      idAttrs: [],
+      name: ['[data-tid="participant-info-nametag"]', '[data-stream-type][data-tid]'],
+      meter: '[data-tid="voice-level-stream-outline"]',
+      self: '[data-tid="myself-video"],[data-tid="me-control-displayname"]',
+      listRow: '[data-tid="roster-participant"]',
+      // The tile's data-tid carries the name after the prefix; stream wrappers carry it whole.
+      extraNames: function (el) {
+        var out = [];
+        var tid = el.getAttribute('data-tid') || '';
+        if (tid.indexOf('video-item-container-') === 0) out.push(tid.slice('video-item-container-'.length));
+        all(el, '[data-stream-type][data-tid]').forEach(function (d) { out.push(d.getAttribute('data-tid') || ''); });
+        return out;
+      },
+      // The speaking ring is drawn by ::before of the outline; its computed opacity is the signal.
+      flags: [{ id: 'ringOpacity', selector: '[data-tid="voice-level-stream-outline"]', pseudo: '::before' }]
     }
   };
 
@@ -42,7 +63,7 @@
     if (PLATFORMS[k].hosts.test(host)) platformId = k;
   });
   var P = platformId ? PLATFORMS[platformId] : null;
-  var detected = platformId || (/teams\.(microsoft|live)\.com$/.test(host) ? 'teams' : /(^|\.)zoom\.us$/.test(host) ? 'zoom' : 'unknown');
+  var detected = platformId || (/(^|\.)zoom\.us$/.test(host) ? 'zoom' : 'unknown');
   if (!P) {
     // Platform without a table yet: report only that, so the team knows what to add.
     var unsupported = JSON.stringify({ probe: 'minuvo', version: PROBE_VERSION, platform: detected, note: 'no selector table for this platform yet' });
@@ -78,6 +99,8 @@
   function escapeRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); }
 
   var tiles = all(document, P.tile);
+  // Nested matches (a tile inside a tile) describe the same person: keep the outermost.
+  tiles = tiles.filter(function (el) { return !tiles.some(function (o) { return o !== el && o.contains(el); }); });
   var tileTag = new Map(); // element -> 'P1'
   var tagByPid = new Map();
   var nameSet = {};
@@ -93,6 +116,7 @@
         if (t && t.length < 120) out.push(t);
       });
     });
+    P.extraNames(el).forEach(function (t) { if (t && t.length < 120) out.push(t); });
     // The tile's own aria-label is a name only when nothing else names the tile (it usually is a phrase around the name).
     var aria = el.getAttribute('aria-label');
     if (!out.length && aria && aria.length < 120) out.push(aria);
@@ -122,13 +146,13 @@
   /* ---- tags ---- */
   var n = 0;
   tiles.forEach(function (el) {
-    var pid = pidOf(el) || ('noid-' + (n + 1));
+    var first0 = collectNames(el)[0];
+    var pid = pidOf(el) || (first0 ? 'name:' + first0.toLowerCase() : 'noid-' + (n + 1));
     var tag = tagByPid.get(pid);
-    if (!tag) { tag = 'P' + (++n); tagByPid.set(pid, tag); tagInfo[tag] = { idShape: idShape(pid), elements: 0, initial: null }; }
+    if (!tag) { tag = 'P' + (++n); tagByPid.set(pid, tag); tagInfo[tag] = { idShape: pidOf(el) ? idShape(pid) : 'none (platform has no participant id attribute)', elements: 0, initial: null }; }
     tileTag.set(el, tag);
     tagInfo[tag].elements++;
-    var first = collectNames(el)[0];
-    if (first && !tagInfo[tag].initial) tagInfo[tag].initial = first.charAt(0).toUpperCase();
+    if (first0 && !tagInfo[tag].initial) tagInfo[tag].initial = first0.charAt(0).toUpperCase();
   });
 
   function tileOf(target) {
@@ -169,6 +193,8 @@
       });
     });
     var ids = P.idAttrs.map(function (a) { return el.getAttribute(a); });
+    var flagsPresent = {};
+    P.flags.forEach(function (f) { flagsPresent[f.id] = all(el, f.selector).length + (el.matches(f.selector) ? 1 : 0); });
     return {
       tag: tag,
       elementTag: el.tagName.toLowerCase(),
@@ -183,6 +209,7 @@
       dataAttrNames: dataAttrNames,
       ariaLabels: ariaLabels,
       meterCount: all(el, P.meter).length,
+      flagElements: flagsPresent,
       selfMarkers: all(el, P.self).length + (el.matches(P.self) ? 1 : 0),
       iconLigatures: all(el, 'i').map(function (i) { return textOf(i); }).filter(function (t) { return t && t.length < 30; }),
       youLabelText: /\(\s*(you|siz)\s*\)/i.test(textOf(el)),
@@ -245,6 +272,16 @@
       all(el, '[aria-label]').concat([el]).forEach(function (a) {
         var l = a.getAttribute('aria-label') || '';
         if (SPEAK_POS.test(l) && !SPEAK_NEG.test(l)) ariaHit = 1;
+      });
+      P.flags.forEach(function (f) {
+        var best = 0;
+        all(el, f.selector).concat(el.matches(f.selector) ? [el] : []).forEach(function (t) {
+          try {
+            var o = parseFloat((f.pseudo ? getComputedStyle(t, f.pseudo) : getComputedStyle(t)).opacity);
+            if (o > best) best = o;
+          } catch (e) { /* unreadable */ }
+        });
+        if (best > 0) pushSeries(tag, f.id, Math.round(best * 100) / 100);
       });
       var w = window_[tag] || { tile: 0, leaf: 0, meter: 0 };
       if (attrHit) pushSeries(tag, 'attr', 1);
