@@ -116,4 +116,43 @@ describe('planReattribution', () => {
     expect(plan.clusters.map((c) => c.label)).toEqual(['A']);
     expect(planReattribution({ segments: [seg(0, 'spk-1')], speakers: [spk(1)], tokens: [] }).clusters).toEqual([]);
   });
+
+  describe('meeting platform speakers (§16.5)', () => {
+    it('platform segments are never re-labelled; a cluster that is the participant takes the platform speaker', () => {
+      // spk-1 = platform (Ayşe). Segments 0-1 platform, 2-3 diarization spk-2 but really Ayşe (cluster A), 4-5 spk-2 = B.
+      const plan = planReattribution({
+        segments: [seg(0, 'spk-1'), seg(1, 'spk-1'), seg(2, 'spk-2'), seg(3, 'spk-2'), seg(4, 'spk-2'), seg(5, 'spk-2')],
+        speakers: [spk(1, { origin: 'platform', displayName: 'Ayşe' }), spk(2)],
+        tokens: ['A', 'A', 'A', 'A', 'B', 'B'].map((label, i) => tok(i, label)),
+        fixedSpeakerIds: new Set(['spk-1']),
+      });
+      expect([...plan.segmentLabels.keys()]).toEqual(['seg-000003', 'seg-000004', 'seg-000005', 'seg-000006']);
+      expect(plan.clusters.map((c) => [c.label, c.reuse])).toEqual([
+        ['A', 'spk-1'],
+        ['B', 'spk-2'],
+      ]);
+      expect(plan.merges).toEqual([]);
+    });
+
+    it('a platform speaker is never merged away, even without any eligible segment', () => {
+      const plan = planReattribution({
+        segments: [seg(0, 'spk-1'), seg(1, 'spk-1'), seg(2, 'spk-2')],
+        speakers: [spk(1, { origin: 'platform' }), spk(2)],
+        tokens: ['A', 'A', 'A'].map((label, i) => tok(i, label)),
+        fixedSpeakerIds: new Set(['spk-1']),
+      });
+      expect(plan.merges.some((m) => m.from === 'spk-1')).toBe(false);
+      expect(plan.clusters).toEqual([expect.objectContaining({ label: 'A', reuse: 'spk-1' })]);
+    });
+
+    it('too little evidence (< 3 s inside platform segments): the cluster is an ordinary one', () => {
+      const plan = planReattribution({
+        segments: [seg(0, 'spk-1'), seg(1, 'spk-2'), seg(2, 'spk-2')],
+        speakers: [spk(1, { origin: 'platform' }), spk(2)],
+        tokens: ['A', 'A', 'A'].map((label, i) => tok(i, label)),
+        fixedSpeakerIds: new Set(['spk-1']),
+      });
+      expect(plan.clusters.map((c) => [c.label, c.reuse])).toEqual([['A', 'spk-2']]);
+    });
+  });
 });

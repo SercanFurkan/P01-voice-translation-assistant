@@ -18,8 +18,12 @@ const MAX_RAW_LABEL_LENGTH = 64;
 
 export const SPEAKER_ID_RE = /^spk-[1-9]\d{0,5}$/;
 
-/** Where a speaker's automatic identity came from; a reset to the automatic name returns to it. */
-export type BaseOrigin = 'diarization' | 'channel';
+/**
+ * Where a speaker's automatic identity came from; a reset to the automatic name returns to it. `platform` = a meeting
+ * participant (ARCHITECTURE §16.5): such a speaker belongs to one participant id and is never re-attributed or merged
+ * away by the post-meeting speaker pass.
+ */
+export type BaseOrigin = 'diarization' | 'channel' | 'platform';
 
 /** A speaker as stored in speakers.json. */
 export interface StoredSpeaker extends Speaker {
@@ -65,7 +69,7 @@ export interface RegistryOptions {
 /** Automatic naming never overwrites something stronger: manual > platform > channel > diarization. */
 const RANK: Record<SpeakerOrigin, number> = { diarization: 0, channel: 1, platform: 2, manual: 3 };
 
-const BASE_ORIGINS: readonly string[] = ['diarization', 'channel'];
+const BASE_ORIGINS: readonly string[] = ['diarization', 'channel', 'platform'];
 const ORIGINS: readonly string[] = ['diarization', 'channel', 'platform', 'manual'];
 const BINDING_KEY_RE = /^s\d+:.+$/;
 
@@ -106,6 +110,8 @@ export class SpeakerRegistry {
   private _revision = 0;
   private nextOrdinal = 1;
   private capWarned = false;
+  /** Meeting participant id -> speaker (§16.5). Memory only: sessions never resume across a restart. */
+  private readonly platformBindings = new Map<string, SpeakerId>();
   /** Final audio (ms) of labels that are not speakers yet, by binding key. Not persisted. */
   private readonly pendingAudio = new Map<string, number>();
   private readonly maxSpeakers: number;
@@ -196,6 +202,37 @@ export class SpeakerRegistry {
     }
     if (changed) this._revision++;
     return changed;
+  }
+
+  /**
+   * The speaker of a meeting participant (§16.5), created on first use with the participant's name (origin
+   * `platform`). An existing one is only looked up; names follow through {@link autoName}. Null at the cap.
+   */
+  platformSpeaker(pid: string, name: string | null): BindResult | null {
+    const existing = this.platformBindings.get(pid);
+    if (existing && this.speakers.has(existing)) return { id: existing, created: false };
+    const created = this.allocate('platform', (n) => `Speaker ${n}`);
+    if (!created) return null;
+    const check = name === null ? null : normalizeSpeakerName(name);
+    if (check?.ok) created.displayName = check.name;
+    created.origin = 'platform';
+    this.platformBindings.set(pid, created.id);
+    return { id: created.id, created: true };
+  }
+
+  /** The speaker already bound to a participant id, or null. */
+  platformSpeakerOf(pid: string): SpeakerId | null {
+    return this.platformBindings.get(pid) ?? null;
+  }
+
+  /** Participant id -> speaker id of every bound participant. */
+  platformBound(): Array<[pid: string, id: SpeakerId]> {
+    return [...this.platformBindings];
+  }
+
+  /** Ids of the speakers that stand for a meeting participant (base origin `platform`). */
+  platformSpeakerIds(): Set<SpeakerId> {
+    return new Set([...this.speakers.values()].filter((s) => s.baseOrigin === 'platform').map((s) => s.id));
   }
 
   /** The synthetic "Me" / "Others" speaker (channel mode, ARCHITECTURE §17.7), created on first use. */

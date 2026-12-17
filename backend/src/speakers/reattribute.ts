@@ -18,7 +18,15 @@ import { speakerIndex } from './resolve';
  *   manual / platform name go to the cluster that best covers its audio. Clusters without a live partner get new
  *   speakers, in order of first appearance. A live root left without a partner is merged into the speaker of its
  *   best-overlapping cluster (old ids keep resolving to the right person, no empty speakers remain).
+ * - Meeting platform speakers (`fixedSpeakerIds`, ARCHITECTURE §16.5) keep their segments and are never merged away.
+ *   A cluster whose audio inside platform-attributed segments belongs to one platform speaker (≥ 60 %, ≥ 3 s) is that
+ *   person: it takes the platform speaker's id, so the person's remaining (diarization) segments join them.
  */
+
+/** A cluster joins a platform speaker with at least this share of its audio inside platform segments ... */
+export const PLATFORM_CLUSTER_MIN_SHARE = 0.6;
+/** ... and at least this much of it. */
+export const PLATFORM_CLUSTER_MIN_MS = 3000;
 
 export interface ReattributionInput {
   segments: readonly TranscriptSegment[];
@@ -26,6 +34,8 @@ export interface ReattributionInput {
   speakers: readonly Speaker[];
   tokens: readonly PostDiarizationToken[];
   minSpeakerAudioMs?: number;
+  /** Speakers that stand for a meeting participant (§16.5): their segments stay, they are never merged away. */
+  fixedSpeakerIds?: ReadonlySet<SpeakerId>;
 }
 
 export interface Cluster {
@@ -55,6 +65,13 @@ export function planReattribution(input: ReattributionInput): ReattributionPlan 
   const minMs = input.minSpeakerAudioMs ?? MIN_SPEAKER_AUDIO_MS;
   const index = speakerIndex(input.speakers);
   const isChannel = (id: SpeakerId): boolean => index.rootSpeaker(id)?.origin === 'channel' || index.get(id)?.origin === 'channel';
+  const fixed = input.fixedSpeakerIds ?? new Set<SpeakerId>();
+  /** The platform speaker a segment belongs to (its root, or the speaker itself), or undefined. */
+  const fixedOf = (id: SpeakerId): SpeakerId | undefined => {
+    const root = index.root(id);
+    if (root !== undefined && fixed.has(root)) return root;
+    return fixed.has(id) ? id : undefined;
+  };
 
   // 1. Clusters by total token audio.
   const totals = new Map<string, { audioMs: number; firstMs: number }>();
@@ -70,18 +87,30 @@ export function planReattribution(input: ReattributionInput): ReattributionPlan 
   // 2. Majority label per eligible segment; overlap matrix live root x label.
   const segmentLabels = new Map<SegmentId, string>();
   const matrix = new Map<SpeakerId, Map<string, number>>();
-  const eligible = input.segments
+  /** label -> platform speaker -> token audio inside that speaker's segments. */
+  const onPlatform = new Map<string, Map<SpeakerId, number>>();
+  const considered = input.segments
     .filter((s) => s.speakerId === undefined || !isChannel(s.speakerId))
     .slice()
     .sort((a, b) => a.startMs - b.startMs);
   let from = 0;
-  for (const seg of eligible) {
+  for (const seg of considered) {
     while (from < tokens.length && tokens[from]!.endMs <= seg.startMs) from++;
     const perLabel = new Map<string, number>();
     for (let i = from; i < tokens.length && tokens[i]!.startMs < seg.endMs; i++) {
       const t = tokens[i]!;
       const ms = overlap(seg.startMs, seg.endMs, t.startMs, t.endMs);
       if (ms > 0) perLabel.set(t.speaker, (perLabel.get(t.speaker) ?? 0) + ms);
+    }
+    const platformSpeaker = seg.speakerId !== undefined ? fixedOf(seg.speakerId) : undefined;
+    if (platformSpeaker !== undefined) {
+      // Not eligible: only evidence of which cluster is which participant.
+      for (const [label, ms] of perLabel) {
+        const row = onPlatform.get(label) ?? new Map<SpeakerId, number>();
+        row.set(platformSpeaker, (row.get(platformSpeaker) ?? 0) + ms);
+        onPlatform.set(label, row);
+      }
+      continue;
     }
     let best: string | null = null;
     let bestMs = 0;
@@ -95,14 +124,21 @@ export function planReattribution(input: ReattributionInput): ReattributionPlan 
     matrix.set(root, row);
   }
 
-  // 3. Greedy one-to-one reuse by overlap (ties: lower live ordinal, then earlier cluster).
+  // 3. Clusters that are a meeting participant take that participant's speaker (many clusters may join one).
   const ordinal = (id: SpeakerId): number => index.get(id)?.ordinal ?? Number.MAX_SAFE_INTEGER;
+  const reuseOf = new Map<string, SpeakerId>();
+  for (const [label, row] of onPlatform) {
+    const total = [...row.values()].reduce((a, b) => a + b, 0);
+    const [best, ms] = [...row].sort((a, b) => b[1] - a[1] || ordinal(a[0]) - ordinal(b[0]))[0]!;
+    if (ms >= PLATFORM_CLUSTER_MIN_MS && ms / total >= PLATFORM_CLUSTER_MIN_SHARE) reuseOf.set(label, best);
+  }
+
+  // 4. Greedy one-to-one reuse of live speakers by overlap (ties: lower live ordinal, then earlier cluster).
   const clusterOrder = [...usable].sort((a, b) => totals.get(a)!.firstMs - totals.get(b)!.firstMs || (a < b ? -1 : 1));
   const rank = new Map(clusterOrder.map((l, i) => [l, i]));
   const pairs: Array<{ live: SpeakerId; label: string; ms: number }> = [];
   for (const [live, row] of matrix) for (const [label, ms] of row) if (ms > 0) pairs.push({ live, label, ms });
   pairs.sort((a, b) => b.ms - a.ms || ordinal(a.live) - ordinal(b.live) || rank.get(a.label)! - rank.get(b.label)!);
-  const reuseOf = new Map<string, SpeakerId>();
   const taken = new Set<SpeakerId>();
   for (const p of pairs) {
     if (taken.has(p.live) || reuseOf.has(p.label)) continue;
@@ -110,7 +146,7 @@ export function planReattribution(input: ReattributionInput): ReattributionPlan 
     reuseOf.set(p.label, p.live);
   }
 
-  // 4. Live roots without a partner follow their best cluster.
+  // 5. Live roots without a partner follow their best cluster (into a platform speaker too, never out of one).
   const merges: Array<{ from: SpeakerId; label: string }> = [];
   for (const [live, row] of [...matrix].sort((a, b) => ordinal(a[0]) - ordinal(b[0]))) {
     if (taken.has(live)) continue;

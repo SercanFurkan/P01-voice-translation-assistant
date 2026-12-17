@@ -257,7 +257,13 @@ export class SessionManager {
   }
 
   /** Create + open a session for a connection. Rejects with an ErrorInfo-shaped error; nothing is left registered. */
-  async start(input: SessionConfigInput, sink: ClientSink, ownerId: string | null = null, consent: ConsentRecord | null = null): Promise<Session> {
+  async start(
+    input: SessionConfigInput,
+    sink: ClientSink,
+    ownerId: string | null = null,
+    consent: ConsentRecord | null = null,
+    ownerName: string | null = null,
+  ): Promise<Session> {
     this.requireRunning();
     if (this.deps.isDraining?.()) throw new AppError('INVALID_STATE', 'The server is shutting down.', true);
     if (ownerId !== null && this.blockedUsers.has(ownerId)) throw new AppError('INVALID_STATE', ACCOUNT_BEING_DELETED);
@@ -266,6 +272,7 @@ export class SessionManager {
     const session = new Session(input, sink, this.deps);
     session.setGlossary(glossary);
     session.ownerId = ownerId;
+    session.ownerName = ownerName;
     session.consent = consent;
     session.onTerminal = (s) => {
       this.deps.metrics?.sessionEnded(s.endedReason ?? 'unknown');
