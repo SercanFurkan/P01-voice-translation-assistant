@@ -82,6 +82,16 @@ function updateTranslation(rows: PanelRow[], id: string, t: PanelRow['translatio
   return rows.map((r) => (r.id === id ? { ...r, translation: t } : r));
 }
 
+/**
+ * True for a translation whose `language` is set and is not one the session translates into: the target
+ * language (and, in bidirectional sessions, the source language too, since target-language speech is translated back).
+ */
+function foreignTranslation(state: PanelState, msg: { language?: string }): boolean {
+  if (!msg.language || !state.config) return false;
+  if (msg.language === state.config.targetLanguage) return false;
+  return !(state.config.bidirectional && msg.language === state.config.sourceLanguage);
+}
+
 function upsertNotes(list: MeetingNotes[], n: MeetingNotes): MeetingNotes[] {
   return [...list.filter((x) => x.language !== n.language), n];
 }
@@ -143,10 +153,13 @@ export function reducePanel(state: PanelState, event: PanelEvent): PanelState {
     case 'speakers.update':
       return { ...state, speakers: msg.speakers };
     case 'translation.partial':
+      if (foreignTranslation(state, msg)) return state;
       return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: msg.text, status: 'streaming' }) };
     case 'translation.final':
+      if (foreignTranslation(state, msg)) return state;
       return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: msg.text, status: 'done' }), lastPipelineMs: msg.pipelineMs };
     case 'translation.failed':
+      if (foreignTranslation(state, msg)) return state;
       return { ...state, rows: updateTranslation(state.rows, msg.segmentId, { text: null, status: 'failed' }) };
     case 'translation.draft':
       return state; // greyed drafts are not shown in the MVP panel

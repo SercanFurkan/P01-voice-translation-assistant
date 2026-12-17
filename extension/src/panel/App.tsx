@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useReducer, useRef, useState } from 'react';
+import { useCallback, useMemo, useEffect, useReducer, useRef, useState } from 'react';
 import { LANGUAGES, type ConfigResponse, type ConsentNoticeResponse, type LanguageCode, type MeetingNotes } from '@p01/shared';
 import { BACKEND_URL } from '../config';
 import { PANEL_PORT, type AuthStatus, type CaptureOptions, type PanelPortMessage, type StartResult } from '../messages';
-import { resolveSpeaker } from './speakers';
+import { buildSpeakerViews, resolveSpeaker } from './speakers';
 import { TranscriptRow } from './TranscriptRow';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from './reducer';
 
@@ -85,6 +85,7 @@ export function App() {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [state.rows.length]);
 
+  const speakerViews = useMemo(() => buildSpeakerViews(state.speakers), [state.speakers]);
   const running = state.phase === 'starting' || state.phase === 'live' || state.phase === 'reconnecting' || state.phase === 'ending';
 
   const start = async () => {
@@ -191,8 +192,8 @@ export function App() {
 
       <div className="transcript" ref={listRef} aria-live="polite">
         {state.rows.map((r, i) => {
-          const view = resolveSpeaker(state.speakers, r.speakerId);
-          const prev = i > 0 ? resolveSpeaker(state.speakers, state.rows[i - 1]!.speakerId) : null;
+          const view = resolveSpeaker(speakerViews, r.speakerId);
+          const prev = i > 0 ? resolveSpeaker(speakerViews, state.rows[i - 1]!.speakerId) : null;
           const repeat = view !== null && prev !== null && prev.name === view.name && prev.colorIndex === view.colorIndex;
           return <TranscriptRow key={r.id} row={r} speaker={repeat ? null : view} />;
         })}
