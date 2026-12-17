@@ -40,6 +40,7 @@ declare namespace chrome {
       status?: string;
     }
     function get(tabId: number): Promise<Tab>;
+    function sendMessage(tabId: number, message: unknown): Promise<unknown>;
     function query(q: { active?: boolean; currentWindow?: boolean }): Promise<Tab[]>;
     function create(props: { url: string }): Promise<Tab>;
     const onUpdated: Event<(tabId: number, info: TabChangeInfo, tab: Tab) => void>;

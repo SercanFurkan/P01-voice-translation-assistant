@@ -1,5 +1,6 @@
 import { workletUrl } from '../audio/worklet-url';
-import { wsUrl } from '../config';
+import { BACKEND_URL, platformSpeakersEnabled, wsUrl } from '../config';
+import { isMeetSignalEnvelope } from '../meet/contract';
 import { PANEL_PORT, type OffscreenCommand, type PanelPortMessage } from '../messages';
 import type { AudioContextLike, MediaStreamLike, WorkletNodeLike } from './capture';
 import { PanelHub } from './hub';
@@ -18,10 +19,15 @@ const runner = new MeetingRunner({
   createSocket: (url) => new WebSocket(url) as unknown as SocketLike,
   wsUrl: wsUrl(),
   publish: (e) => hub.publish(e),
+  fetchPlatformSpeakers: async () => platformSpeakersEnabled(await (await fetch(`${BACKEND_URL}/api/config`)).json()),
   onFinished: () => void chrome.runtime.sendMessage({ type: 'capture.finished' }).catch(() => undefined),
 });
 
 chrome.runtime.onMessage.addListener((raw) => {
+  if (isMeetSignalEnvelope(raw)) {
+    runner.handleMeetSignal(raw.signal);
+    return false;
+  }
   const msg = raw as OffscreenCommand;
   if (msg.target !== 'offscreen') return false;
   if (msg.type === 'offscreen.start') {

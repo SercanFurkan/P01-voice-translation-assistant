@@ -1,3 +1,4 @@
+import type { MeetCaptureCommand } from '../meet/contract';
 import { meetingPlatform } from '../meeting-tabs';
 import { OFFSCREEN_PATH, type CaptureOptions, type OffscreenCommand, type StartResult } from '../messages';
 
@@ -11,7 +12,11 @@ export interface BackgroundDeps {
     sendMessage(message: OffscreenCommand): Promise<unknown>;
   };
   sidePanel: { setOptions(options: { tabId: number; path?: string; enabled: boolean }): Promise<void> };
-  tabs: { get(tabId: number): Promise<{ id?: number; url?: string }> };
+  tabs: {
+    get(tabId: number): Promise<{ id?: number; url?: string }>;
+    /** To the content script of a tab (the Meet speaker signal switches on and off with the capture). */
+    sendMessage?(tabId: number, message: MeetCaptureCommand): Promise<unknown>;
+  };
   tokens: { getToken(): Promise<string | null> };
 }
 
@@ -51,13 +56,16 @@ export class BackgroundController {
     await this.ensureOffscreen();
     this.captureTabId = tabId;
     await this.deps.runtime.sendMessage({ target: 'offscreen', type: 'offscreen.start', streamId, token, options });
+    void this.tellContentScript(tabId, true);
     return { ok: true };
   }
 
   /** Panel Stop, tab closed or meeting left: the offscreen document sends session.end. */
   async stop(): Promise<void> {
     if (this.captureTabId === null) return;
+    const tabId = this.captureTabId;
     this.captureTabId = null;
+    void this.tellContentScript(tabId, false);
     await this.deps.runtime.sendMessage({ target: 'offscreen', type: 'offscreen.stop' }).catch(() => undefined);
   }
 
@@ -75,7 +83,17 @@ export class BackgroundController {
 
   /** The offscreen document reports the end of a session (ended or failed). */
   onCaptureFinished(): void {
+    if (this.captureTabId !== null) void this.tellContentScript(this.captureTabId, false);
     this.captureTabId = null;
+  }
+
+  /** The content script forwards speaker signals only while a capture of its tab runs. No receiver = fine. */
+  private async tellContentScript(tabId: number, active: boolean): Promise<void> {
+    try {
+      await this.deps.tabs.sendMessage?.(tabId, { type: 'speakers.capture', active });
+    } catch {
+      /* no content script in this tab (not Meet, or not loaded yet) */
+    }
   }
 
   /** Create the offscreen document once (runtime.getContexts check; concurrent calls share one creation). */

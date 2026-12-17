@@ -1,6 +1,8 @@
 import { useCallback, useMemo, useEffect, useReducer, useRef, useState } from 'react';
 import { LANGUAGES, type ConfigResponse, type ConsentNoticeResponse, type LanguageCode, type MeetingNotes } from '@p01/shared';
-import { BACKEND_URL } from '../config';
+import { BACKEND_URL, platformSpeakersEnabled } from '../config';
+import { meetingPlatform } from '../meeting-tabs';
+import { MeetIndicator } from './MeetIndicator';
 import { PANEL_PORT, type AuthStatus, type CaptureOptions, type PanelPortMessage, type StartResult } from '../messages';
 import { buildSpeakerViews, resolveSpeaker } from './speakers';
 import { TranscriptRow } from './TranscriptRow';
@@ -41,6 +43,8 @@ function NotesView({ notes }: { notes: MeetingNotes }) {
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialPanelState);
   const [tabId, setTabId] = useState<number | null>(null);
+  const [tabUrl, setTabUrl] = useState<string | undefined>(undefined);
+  const [serverAccepts, setServerAccepts] = useState<boolean | null>(null);
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [langs, setLangs] = useState<{ source: LanguageCode; target: LanguageCode }>({ source: 'tr', target: 'en' });
   const [mic, setMic] = useState(true);
@@ -68,7 +72,10 @@ export function App() {
 
   useEffect(() => {
     connect();
-    void chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => setTabId(t?.id ?? null));
+    void chrome.tabs.query({ active: true, currentWindow: true }).then(([t]) => {
+      setTabId(t?.id ?? null);
+      setTabUrl(t?.url);
+    });
     void chrome.runtime.sendMessage({ type: 'auth.status' }).then((s) => setAuth(s as AuthStatus));
     void fetch(`${BACKEND_URL}/api/consent/notice?lang=tr`)
       .then((r) => r.json() as Promise<ConsentNoticeResponse>)
@@ -76,7 +83,10 @@ export function App() {
       .catch(() => undefined);
     void fetch(`${BACKEND_URL}/api/config`)
       .then((r) => r.json() as Promise<ConfigResponse>)
-      .then((c) => setLangs({ source: c.defaults.sourceLanguage, target: c.defaults.targetLanguage }))
+      .then((c) => {
+        setLangs({ source: c.defaults.sourceLanguage, target: c.defaults.targetLanguage });
+        setServerAccepts(platformSpeakersEnabled(c));
+      })
       .catch(() => undefined);
     return () => portRef.current?.disconnect();
   }, [connect]);
@@ -85,6 +95,7 @@ export function App() {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [state.rows.length]);
 
+  const platformOfTab = meetingPlatform(tabUrl);
   const speakerViews = useMemo(() => buildSpeakerViews(state.speakers), [state.speakers]);
   const running = state.phase === 'starting' || state.phase === 'live' || state.phase === 'reconnecting' || state.phase === 'ending';
 
@@ -127,6 +138,8 @@ export function App() {
         {state.status && <span className="pill">STT: {state.status.stt}</span>}
         {state.lastPipelineMs !== null && <span className="pill">{(state.lastPipelineMs / 1000).toFixed(1)} sn</span>}
       </header>
+
+      {platformOfTab !== null && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} platform={platformOfTab} />}
 
       {auth && !auth.hasToken && !running && (
         <section className="card">
