@@ -1803,7 +1803,7 @@ optional or new; `ProtocolVersion` only widens).
 | `session.started` | s→c | | `config.diarization` set (v3) |
 | `speakers.update` | s→c | A speaker is created, renamed, merged, auto-named or marked local | Full replace. Not sent while the list is empty |
 | `transcript.partial` | s→c | | `speakerId` only if the raw label is already bound in the current stream (partials never create speakers; deviation D7). May change between revisions (unstable labels) |
-| `transcript.final` | s→c | | `segment.speakerId` when diarization (or the channel hint) gives one. A new diarization label has no `speakerId` until it has 1500 ms of final audio (§17.5) |
+| `transcript.final` | s→c | | `segment.speakerId` when diarization (or the channel hint) gives one. A new diarization label has no `speakerId` until it has 1500 ms of final audio (§17.5). When it gets one, its earlier finals are **re-sent** as `transcript.final` with the same `segment.id` and the new `speakerId` (backfill, v3 sockets only; v2 never sees them). Clients upsert by id and keep a translation that is further along |
 | `session.snapshot` | s→c | Resume | `speakers` = full list. Self-contained: every id referenced in segments, partial and notes is in it |
 | `notes.live` / `notes.ready` | s→c | | May carry `ownerSpeakerId` / `speakerIds` (possibly ids that were merged since) |
 | `audio.levels` | c→s | Optional, every 0.5–1 s | §17.7. Never stored, never logged |
@@ -1914,8 +1914,14 @@ one usable segment has a `speakerId` found in it. Otherwise the request (system 
 - **Speaker allocation threshold.** A new provider label gets no SpeakerId until the finals carrying it in the same
   stream sum to at least `MIN_SPEAKER_AUDIO_MS` = **1500 ms** of audio (`endMs - startMs`). Earlier finals of that label
   have no `speakerId` and partials never show it. On the final that crosses the threshold the speaker is allocated,
-  `speakers.update` is sent before that final, and the id is attached from that final on. Earlier finals are never
-  rewritten. The accumulation is per stream and label and is not persisted (in memory in the registry). The registry
+  `speakers.update` is sent before that final, and the id is attached from that final on. **Backfill (2026-12-17):**
+  the earlier finals of that label in the same stream get the id too (they are usually the new speaker's first
+  words, e.g. "Hi, I'm ..."). The session remembers them in memory (`backend/src/session/pending-speaker-backfill.ts`:
+  at most 64 finals in total, only finals that ended ≤ 120 s of stream audio before the allocating final). Order, in
+  the same synchronous handler: `speakers.update` → each earlier final updated in memory, upserted in the store and
+  re-sent as `transcript.final` (same id, v3 sockets only) → the allocating final. A label that never reaches the
+  threshold keeps no speaker and its entries expire. Every segment that gets a diarization speaker (new or backfilled)
+  goes through one hook, `Session.segmentAttributed(segment, 'final' | 'backfill')`. The accumulation is per stream and label and is not persisted (in memory in the registry). The registry
   tracks at most 1000 pending labels. While that map is full, a new label that is not tracked yet is not stored, so its
   finals below 1500 ms never add up and it gets no speaker from them. A single final of at least 1500 ms still
   allocates the speaker, because the check uses that final's own audio before the map is consulted. Labels already
@@ -2036,7 +2042,8 @@ No display name ever appears in an error message.
   `mergedInto === f` is re-pointed to `R` (chains stay flat: A→B then B→C ⇒ A→C). If `R.displayName` is null, `R`
   takes the first non-null `displayName` among `from` (request order) together with its origin. `isLocalUser` is
   OR-ed into `R`. There is no un-merge.
-- Segments are never rewritten: merges resolve on read.
+- Segments are never rewritten by merges or renames: merges resolve on read. (The only rewrite is the one-time
+  speakerId backfill of a pending label above.)
 - **Side effects, in order:** registry change → `speakers.json` written (awaited) → `speakers.update` pushed to the
   session's v3 socket → if the session has ended: `transcript.md`, `transcript.txt` and `notes.md` re-rendered and
   written (awaited) → response. Notes are never regenerated automatically (the user can `POST /notes`). A failed write
@@ -2197,7 +2204,7 @@ The result decides `DIARIZATION` (rule in DECISIONS §7.2). Flipping the default
 | D8 | `speakerRefs` on keyPoints/decisions | Also on openQuestions | One `NoteItem` shape; harmless |
 | D9 | 3 labelled recordings at 1000 and 2000 | 1–N recordings (minimum one 2–5 min, 2–3 speakers), plus an `off@1000` baseline, `--yes` required | User instruction (short eval, approval); the baseline shows what diarization costs in latency |
 | D10 | Ignore flips < 500 ms "inside a sentence" | Also at the end of a segment; also a short leading run is absorbed into the following run | One deterministic rule; the eval's "mixed" metric shows if it hurts |
-| D11 | Every labelled final gets a speaker | A new label gets a speaker only once the finals carrying it sum to ≥ 1500 ms (`MIN_SPEAKER_AUDIO_MS`); earlier finals have none (§17.5) | Real-time labels are unstable; a 250 ms stray label would create a permanent phantom speaker (same reason as D7) |
+| D11 | Every labelled final gets a speaker | A new label gets a speaker only once the finals carrying it sum to ≥ 1500 ms (`MIN_SPEAKER_AUDIO_MS`); earlier finals of that label (same stream, ≤ 120 s, ≤ 64) are backfilled and re-sent to v3 sockets when it is allocated (§17.5, since 2026-12-17) | Real-time labels are unstable; a 250 ms stray label would create a permanent phantom speaker (same reason as D7). Without the backfill a new speaker's first line stayed unattributed (first real test) |
 
 ### 17.11 Speech ↔ backend interface (summary of §17.2, §17.4, §17.5)
 Speech and backend build in parallel against exactly these points. Nothing else crosses the package boundary.

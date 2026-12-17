@@ -22,7 +22,7 @@ import { silentLogger, type Logger } from '../../src/log';
 import { Session, type SessionDeps } from '../../src/session/session';
 import { FileSessionStore } from '../../src/storage/session-store';
 import { makeTmpDir } from './tmp';
-import type { ClientSink } from '../../src/session/types';
+import type { ClientSink, SendOptions } from '../../src/session/types';
 import { FAKE_MODES, FakeLiveNotes, FakeNotesGenerator, FakeNotesTranslator, createFakeServices } from './fake-services';
 
 export function err(code: ErrorInfo['code'], retryable = false, message = code): Error & ErrorInfo {
@@ -152,8 +152,11 @@ export class ManualTranslator implements Translator {
 
 export class CapturingSink implements ClientSink {
   messages: ServerMessage[] = [];
+  /** Indexes into `messages` of the ones sent with `{ v3Only: true }` (a v2 socket would drop them). */
+  v3Only = new Set<number>();
   closed: { code: number; reason: string } | null = null;
-  send(message: ServerMessage): void {
+  send(message: ServerMessage, options?: SendOptions): void {
+    if (options?.v3Only === true) this.v3Only.add(this.messages.length);
     this.messages.push(structuredClone(message));
   }
   close(code: number, reason: string): void {
@@ -167,6 +170,7 @@ export class CapturingSink implements ClientSink {
   }
   clear(): void {
     this.messages = [];
+    this.v3Only.clear();
   }
 }
 
