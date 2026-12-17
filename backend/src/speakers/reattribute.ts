@@ -124,20 +124,25 @@ export function planReattribution(input: ReattributionInput): ReattributionPlan 
     matrix.set(root, row);
   }
 
+  // Only labels that own at least one segment become speakers (a label heard only where no segment exists, e.g. audio
+  // the live STT lost, would be an empty speaker). Known before pairing, so that a live speaker is never "taken" by a
+  // label that is then dropped (it would vanish, manual name included).
+  const owning = new Set(segmentLabels.values());
+
   // 3. Clusters that are a meeting participant take that participant's speaker (many clusters may join one).
   const ordinal = (id: SpeakerId): number => index.get(id)?.ordinal ?? Number.MAX_SAFE_INTEGER;
   const reuseOf = new Map<string, SpeakerId>();
   for (const [label, row] of onPlatform) {
     const total = [...row.values()].reduce((a, b) => a + b, 0);
     const [best, ms] = [...row].sort((a, b) => b[1] - a[1] || ordinal(a[0]) - ordinal(b[0]))[0]!;
-    if (ms >= PLATFORM_CLUSTER_MIN_MS && ms / total >= PLATFORM_CLUSTER_MIN_SHARE) reuseOf.set(label, best);
+    if (owning.has(label) && ms >= PLATFORM_CLUSTER_MIN_MS && ms / total >= PLATFORM_CLUSTER_MIN_SHARE) reuseOf.set(label, best);
   }
 
   // 4. Greedy one-to-one reuse of live speakers by overlap (ties: lower live ordinal, then earlier cluster).
-  const clusterOrder = [...usable].sort((a, b) => totals.get(a)!.firstMs - totals.get(b)!.firstMs || (a < b ? -1 : 1));
+  const clusterOrder = [...usable].filter((label) => owning.has(label)).sort((a, b) => totals.get(a)!.firstMs - totals.get(b)!.firstMs || (a < b ? -1 : 1));
   const rank = new Map(clusterOrder.map((l, i) => [l, i]));
   const pairs: Array<{ live: SpeakerId; label: string; ms: number }> = [];
-  for (const [live, row] of matrix) for (const [label, ms] of row) if (ms > 0) pairs.push({ live, label, ms });
+  for (const [live, row] of matrix) for (const [label, ms] of row) if (ms > 0 && owning.has(label)) pairs.push({ live, label, ms });
   pairs.sort((a, b) => b.ms - a.ms || ordinal(a.live) - ordinal(b.live) || rank.get(a.label)! - rank.get(b.label)!);
   const taken = new Set<SpeakerId>();
   for (const p of pairs) {
@@ -159,11 +164,6 @@ export function planReattribution(input: ReattributionInput): ReattributionPlan 
     if (best !== null) merges.push({ from: live, label: best });
   }
 
-  // Only clusters that own at least one segment become speakers (a label heard only where no segment exists, e.g.
-  // audio the live STT lost, would otherwise be an empty speaker).
-  const owning = new Set(segmentLabels.values());
-  const clusters = clusterOrder
-    .filter((label) => owning.has(label))
-    .map((label) => ({ label, audioMs: totals.get(label)!.audioMs, firstMs: totals.get(label)!.firstMs, reuse: reuseOf.get(label) ?? null }));
-  return { clusters, segmentLabels, merges: merges.filter((m) => owning.has(m.label)) };
+  const clusters = clusterOrder.map((label) => ({ label, audioMs: totals.get(label)!.audioMs, firstMs: totals.get(label)!.firstMs, reuse: reuseOf.get(label) ?? null }));
+  return { clusters, segmentLabels, merges };
 }

@@ -155,4 +155,24 @@ describe('planReattribution', () => {
       expect(plan.clusters.map((c) => [c.label, c.reuse])).toEqual([['A', 'spk-2']]);
     });
   });
+
+  it('a live speaker is never taken by a label that owns no segment (review: manual "Rita" must not vanish)', () => {
+    // spk-1: all A. spk-2 (manual Rita): mostly A plus 10 ms of Z; Z owns no segment.
+    const plan = planReattribution({
+      segments: [seg(0, 'spk-1'), seg(1, 'spk-1'), seg(2, 'spk-2'), seg(3, 'spk-2'), seg(4, 'spk-1')],
+      speakers: [spk(1), spk(2, { origin: 'manual', displayName: 'Rita' })],
+      tokens: [
+        tok(0, 'A'),
+        tok(1, 'A'),
+        { startMs: 4000, endMs: 5990, speaker: 'A' },
+        { startMs: 5990, endMs: 6000, speaker: 'Z' },
+        tok(3, 'A'),
+        tok(4, 'A'),
+        { startMs: 20_000, endMs: 22_000, speaker: 'Z' }, // Z is usable (> 1.5 s) but heard outside every segment
+      ],
+    });
+    expect(plan.clusters.map((c) => [c.label, c.reuse])).toEqual([['A', 'spk-1']]);
+    expect(plan.merges).toEqual([{ from: 'spk-2', label: 'A' }]);
+  });
 });
+
