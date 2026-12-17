@@ -8,6 +8,6 @@ export default defineConfig({
   test: {
     name: 'extension',
     environment: 'node',
-    include: ['test/**/*.test.ts'],
+    include: ['test/**/*.test.{ts,tsx}'],
   },
 });
