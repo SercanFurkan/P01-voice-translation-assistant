@@ -290,9 +290,10 @@ export async function startApp(options: CreateAppOptions): Promise<RunningApp> {
 
   retention?.start();
   usage.start();
-  // Temp audio of the speaker pass (ARCHITECTURE §17.13): crash leftovers older than 24 h go now and every 6 h.
+  // Temp audio of the speaker pass (ARCHITECTURE §17.13). At startup no session is running (one process), so every
+  // leftover goes; afterwards files older than 24 h every 6 h.
   const audioLog = log.child({ component: 'tmp-audio' });
-  void sweepTempAudio(tempAudioDir(config.dataDir), audioLog);
+  void sweepTempAudio(tempAudioDir(config.dataDir), audioLog, Date.now(), Number.NEGATIVE_INFINITY);
   const audioSweep = setInterval(() => void sweepTempAudio(tempAudioDir(config.dataDir), audioLog), 6 * 3_600_000);
   audioSweep.unref();
   const port = (server.address() as AddressInfo).port;

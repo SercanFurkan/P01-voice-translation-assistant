@@ -69,6 +69,14 @@ describe('sweepTempAudio', () => {
     expect(statSync(young).size).toBe(1);
   });
 
+  it('startup mode (max age -Infinity) removes every .pcm, fresh ones included', async () => {
+    const dir = makeTmpDir();
+    writeFileSync(join(dir, 'fresh.pcm'), 'x');
+    writeFileSync(join(dir, 'keep.txt'), 'x');
+    expect(await sweepTempAudio(dir, silentLogger, Date.now(), Number.NEGATIVE_INFINITY)).toBe(1);
+    expect(readdirSync(dir)).toEqual(['keep.txt']);
+  });
+
   it('a missing folder is fine', async () => {
     expect(await sweepTempAudio(join(makeTmpDir(), 'nope'), silentLogger)).toBe(0);
   });
