@@ -1556,6 +1556,9 @@ negotiation from issue #4, which does not exist yet. Phase D (calendar) is split
 Update: issue #4 has landed. Protocol v3 (negotiation, `speakers.update`, the speaker registry and the speaker REST
 routes) is now available, see §17; wiring the name mapper and the `meeting.*` messages to it is still open here.
 
+Update 2026-12-17: **phase A server side done** (§16.5): `meeting.participants` / `meeting.speaking` (v3), guards,
+per-segment attribution to meeting participants, the name mapper wired, the post-meeting pass keeps platform speakers.
+
 ### 16.1 Recording notice and consent (phase C, done)
 
 - Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-17.1`; `2026-12-02.1` still accepted, its "no audio is kept" sentence became untrue with §17.13), Turkish and English; other
@@ -1585,11 +1588,56 @@ intervals (shifted back by `SPEAKER_NAME_OFFSET_MS`, default 500 ms); propose a 
 share wins; manual names never change; the "You" tile and the mic-dominant speaker get the account user's name.
 Calling it every 10 finals and at the end, and emitting `speakers.update`, comes with #4's speaker model.
 
+Wired 2026-12-17 (§16.5): the session runs it every 10 finals (`NAME_MAPPER_EVERY`) and once at the end.
+
 ### 16.4 Still open on #3
 
-Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages); the v3
-`meeting.*` messages, guards and `meeting-events.jsonl`; the integration test with `speakers.update`; deleting
-participant names with the session (#6 → §20.11 deletes the speakers rows and the whole session folder).
+Content scripts with per-platform selector tables and saved, anonymised HTML fixtures (need real meeting pages; Meet
+done on the extension side, Teams/Zoom web in progress). `meeting-events.jsonl` is **not** written (decision: the raw
+event stream is kept in memory only, §16.5). Participant names reach disk only as speaker names, deleted with the
+session (#6 → §20.11 deletes the speakers rows and the whole session folder).
+
+### 16.5 Meeting platform speakers, server side (phase A, done 2026-12-17)
+
+The extension reads who the meeting page shows as speaking and the display names (Meet now; Teams web, Zoom web next)
+and streams them; it only does so when `GET /api/config` returns `features.platformSpeakers: true`.
+
+**Contract** (v3 client → server only; a v2 socket gets the non-fatal `INVALID_MESSAGE` "Unknown message type."; source
+of truth on the client side: `extension/src/meet/contract.ts`; types in `shared/src/protocol.ts`):
+
+| Message | Fields | Limits / guard (`backend/src/ws/meeting-guards.ts`) |
+|---|---|---|
+| `meeting.participants` | `platform: 'meet'\|'teams'\|'zoom'`, `at` (session audio ms), `participants: [{pid, name, isSelf}]` | full replace; ≤ 50 participants; `pid` 1–128 chars after stripping invisibles (a repeated pid: last wins); `name` string, Cc/Cf (control, bidi, zero-width) stripped, whitespace collapsed, cut to 60 code points, then the speaker-name rules (`normalizeSpeakerName`), unusable → `''`; `isSelf` boolean; `0 ≤ at ≤ 24 h` |
+| `meeting.speaking` | `platform`, `events: [{pid, speaking, at}]` | 1–100 edges; `speaking` boolean; `0 ≤ at ≤ 24 h` |
+
+Bad shape → non-fatal `INVALID_MESSAGE` (the message never echoes a name). Rate limit per connection: 20 meeting
+messages per second (the extension sends ≤ ~4/s); beyond, messages are dropped and one non-fatal `RATE_LIMITED` error
+is sent per window. Without a session (or after the end) the messages are ignored, like `audio.levels`.
+
+**State** (`backend/src/speakers/platform-timeline.ts`, per session, memory only): the roster (pid → sanitized name,
+isSelf) and speaking intervals per pid on the session timeline (open interval = still speaking; a participant who
+leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals). Never persisted, never logged; names
+only reach disk as speaker display names (deleted with the session).
+
+**Attribution** (`Session.onSttFinal`, before diarization): shift the intervals back by `SPEAKER_NAME_OFFSET_MS`
+(500 ms, the page's indicator lag) and find the participants covering ≥ 60 % of the segment `[startMs, endMs]`. Exactly
+one → the segment goes to that participant's speaker (registry `platformSpeaker(pid, name)`: created on first use,
+`origin`/`baseOrigin` = `platform`, announced with `speakers.update` **before** the `transcript.final`, ordering rule of
+§17). None or several (overlapping talk, silence on the page, late join before the roster) → the diarization speaker
+exactly as before. Names: the page name; the own tile (`isSelf`, or a "You"/"Sen" tile) gets the account user's name and
+`isLocalUser`; no account name → unnamed. Roster renames follow via `autoName(…, 'platform')`; a manual name always
+wins, and resetting it (`PATCH` with `null`) returns to the page name. **Fail-safe:** without meeting messages nothing
+changes (same segments, same speakers).
+
+**Name mapper** (§16.3) for the diarization speakers the per-segment attribution did not cover: live every 10 finals
+(names only, `speakers.update`), and once at the end before the final notes, where a diarization speaker whose
+proposed name is a participant's (by the page name, even if the user renamed that participant's speaker) is merged
+into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed.
+
+**Post-meeting pass (§17.13).** Platform speakers are fixed: their segments are never re-labelled and they are never
+merged away. Their segments only serve as evidence: an async cluster with ≥ 60 % and ≥ 3 s of its audio inside one
+platform speaker's segments *is* that person and takes the platform speaker's id, so that person's remaining
+(diarization) segments join them. Ordering at the end: speaker pass → name mapper → final notes.
 
 ---
 
