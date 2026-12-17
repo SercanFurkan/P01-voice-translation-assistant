@@ -12,6 +12,10 @@ export interface SpeechEnv {
   sonioxApiKey: string | undefined;
   sonioxModel: string;
   sonioxWsUrl: string;
+  /** Model of the post-meeting speaker pass (SONIOX_ASYNC_MODEL, ARCHITECTURE §17.13). */
+  sonioxAsyncModel: string;
+  /** REST base URL of the Soniox async API (SONIOX_API_URL). */
+  sonioxApiUrl: string;
   maxEndpointDelayMs: number;
   /** Soniox `endpoint_sensitivity` (-1..1, STT_ENDPOINT_SENSITIVITY). Undefined = not sent (provider default 0). */
   endpointSensitivity: number | undefined;
@@ -35,6 +39,8 @@ export interface SpeechEnv {
 export const DEFAULTS = {
   sonioxModel: 'stt-rt-v6',
   sonioxWsUrl: 'wss://stt-rt.soniox.com/transcribe-websocket',
+  sonioxAsyncModel: 'stt-async-v6',
+  sonioxApiUrl: 'https://api.soniox.com',
   maxEndpointDelayMs: 1000,
   translationModel: 'claude-haiku-5-5',
   summaryModel: 'claude-opus-5-5',
@@ -163,6 +169,8 @@ export function parseSpeechEnv(env: EnvMap): SpeechEnv {
     sonioxApiKey: str(env.SONIOX_API_KEY),
     sonioxModel: str(env.SONIOX_STT_MODEL) ?? DEFAULTS.sonioxModel,
     sonioxWsUrl: str(env.SONIOX_WS_URL) ?? DEFAULTS.sonioxWsUrl,
+    sonioxAsyncModel: str(env.SONIOX_ASYNC_MODEL) ?? DEFAULTS.sonioxAsyncModel,
+    sonioxApiUrl: str(env.SONIOX_API_URL) ?? DEFAULTS.sonioxApiUrl,
     maxEndpointDelayMs: parseIntOr(env.STT_MAX_ENDPOINT_DELAY_MS, DEFAULTS.maxEndpointDelayMs, 500, 3000),
     endpointSensitivity: parseNumberIn(env.STT_ENDPOINT_SENSITIVITY, -1, 1, false),
     endpointLatencyLevel: parseNumberIn(env.STT_ENDPOINT_LATENCY_LEVEL, 0, 3, true),
