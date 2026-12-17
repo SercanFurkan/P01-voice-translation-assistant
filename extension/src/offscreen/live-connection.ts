@@ -1,3 +1,4 @@
+import type { MeetClientMessage } from '../meet/contract';
 import {
   AUDIO_FORMAT,
   LATEST_PROTOCOL_VERSION,
@@ -31,7 +32,7 @@ export interface Timers {
   now(): number;
 }
 
-const realTimers: Timers = {
+export const realTimers: Timers = {
   setTimeout: (fn, ms) => setTimeout(fn, ms),
   clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
   setInterval: (fn, ms) => setInterval(fn, ms),
@@ -56,6 +57,10 @@ export interface LiveConnectionOptions {
   onPhase: (phase: ConnectionPhase) => void;
   /** Frames dropped because the offline buffer was full. */
   onDropped?: (count: number) => void;
+  /** The session is live on a socket (after session.started or session.snapshot, also after a resume). */
+  onActive?: () => void;
+  /** The socket that carried the session closed (a reconnect follows unless the meeting is over). */
+  onLost?: () => void;
   timers?: Timers;
 }
 
@@ -106,6 +111,16 @@ export class LiveConnection {
       this.buffer.splice(0, dropped);
       this.opts.onDropped?.(dropped);
     }
+  }
+
+  /**
+   * Sends a Meet speaker message (protocol v3 only; a v2 fallback never sends it). false = not sent.
+   * The caller decides whether it may be sent at all (server feature gate); this only checks the transport.
+   */
+  sendMeet(msg: MeetClientMessage): boolean {
+    if (this.version < 3 || !this.active || this.socket?.readyState !== OPEN) return false;
+    this.socket.send(JSON.stringify(msg));
+    return true;
   }
 
   /** User pressed Stop (or left the meeting). The socket stays open for the final notes. */
@@ -214,11 +229,14 @@ export class LiveConnection {
     const pending = this.buffer;
     this.buffer = [];
     for (const f of pending) this.socket?.send(f);
+    this.opts.onActive?.();
   }
 
   private onSocketClosed(s: SocketLike): void {
     if (s !== this.socket) return;
+    const wasActive = this.active;
     this.active = false;
+    if (wasActive) this.opts.onLost?.();
     if (this.pingTimer !== null) this.timers.clearInterval(this.pingTimer);
     this.pingTimer = null;
     if (this.phase === 'ended' || this.phase === 'failed') return;
