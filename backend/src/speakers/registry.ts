@@ -307,7 +307,13 @@ export class SpeakerRegistry {
       for (const other of this.speakers.values()) if (other.mergedInto === s.id) other.mergedInto = root.id;
       s.mergedInto = root.id;
     }
-    if (root.displayName === null) {
+    // A manual name of a merged source beats a root that only has a self-introduction name.
+    const manualDonor = moving.find((s) => s.origin === 'manual' && s.displayName !== null);
+    if (manualDonor && root.nameSource === 'self-intro') {
+      root.displayName = manualDonor.displayName;
+      root.origin = 'manual';
+      delete root.nameSource;
+    } else if (root.displayName === null) {
       const donor = moving.find((s) => s.displayName !== null);
       if (donor) {
         root.displayName = donor.displayName;

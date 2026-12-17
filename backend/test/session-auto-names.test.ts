@@ -136,6 +136,17 @@ describe('SpeakerRegistry.selfIntroName', () => {
     const back = SpeakerRegistry.fromFile(JSON.parse(JSON.stringify(reg.toFile())));
     expect(back.get('spk-1')).toMatchObject({ nameSource: 'self-intro' });
   });
+  it('merge: a manual name of a source beats the root\'s self-intro name', () => {
+    const reg = new SpeakerRegistry();
+    reg.bindFinal(0, 'a');
+    reg.bindFinal(0, 'b');
+    reg.selfIntroName('spk-1', 'Tom');
+    reg.rename('spk-2', 'Boss');
+    reg.merge(['spk-2'], 'spk-1');
+    const root = reg.get('spk-1')!;
+    expect(root).toMatchObject({ displayName: 'Boss', origin: 'manual' });
+    expect(root).not.toHaveProperty('nameSource');
+  });
   it('merge donates an automatic name with its source', () => {
     const reg = new SpeakerRegistry();
     reg.bindFinal(0, 'a');
