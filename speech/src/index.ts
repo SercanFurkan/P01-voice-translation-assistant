@@ -28,6 +28,8 @@ function createRealStt(env: SpeechEnv): SpeechServices['stt'] {
     apiKey: env.sonioxApiKey as string,
     model: env.sonioxModel,
     wsUrl: env.sonioxWsUrl,
+    ...(env.endpointSensitivity !== undefined ? { endpointSensitivity: env.endpointSensitivity } : {}),
+    ...(env.endpointLatencyLevel !== undefined ? { endpointLatencyLevel: env.endpointLatencyLevel } : {}),
   });
 }
 function createRealTranslator(env: SpeechEnv): SpeechServices['translator'] {

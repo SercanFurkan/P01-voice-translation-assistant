@@ -21,7 +21,7 @@ import { canAccessSession } from '../http/access';
 import { isClosingAfterBodyError } from '../http/body';
 import { clientIp, ipLimitKey, userFromRequest } from '../http/auth';
 import type { Session } from '../session/session';
-import type { ClientSink } from '../session/types';
+import type { ClientSink, SendOptions } from '../session/types';
 import { levelsRejectionMessage, parseClientMessage } from './guards';
 import { DEFAULT_HEARTBEAT, startHeartbeat, type HeartbeatOptions } from './heartbeat';
 import { toV2 } from './v2-projection';
@@ -221,8 +221,9 @@ class Connection implements ClientSink {
   /** The session's v3 config as last announced (session.started / session.snapshot), for the v2 projection. */
   private fullConfig: SessionConfig | undefined;
 
-  send(message: ServerMessageV3): void {
+  send(message: ServerMessageV3, options: SendOptions = {}): void {
     if (this.ws.readyState !== this.ws.OPEN) return;
+    if (options.v3Only === true && this.version !== 3) return;
     // v2 sockets get the whitelist projection (ARCHITECTURE §17.1); v3 sockets get the message unchanged.
     // The projection needs the session's v3 config (extra languages). `this.session` is set only after start/resume
     // returned, but the first message (session.started / session.snapshot) is sent while they run: it carries the config itself.

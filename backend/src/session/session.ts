@@ -61,7 +61,8 @@ import { resolveNotesLanguages } from './notes-languages';
 import { SttSupervisor, type SupervisorOptions } from './stt-supervisor';
 import { checkExtraTargetLanguages, extraLanguagesFor, planTranslation } from './translation-direction';
 import { TranslationQueue } from './translation-queue';
-import type { ClientSink } from './types';
+import type { ClientSink, SendOptions } from './types';
+import { PendingSpeakerBackfill } from './pending-speaker-backfill';
 import type { SessionView } from './view';
 
 export interface SessionDeps {
@@ -200,6 +201,8 @@ export class Session {
   /** audio.levels hint (§17.7): memory only, never stored or logged. */
   private readonly levels = new LevelTimeline();
   private readonly localUser = new LocalUserTracker();
+  /** Finals whose label waits for MIN_SPEAKER_AUDIO_MS; backfilled when the label becomes a speaker (§17.5). */
+  private readonly pendingBackfill = new PendingSpeakerBackfill();
 
   private sink: ClientSink | null;
   private supervisor: SttSupervisor | null = null;
@@ -557,8 +560,8 @@ export class Session {
     this.send(this.statusMessage());
   }
 
-  send(message: ServerMessageV3): void {
-    this.sink?.send(message);
+  send(message: ServerMessageV3, options?: SendOptions): void {
+    this.sink?.send(message, options);
   }
 
   /* ------------------------------------------------------------------ */
@@ -685,6 +688,7 @@ export class Session {
         if (bound.created) {
           this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
           this.announceSpeakers();
+          this.backfillSpeaker(streamIndex, event.speaker, bound.id, event.startMs);
         }
         // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7). Only real level
         // evidence counts: without levels (or with one source) `source` is just the capture default.
@@ -730,11 +734,44 @@ export class Session {
     this.onSegmentSpeakerAssigned(segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
+    if (speakerId !== undefined) this.segmentAttributed(segment, 'final');
+    else if (this.config.diarization === true && event.speaker !== undefined) {
+      this.pendingBackfill.remember(streamIndex, event.speaker, segment.id, event.endMs);
+    }
     // A bookmark made a moment ago may sit next to this line: link it and tell the client again (§22.4).
     for (const bookmark of this.bookmarks.linkLate(this.id, segment)) this.send({ type: 'moment.added', moment: bookmark });
 
     if (plan) this.enqueueTranslation(segment);
     for (const language of extraLanguages) this.enqueueExtraTranslation(segment, language);
+  }
+
+  /**
+   * The label of `streamIndex` was just allocated as `speakerId` (by the final starting at `atMs`): give the speaker
+   * to its earlier finals that were waiting for MIN_SPEAKER_AUDIO_MS (§17.5). Each one is updated in memory,
+   * persisted (upsert) and re-sent as `transcript.final` with the same id, to v3 sockets only (v2 never sees
+   * speakerId). Runs after `speakers.update` and before the allocating final is sent (§17.3 ordering).
+   */
+  private backfillSpeaker(streamIndex: number, label: string, speakerId: SpeakerId, atMs: number): void {
+    for (const id of this.pendingBackfill.take(streamIndex, label, atMs)) {
+      const segment = this.segmentsById.get(id);
+      if (!segment || segment.speakerId !== undefined) continue;
+      segment.speakerId = speakerId;
+      this.send({ type: 'transcript.final', segment: structuredClone(segment) }, { v3Only: true });
+      void this.deps.store.appendSegment(this.id, structuredClone(segment));
+      if (this.channelSpeakersActive) this.localUser.add(speakerId, segment.source, segment.endMs - segment.startMs);
+      this.segmentAttributed(segment, 'backfill');
+    }
+  }
+
+  /**
+   * THE hook for "segment X now has diarization speaker Y": called once per segment, right after it was sent with its
+   * `speakerId`, both for a new final (`'final'`) and for an earlier final that was backfilled (`'backfill'`).
+   * Per-segment speaker logic (e.g. self-introduction name detection) belongs here so it also sees backfilled lines,
+   * which are often a new speaker's first words ("Hi, I'm ..."). Subclasses/tests may observe it.
+   */
+  protected segmentAttributed(segment: TranscriptSegment, how: 'final' | 'backfill'): void {
+    void segment;
+    void how;
   }
 
   /** True once levels arrived on a session that captures both the mic and the tab. */

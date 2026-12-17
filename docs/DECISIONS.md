@@ -504,6 +504,21 @@ Rule-based detector ("my name is X", "benim adım X"; `AUTO_SPEAKER_NAMES`, defa
 | Personal data: display names of people who did not install the app | Names stay in `speakers.json` with the session, never logged at `info`, deleted with the session (#6); consent flow is #3 |
 | Unchanged web app and future v3 changes | It stays on v2 (D1); the server strips by whitelist |
 
+### 7.6 First real test (2026-12-17, 6 speakers, tab + mic, `stt-rt-v6`): changes
+One line per change; evidence and the open provider-side issues are in the speech report of that day.
+- **Backfill of pending labels** (backend, ARCHITECTURE §17.5, D11): the earlier finals of a label that reaches 1500 ms
+  get its speaker and are re-sent (v3 only). Both null-speaker finals of the test were a new speaker's first line.
+- **Short turns after a pause** (speech assembler, ARCHITECTURE §17.4, D10): a < 500 ms run of another speaker that
+  starts after a ≥ 400 ms pause is a turn, not a flip. Without a pause the old rules apply.
+- **Soniox endpoint options, opt-in** (speech env): `STT_ENDPOINT_SENSITIVITY` (-1..1 → `endpoint_sensitivity`) and
+  `STT_ENDPOINT_LATENCY_LEVEL` (0..3 → `endpoint_latency_adjustment_level`), both documented in the WebSocket API
+  reference (supported by `stt-rt-v5`/`v6`). Unset by default, so the start message is byte-identical. Negative
+  sensitivity = fewer endpoints = better diarization (docs: endpointing lowers diarization accuracy) but later finals;
+  positive / higher level = the opposite. Not tuned without a real A/B run.
+- **Not done, by the docs:** Soniox has no number-of-speakers / min-max speakers option (diarization concept page and API
+  reference list only `enable_speaker_diarization`). Mid-utterance manual `finalize` to cut latency is not used: the
+  docs say to finalize only after ≈ 200 ms of silence and that it "can significantly reduce diarization accuracy".
+
 ---
 
 ## 8. Meetings on the database (issue #6) — status: **designed 2026-12-04**

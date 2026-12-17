@@ -12,6 +12,10 @@ export interface SpeechEnv {
   sonioxModel: string;
   sonioxWsUrl: string;
   maxEndpointDelayMs: number;
+  /** Soniox `endpoint_sensitivity` (-1..1, STT_ENDPOINT_SENSITIVITY). Undefined = not sent (provider default 0). */
+  endpointSensitivity: number | undefined;
+  /** Soniox `endpoint_latency_adjustment_level` (0..3, STT_ENDPOINT_LATENCY_LEVEL). Undefined = not sent (default 0). */
+  endpointLatencyLevel: number | undefined;
   anthropicApiKey: string | undefined;
   translationModel: string;
   summaryModel: string;
@@ -132,6 +136,15 @@ export function parseMockFaults(raw: string | undefined): MockFaults {
   return faults;
 }
 
+/** A number in [min, max] (optionally an integer), or undefined when unset or invalid (then the key is not sent). */
+function parseNumberIn(value: string | undefined, min: number, max: number, integer: boolean): number | undefined {
+  const v = str(value);
+  if (v === undefined) return undefined;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < min || n > max || (integer && !Number.isInteger(n))) return undefined;
+  return n;
+}
+
 /** Parse all speech-related environment variables, applying defaults. */
 export function parseSpeechEnv(env: EnvMap): SpeechEnv {
   return {
@@ -141,6 +154,8 @@ export function parseSpeechEnv(env: EnvMap): SpeechEnv {
     sonioxModel: str(env.SONIOX_STT_MODEL) ?? DEFAULTS.sonioxModel,
     sonioxWsUrl: str(env.SONIOX_WS_URL) ?? DEFAULTS.sonioxWsUrl,
     maxEndpointDelayMs: parseIntOr(env.STT_MAX_ENDPOINT_DELAY_MS, DEFAULTS.maxEndpointDelayMs, 500, 3000),
+    endpointSensitivity: parseNumberIn(env.STT_ENDPOINT_SENSITIVITY, -1, 1, false),
+    endpointLatencyLevel: parseNumberIn(env.STT_ENDPOINT_LATENCY_LEVEL, 0, 3, true),
     anthropicApiKey: str(env.ANTHROPIC_API_KEY),
     translationModel: str(env.ANTHROPIC_TRANSLATION_MODEL) ?? DEFAULTS.translationModel,
     summaryModel: str(env.ANTHROPIC_SUMMARY_MODEL) ?? DEFAULTS.summaryModel,

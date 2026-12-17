@@ -12,12 +12,24 @@ export interface AssemblerOptions {
   commaSplitAfterMs?: number;
   /** Hard cut at the next word boundary once the segment is longer than this. Default 15000 ms. */
   maxSegmentMs?: number;
+  /**
+   * A pause of at least this long before a run of another speaker marks a real turn (see TURN_GAP_MS).
+   * Default DEFAULT_TURN_GAP_MS; `Infinity` restores the old behaviour (short runs are always absorbed/kept).
+   */
+  turnGapMs?: number;
 }
 
 export const DEFAULT_COMMA_SPLIT_AFTER_MS = 8000;
 export const DEFAULT_MAX_SEGMENT_MS = 15_000;
 /** A speaker run shorter than this never splits a segment (ARCHITECTURE §17.4: unstable labels). */
 export const MIN_SPEAKER_RUN_MS = 500;
+/**
+ * A run of another speaker shorter than MIN_SPEAKER_RUN_MS is still a real turn (a short reply such as "Yes." or
+ * "Right") when it starts a new word after a pause of at least this long: label flips inside one person's speech
+ * come without a pause. Such a run is never absorbed into the following run and, when it is the last run of a
+ * closing segment, it becomes its own segment instead of being hidden in the previous speaker's segment.
+ */
+export const DEFAULT_TURN_GAP_MS = 400;
 /** Longest raw speaker label we accept; longer labels are ignored. */
 export const MAX_SPEAKER_LABEL_LENGTH = 16;
 
@@ -54,6 +66,7 @@ const LETTERS_OR_DIGITS = /[\p{L}\p{N}]/gu;
 export class TokenAssembler {
   private readonly commaSplitAfterMs: number;
   private readonly maxSegmentMs: number;
+  private readonly turnGapMs: number;
   private pending: SonioxToken[] = [];
   private tail: SonioxToken[] = [];
   /** Text of the partial currently shown on the client ("" = nothing shown). */
@@ -63,6 +76,7 @@ export class TokenAssembler {
   constructor(options: AssemblerOptions = {}) {
     this.commaSplitAfterMs = options.commaSplitAfterMs ?? DEFAULT_COMMA_SPLIT_AFTER_MS;
     this.maxSegmentMs = options.maxSegmentMs ?? DEFAULT_MAX_SEGMENT_MS;
+    this.turnGapMs = options.turnGapMs ?? DEFAULT_TURN_GAP_MS;
   }
 
   /** Process the tokens of one server message. */
@@ -77,7 +91,7 @@ export class TokenAssembler {
         continue;
       }
       if (token.text === END_TOKEN || token.text === FIN_TOKEN) {
-        this.closeSegment(events);
+        this.closeWithTurns(events);
         continue;
       }
       if (token.text.length === 0) continue;
@@ -90,7 +104,7 @@ export class TokenAssembler {
       this.splitOnSpeakerChange(events);
 
       if (this.endsSentence() || this.isLongCommaSplit(token)) {
-        this.closeSegment(events);
+        this.closeWithTurns(events);
       }
     }
 
@@ -109,7 +123,7 @@ export class TokenAssembler {
       this.pending.push(...this.tail.filter((t) => t.text.length > 0));
     }
     this.tail = [];
-    this.closeSegment(events);
+    this.closeWithTurns(events);
     this.emitPartial(events);
     return events;
   }
@@ -133,6 +147,7 @@ export class TokenAssembler {
     const last = speakers[speakers.length - 1];
     // The segment's first run is the first DEFINED label: unlabeled leading tokens must not disable splitting.
     const first = speakers.find((x) => x !== undefined);
+    if (this.splitShortTurn(events, speakers, first)) return;
     if (last === undefined || first === undefined || last === first) return;
     let runStart = speakers.length - 1;
     while (runStart > 0 && speakers[runStart - 1] === last) runStart--;
@@ -143,14 +158,61 @@ export class TokenAssembler {
     if (startMs === undefined || endMs === undefined || endMs - startMs < MIN_SPEAKER_RUN_MS) return;
     // Leading short run(s): labels are least stable at the start of a turn. If everything before this run lasts
     // under MIN_SPEAKER_RUN_MS it is absorbed (takes this run's speaker) instead of becoming a tiny segment.
+    // A lead separated from the run by a pause is a real short turn ("Right." ... "So we ...") and keeps its speaker.
     const lead = this.pending.slice(0, runStart);
     const leadStart = firstDefined(lead, 'start_ms');
     const leadEnd = lastDefined(lead, 'end_ms');
-    if (leadStart !== undefined && leadEnd !== undefined && leadEnd - leadStart < MIN_SPEAKER_RUN_MS) {
+    if (leadStart !== undefined && leadEnd !== undefined && leadEnd - leadStart < MIN_SPEAKER_RUN_MS && !this.isTurnAt(runStart)) {
       for (let i = 0; i < runStart; i++) this.pending[i] = { ...(this.pending[i] as SonioxToken), speaker: last };
       return;
     }
     this.closeSegment(events, runStart);
+  }
+
+  /**
+   * The token just pushed starts a new run and the run before it is a short run of another speaker than the
+   * segment's first run, with a pause before it and after it ("... a bike" [pause] "Yes" [pause] "really?"): that run
+   * is a real turn. Close the segment before it and the run itself. Returns true if it split.
+   */
+  private splitShortTurn(events: AssemblerEvent[], speakers: (string | undefined)[], first: string | undefined): boolean {
+    const n = speakers.length;
+    if (n < 3 || first === undefined || speakers[n - 1] === speakers[n - 2]) return false;
+    const label = speakers[n - 2];
+    if (label === undefined || label === first) return false;
+    let start = n - 2;
+    while (start > 0 && speakers[start - 1] === label) start--;
+    if (start === 0 || !this.isTurnAt(start) || !this.isTurnAt(n - 1)) return false;
+    if (!joinText(this.pending.slice(start, n - 1)).match(LETTERS_OR_DIGITS)) return false;
+    this.closeSegment(events, start);
+    this.closeSegment(events, n - 1 - start);
+    return true;
+  }
+
+  /**
+   * Close everything pending. If the last run belongs to another speaker than the segment's first run and starts
+   * after a pause (`isTurnAt`), it is closed as its own segment first, so a short reply is not hidden by the
+   * majority rule. Short runs without a pause stay in the segment (unstable labels, ARCHITECTURE §17.4).
+   */
+  private closeWithTurns(events: AssemblerEvent[]): void {
+    const speakers = resolveSpeakers(this.pending);
+    const last = speakers[speakers.length - 1];
+    const first = speakers.find((x) => x !== undefined);
+    if (last !== undefined && first !== undefined && last !== first) {
+      let runStart = speakers.length - 1;
+      while (runStart > 0 && speakers[runStart - 1] === last) runStart--;
+      if (runStart > 0 && this.isTurnAt(runStart) && joinText(this.pending.slice(runStart)).match(LETTERS_OR_DIGITS)) {
+        this.closeSegment(events, runStart);
+      }
+    }
+    this.closeSegment(events);
+  }
+
+  /** True if pending[index] starts a new word at least `turnGapMs` after the previous timed token ended. */
+  private isTurnAt(index: number): boolean {
+    const token = this.pending[index];
+    if (!token || !/^\s/u.test(token.text) || typeof token.start_ms !== 'number') return false;
+    const before = lastDefined(this.pending.slice(0, index), 'end_ms');
+    return before !== undefined && token.start_ms - before >= this.turnGapMs;
   }
 
   /** Close the first `count` pending tokens (default: all) as a final segment. */

@@ -55,6 +55,10 @@ export interface SonioxStartMessage {
   enable_language_identification: true;
   enable_endpoint_detection: true;
   max_endpoint_delay_ms: number;
+  /** Only present when configured (STT_ENDPOINT_SENSITIVITY); the key is absent otherwise. */
+  endpoint_sensitivity?: number;
+  /** Only present when configured (STT_ENDPOINT_LATENCY_LEVEL); the key is absent otherwise. */
+  endpoint_latency_adjustment_level?: number;
   /** Only present when diarization is requested (the key is absent otherwise). */
   enable_speaker_diarization?: true;
   client_reference_id?: string;
@@ -66,6 +70,10 @@ export interface BuildStartMessageInput {
   model: string;
   languageHints: readonly string[];
   maxEndpointDelayMs: number;
+  /** Soniox `endpoint_sensitivity`, -1..1 (higher = endpoints sooner and more often). Absent = provider default. */
+  endpointSensitivity?: number | undefined;
+  /** Soniox `endpoint_latency_adjustment_level`, 0..3 (higher = endpoints sooner). Absent = provider default. */
+  endpointLatencyLevel?: number | undefined;
   clientReferenceId?: string | undefined;
   diarization?: boolean | undefined;
   /** Glossary terms for recognition. Capped by {@link capContextTerms}. */
@@ -104,6 +112,8 @@ export function buildStartMessage(input: BuildStartMessageInput): SonioxStartMes
     enable_endpoint_detection: true,
     max_endpoint_delay_ms: input.maxEndpointDelayMs,
   };
+  if (input.endpointSensitivity !== undefined) message.endpoint_sensitivity = input.endpointSensitivity;
+  if (input.endpointLatencyLevel !== undefined) message.endpoint_latency_adjustment_level = input.endpointLatencyLevel;
   if (input.diarization === true) message.enable_speaker_diarization = true;
   const terms = input.terms ? capContextTerms(input.terms) : [];
   if (terms.length > 0) message.context = { terms };
