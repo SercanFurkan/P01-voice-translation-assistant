@@ -523,6 +523,32 @@ One line per change; evidence and the open provider-side issues are in the speec
   reference list only `enable_speaker_diarization`). Mid-utterance manual `finalize` to cut latency is not used: the
   docs say to finalize only after ≈ 200 ms of silence and that it "can significantly reduce diarization accuracy".
 
+### 7.7 Post-meeting speaker pass with Soniox async (2026-12-17, user-approved)
+- **Why.** The first real test showed real-time diarization undercounting (6 → 4) and mixing voices. Soniox states
+  that real-time attribution is less accurate than async and that endpointing (which our ≤ 3 s budget needs) lowers it
+  further (§7.1). The notes are produced after the meeting, so they can wait for a second, better attribution of the
+  whole recording without touching live latency. No number-of-speakers option exists to tune instead (§7.6).
+- **What.** At "End meeting" the session audio goes to `stt-async-v6` with `enable_speaker_diarization`; segments are
+  re-attributed by time overlap before the final notes are generated (ARCHITECTURE §17.13). Live speaker ids are
+  reused one to one so manual names survive; any failure or timeout keeps the live attribution.
+- **Cost.** Async is **$0.10 per audio hour**, diarization included ([pricing](https://soniox.com/pricing), checked
+  2026-12-17). A 1-hour meeting: live $0.12 + pass $0.10 → STT ≈ $0.22 (meeting total ≈ $0.39 → ≈ $0.49). Recorded in
+  the usage ledger as cost only (`stt-async-v6` in `prices.ts`); free in mock mode (no pass).
+- **Privacy.** Audio is now kept **temporarily**: a local temp file (`DATA_DIR/tmp-audio`, 0600, never served or
+  committed) deleted when the pass ends, plus the uploaded copy at Soniox, deleted by us right after (Soniox otherwise
+  removes files after 30 days). `POST_DIARIZATION=false` keeps no audio at all. The consent notice was updated to say
+  so (new version, old one still accepted).
+- **Limits.** File ≤ 300 min (Soniox); we cap at `POST_DIARIZATION_MAX_MINUTES` = 180. Upload is raw 16-bit PCM in a
+  WAV container (≈ 115 MB per hour); compressing (FLAC/Opus) would need a dependency and is left for later.
+- **No new dependency** (Node `fetch`, `FormData`, `fs.openAsBlob`).
+- Sources: [async transcription](https://docs.soniox.com/stt/async/async-transcription) ·
+  [create transcription](https://docs.soniox.com/api-reference/stt/transcriptions/create_transcription) ·
+  [upload file](https://docs.soniox.com/api-reference/stt/files/upload_file) ·
+  [get transcript](https://docs.soniox.com/api-reference/stt/transcriptions/get_transcription_transcript) ·
+  [delete file](https://docs.soniox.com/api-reference/stt/files/delete_file) ·
+  [limits](https://docs.soniox.com/stt/async/limits-and-quotas) · [models](https://docs.soniox.com/stt/models) ·
+  [pricing](https://soniox.com/pricing).
+
 ---
 
 ## 8. Meetings on the database (issue #6) — status: **designed 2026-12-04**

@@ -505,3 +505,32 @@ describe('merge and the local-user flag', () => {
     expect(list.filter((s) => s.isLocalUser)).toHaveLength(1);
   });
 });
+
+describe('post-meeting speaker pass helpers (ARCHITECTURE §17.13)', () => {
+  it('allocateSpeaker: next ordinal, diarization, revision +1, cap respected', () => {
+    const reg = withSpeakers(2);
+    const rev = reg.revision;
+    expect(reg.allocateSpeaker()).toMatchObject({ id: 'spk-3', ordinal: 3, label: 'Speaker 3', origin: 'diarization', displayName: null });
+    expect(reg.revision).toBe(rev + 1);
+    const capped = new SpeakerRegistry({ maxSpeakers: 1, log: silentLogger });
+    expect(capped.allocateSpeaker()).not.toBeNull();
+    expect(capped.allocateSpeaker()).toBeNull();
+  });
+
+  it('clearSelfIntroNames drops only self-introduction names', () => {
+    const reg = withSpeakers(3);
+    reg.selfIntroName('spk-1', 'Rita');
+    reg.rename('spk-2', 'Boss');
+    reg.autoName('spk-3', 'Ayşe', 'platform');
+    const rev = reg.revision;
+    expect(reg.clearSelfIntroNames()).toBe(true);
+    expect(reg.revision).toBe(rev + 1);
+    expect(reg.list().map((s) => [s.displayName, s.origin, s.nameSource])).toEqual([
+      [null, 'diarization', undefined],
+      ['Boss', 'manual', undefined],
+      ['Ayşe', 'platform', undefined],
+    ]);
+    expect(reg.clearSelfIntroNames()).toBe(false);
+    expect(reg.revision).toBe(rev + 1);
+  });
+});

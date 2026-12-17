@@ -469,7 +469,7 @@ data/sessions/<sessionId>/
 ```
 → v2: `summary.json`/`summary.md` are no longer written; `notes.json`/`notes.md` replace them, and old files are read-only (§12.7).
 → v3: `speakers.json` (atomic write) and an optional `speakerId` in segment events (§17.5); folders without it load unchanged.
-Audio is **never** stored. No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
+Audio is **never** stored (→ §17.13: with the post-meeting speaker pass the session PCM is kept in `DATA_DIR/tmp-audio/` until the pass is over, then deleted). No database. A past-meetings list (post-MVP) can scan `data/sessions/*/session.json`.
 → #6 (§20): with `STORAGE_BACKEND=db` (default) meetings are stored in SQLite and nothing is written here; existing
 folders are imported once (read only) and removed only when the meeting is deleted. This layout stays for `files` mode (one release).
 
@@ -1558,7 +1558,7 @@ routes) is now available, see §17; wiring the name mapper and the `meeting.*` m
 
 ### 16.1 Recording notice and consent (phase C, done)
 
-- Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-02.1`), Turkish and English; other
+- Notice text: `backend/src/consent/notices.ts`, version `NOTICE_VERSION` (`2026-12-17.1`; `2026-12-02.1` still accepted, its "no audio is kept" sentence became untrue with §17.13), Turkish and English; other
   languages fall back to English. `GET /api/consent/notice?lang=<code>` → `{version, language, text}`. A text change is
   a new version; `ACCEPTED_NOTICE_VERSIONS` lists the versions still accepted. Legal review of the wording is pending.
 - Extension: before Start, the side panel shows the notice, a **"Bildirimi panoya kopyala"** button (clipboard only, no
@@ -2249,6 +2249,84 @@ inside `NotesRequest`/`LiveNotesRequest`; neither package logs them at `info`.
   `"Rita / Sue Carpenter"` (max two names, 60 characters); the same name again is a no-op. A manual rename or a reset
   clears `nameSource`.
 - Names are never logged at info. Not used: `name-mapper.ts` (LLM-free rule is simpler and instant).
+
+### 17.13 Post-meeting speaker pass (re-diarization at "End meeting", 2026-12-17)
+Why: real-time diarization undercounts and mixes speakers (first real test: 6 people → 4 labels, "Rita" and "Sue
+Carpenter" on one label). Soniox file (async) transcription diarizes with the whole recording as context and is more
+accurate; the end-of-meeting notes (who decided what, who owns which task) are the product's main value. DECISIONS §7.7.
+
+**Switch.** `POST_DIARIZATION` (default = `DIARIZATION`; `false` disables everything incl. audio retention). The pass
+runs only when the session's effective `config.diarization` is true **and** `SpeechServices.postDiarizer` exists,
+which `createSpeechServices` sets only with a real `SONIOX_API_KEY` and `MOCK_MODE` off. Mock mode keeps no audio.
+A v3 per-session diarization override alone does not enable it unless `POST_DIARIZATION=true`.
+
+**Audio retention** (`backend/src/session/audio-retention.ts`).
+- `Session.writeAudio` appends every accepted PCM frame (the same bytes, in the same order, that the `SttSupervisor`
+  buffers) to `DATA_DIR/tmp-audio/<sessionId>.pcm` (mode 0600, raw s16le 16 kHz mono). The session timeline *is*
+  this byte stream (§9.2: stream offsets and replays are positions in the received audio; a reconnect gap is audio
+  received while no stream was open, still in the file; a detached client sends nothing). So file offset / 32 =
+  session ms and async token times map to segments without a table. A failed write ends the recording (the file is
+  deleted, the pass is skipped) instead of leaving a hole.
+- Cap `POST_DIARIZATION_MAX_MINUTES` (180, ≤ 300 = Soniox file limit): past it the file is deleted at once and the
+  live speakers stay.
+- Deleted: after the provider call settled (success, error, or timeout + the provider's own cleanup), when the meeting
+  ends without a pass (empty meeting, server shutdown), on `dispose` (meeting deleted, start failed, eviction), and
+  when the first stream falls back to no diarization. Startup + every 6 h: `.pcm` files older than 24 h are swept
+  (younger ones may belong to another process on the same `DATA_DIR`). Never served over HTTP; `DATA_DIR` is gitignored.
+
+**Flow** (`Session.doEnd` → `runSpeakerPass`).
+1. Drain as before (§9.3). `notes.prepareEnd()` → variants `pending`; if the pass runs, `NotesInfo.speakerPass =
+   'running'` (in memory only, never persisted) and `session.ended` carries it.
+2. In the background: close the file, call `postDiarizer.diarize({audioPath, audioMs, languageHints (same as live),
+   clientReferenceId: sessionId}, {signal})`. Limit = `POST_DIARIZATION_TIMEOUT_MS` (90 s) + ½ × audio length (upload of
+   ≈ 115 MB per hour + provider time). On timeout the call is aborted and the session moves on immediately.
+3. On success: async cost recorded (`UsageMeter.addPostStt(model, ms)`: cost only, audio minutes were counted live),
+   then the re-attribution below is applied synchronously; then (all paths) `notes.status` without `speakerPass` (after
+   the persist that re-renders the transcripts), then the final notes start as before (`notes.ready` …).
+4. Any error/timeout: warn log (code only), live attribution kept, notes start. `/api/metrics`
+   `stt.postDiarization {okTotal, failedTotal, skippedTotal}`.
+
+**Soniox async (speech, `speech/src/stt/soniox/async-diarizer.ts`, checked 2026-12-17).** Base
+`https://api.soniox.com` (`SONIOX_API_URL`), header `Authorization: Bearer <key>`, model `stt-async-v6`
+(`SONIOX_ASYNC_MODEL`). `POST /v1/files` (multipart `file` = 44-byte WAV header + the PCM file streamed from disk,
+`client_reference_id`) → `POST /v1/transcriptions {model, file_id, enable_speaker_diarization: true, language_hints,
+client_reference_id}` → poll `GET /v1/transcriptions/{id}` every 2 s until `completed` (`error` → `STT_BAD_REQUEST`)
+→ `GET /v1/transcriptions/{id}/transcript` (tokens; only `start_ms`, `end_ms`, `speaker` are kept, text is dropped) →
+`DELETE /v1/transcriptions/{id}` and `DELETE /v1/files/{id}` in every path (best effort; Soniox deletes leftovers after
+30 days). HTTP errors map like the live API (401/403 auth, 402 quota, 429 rate limit, 400 bad request, 5xx/network →
+`STT_UNAVAILABLE`); messages are sanitized.
+
+**Re-attribution** (`backend/src/speakers/reattribute.ts`, pure; applied by `Session.applyReattribution`).
+- A provider label is a cluster only with ≥ 1500 ms of token audio (the live `MIN_SPEAKER_AUDIO_MS` rule) and only if
+  it owns at least one segment.
+- Eligible segments: no speaker, or a speaker whose root is not a channel speaker. Channel speakers (`origin:
+  'channel'`, "Me"/"Others") and their segments are never touched.
+- Segment → the cluster with the most token audio inside `[startMs, endMs]` (ties: first heard). No labelled audio →
+  the segment keeps its speaker.
+- Clusters reuse live **root** speakers one to one, greedily by overlap (largest first; ties: lower ordinal, earlier
+  cluster): the live id and its manual/platform name go to the cluster that best covers that speaker's audio. Other
+  clusters get new speakers (next ordinals, first-heard order, same cap). A live root without a partner is **merged**
+  into the speaker of its best cluster (registry merge rules: an unnamed target adopts a manual name; old ids keep
+  resolving; no empty speakers).
+- Order of changes: self-introduction names are cleared (`clearSelfIntroNames`), clusters allocated, merges, segment
+  `speakerId`s set (only where the root changes), self-introductions detected again over all segments in index order
+  (§17.12 rules, `AUTO_SPEAKER_NAMES`). Segment text, ids and translations are never changed.
+- Then, in one synchronous block: `speakers.json` write + `speakers.update`, each changed segment upserted (file and DB
+  stores, like the backfill) and re-sent as `transcript.final` with `v3Only` (v2 never sees it). The notes status commit
+  that follows re-renders `transcript.md/.txt`. Ended-meeting views (`GET /api/sessions/:id/segments`, `/speakers`) see
+  the result.
+
+**Ordering for a v3 client:** `session.ended {notes.speakerPass: 'running'}` → (`speakers.update` → `transcript.final`*)
+→ `notes.status` (no `speakerPass`) → `notes.ready` → `notes.status`. UI: while `notes.speakerPass === 'running'` show
+"Konuşmacılar düzeltiliyor…". v2 projection rebuilds `NotesInfo` by whitelist, so v2 clients see exactly the old flow.
+
+**Interplay.** `POST /notes` during the pass answers "already pending" (the primary is pending). A rename during the
+pass is kept (ids are reused). Eviction waits (notes busy). Server shutdown: a running pass is aborted on dispose, the
+audio deleted, no notes started (as for any shutdown). `GET /api/config` is unchanged.
+
+**Privacy.** The audio leaves the server only to Soniox for this one transcription and is deleted there right after;
+locally it lives only until the pass ends. The consent notice says so (version `2026-12-17.1`, §16.1). Logs: counts,
+ids and codes only.
 
 ## 18. OAuth integrations and destination exports: Notion, Google Docs (issue #8)
 

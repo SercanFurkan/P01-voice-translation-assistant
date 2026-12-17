@@ -12,6 +12,11 @@ const DAY_MS = 86_400_000;
 export interface UsageMeter {
   /** Every binary frame written to the STT (Session.writeAudio). */
   addAudioMs(ms: number): void;
+  /**
+   * Post-meeting speaker pass (ARCHITECTURE §17.13): the file transcription of `ms` of audio with `model`. Adds cost
+   * only; the audio minutes (limits, dashboards) were already counted live.
+   */
+  addPostStt(model: string, ms: number): void;
   /** usage null: the estimate is used and the row is flagged translation_estimated. */
   addTranslation(model: string, usage: NotesUsage | null, estimate: NotesUsage): void;
   /** usage null: `estimate` (when given) is used and the row is flagged estimated; without it the call counts 0 tokens. */
@@ -118,6 +123,7 @@ export class UsageLedger {
     };
     const meter: UsageMeter = {
       addAudioMs: (ms) => this.addAudio(state, ms),
+      addPostStt: (model, ms) => this.addPostStt(state, model, ms),
       addTranslation: (model, usage, estimate) => this.addTranslation(state, model, usage, estimate),
       addNotes: (kind, model, usage, estimate) => this.addNotes(state, kind, model, usage, estimate),
       totals: () => ({ sttAudioMs: state.totalAudioMs, translationTokens: state.totalTokens, costUsd: state.totalMicro / 1e6 }),
@@ -301,6 +307,12 @@ export class UsageLedger {
     state.totalAudioMs += ms;
     const rate = this.opts.mock.stt ? 0 : this.sttPrice(state.sttModel);
     this.addCost(state, (ms * rate) / 3.6);
+  }
+
+  private addPostStt(state: MeterState, model: string, ms: number): void {
+    if (!(ms > 0)) return;
+    this.rollDay();
+    this.addCost(state, this.opts.mock.stt ? 0 : (ms * this.sttPrice(model)) / 3.6);
   }
 
   private addTranslation(state: MeterState, model: string, usage: NotesUsage | null, estimate: NotesUsage): void {

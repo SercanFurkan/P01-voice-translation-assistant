@@ -66,6 +66,15 @@ export interface AppConfig {
   diarization: boolean;
   /** AUTO_SPEAKER_NAMES: name speakers from their own introductions (needs diarization; ARCHITECTURE §17.12). Default true. */
   autoSpeakerNames: boolean;
+  /**
+   * POST_DIARIZATION (ARCHITECTURE §17.13): keep the session audio in a temp file and correct the speakers from the
+   * whole recording when the meeting ends. Default = DIARIZATION; false also disables the audio retention.
+   */
+  postDiarization: boolean;
+  /** POST_DIARIZATION_TIMEOUT_MS: base wait for the speaker pass; the limit is this + half the audio length. Default 90 s. */
+  postDiarizationTimeoutMs: number;
+  /** POST_DIARIZATION_MAX_MINUTES: longer recordings skip the pass (live speakers stay). Default 180. */
+  postDiarizationMaxMinutes: number;
   logLevel: LogLevel;
   mockMode: boolean;
   /** DATABASE_PATH: SQLite file of the user store. Default `<DATA_DIR>/minuvo.db`; `:memory:` for tests. */
@@ -332,6 +341,7 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
   if ((LOG_LEVELS as readonly string[]).includes(rawLevel)) logLevel = rawLevel as LogLevel;
   else problems.push('LOG_LEVEL must be one of debug|info|warn|error');
 
+  const diarization = bool('DIARIZATION', false);
   const dataDirRaw = blank(env.DATA_DIR) ? './data' : env.DATA_DIR!.trim();
   const dataDir = isAbsolute(dataDirRaw) ? dataDirRaw : resolve(root, dataDirRaw);
 
@@ -407,8 +417,11 @@ export function parseConfig(env: Env, opts: { projectRoot?: string } = {}): AppC
     pdfRenderTimeoutMs: int('PDF_RENDER_TIMEOUT_MS', 20_000, 1000, 120_000),
     pdfChromiumPath: blank(env.PDF_CHROMIUM_PATH) ? null : env.PDF_CHROMIUM_PATH!.trim(),
     pdfChromiumSandbox: bool('PDF_CHROMIUM_SANDBOX', true),
-    diarization: bool('DIARIZATION', false),
+    diarization,
     autoSpeakerNames: bool('AUTO_SPEAKER_NAMES', true),
+    postDiarization: bool('POST_DIARIZATION', diarization),
+    postDiarizationTimeoutMs: int('POST_DIARIZATION_TIMEOUT_MS', 90_000, 1000, 3_600_000),
+    postDiarizationMaxMinutes: int('POST_DIARIZATION_MAX_MINUTES', 180, 1, 300),
     logLevel,
     mockMode: bool('MOCK_MODE', false),
     databasePath: blank(env.DATABASE_PATH)

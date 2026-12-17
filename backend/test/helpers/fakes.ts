@@ -210,6 +210,10 @@ export async function openHarness(
     glossary?: Glossary;
     /** Bookmark service with a test clock (ARCHITECTURE §22.4). Default: an in-memory one with the real clock. */
     bookmarks?: BookmarkService;
+    /** Post-meeting speaker pass (ARCHITECTURE §17.13); absent like in mock mode. */
+    postDiarizer?: SpeechServices['postDiarizer'];
+    usage?: SessionDeps['usage'];
+    metrics?: SessionDeps['metrics'];
   } = {},
 ): Promise<Harness> {
   const stt = opts.stt ?? new FakeStt();
@@ -217,11 +221,11 @@ export async function openHarness(
   const notes = opts.notes ?? new FakeNotesGenerator();
   const liveNotes = opts.liveNotes ?? new FakeLiveNotes();
   const notesTranslator = opts.notesTranslator ?? new FakeNotesTranslator();
-  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES });
+  const services: SpeechServices = createFakeServices({ stt, translator: opts.translator ?? translator, notes, liveNotes, notesTranslator, modes: FAKE_MODES, ...(opts.postDiarizer ? { postDiarizer: opts.postDiarizer } : {}) });
   const config = parseConfig({ DATA_DIR: makeTmpDir('p01-data-'), ...(opts.env ?? {}) });
   const store = new FileSessionStore(config.dataDir, opts.log ?? silentLogger);
   const glossaries = new Map<string, Glossary>(opts.glossary ? [[opts.glossary.id, opts.glossary]] : []);
-  const deps: SessionDeps = { ...(opts.bookmarks ? { bookmarks: opts.bookmarks } : {}), glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}) };
+  const deps: SessionDeps = { ...(opts.bookmarks ? { bookmarks: opts.bookmarks } : {}), glossaries: { get: (id) => glossaries.get(id) ?? null }, config, services, log: opts.log ?? silentLogger, store, ...(opts.timeouts ? { timeouts: opts.timeouts } : {}), ...(opts.supervisor ? { supervisor: opts.supervisor } : {}), ...(opts.liveNotesClock ? { liveNotesClock: opts.liveNotesClock } : {}), ...(opts.usage ? { usage: opts.usage } : {}), ...(opts.metrics ? { metrics: opts.metrics } : {}) };
   const sink = new CapturingSink();
   const session = new Session(
     { sourceLanguage: 'tr', targetLanguage: 'en', audioSources: ['mic'], ...(opts.glossary ? { glossaryId: opts.glossary.id } : {}), ...(opts.notesLanguages ? { notesLanguages: opts.notesLanguages } : {}), ...opts.config },

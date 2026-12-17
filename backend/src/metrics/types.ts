@@ -12,4 +12,6 @@ export interface MetricsSink {
   pipeline(ms: number): void; sttReconnect(): void; sttDown(): void;
   translation(ok: boolean): void; notesCall(kind: 'live' | 'final' | 'translation', ok: boolean): void;
   error(code: ErrorCode): void; http(status: number): void;
+  /** Outcome of one post-meeting speaker pass (ARCHITECTURE §17.13). Optional so test sinks need not implement it. */
+  postDiarization?(outcome: 'ok' | 'failed' | 'skipped'): void;
 }

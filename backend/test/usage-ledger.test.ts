@@ -55,6 +55,20 @@ describe('UsageLedger', () => {
     expect(one(db, 'SELECT * FROM usage_global_days')).toMatchObject({ day: '2026-12-04', stt_audio_ms: 3_600_000, cost_micro_usd: 123_215, sessions: 1 });
   });
 
+  it('post-meeting speaker pass: async price per hour, cost only (no audio minutes), free in mock mode', () => {
+    const { db, ledger } = setup();
+    const m = ledger.meter('s1', 'u1', T0, true);
+    m.addPostStt('stt-async-v6', 3_600_000); // one hour of async audio = $0.10
+    m.addPostStt('stt-async-v6', 0);
+    ledger.flush();
+    expect(one(db, "SELECT * FROM usage_sessions WHERE session_id = 's1'")).toMatchObject({ stt_audio_ms: 0, cost_micro_usd: 100_000 });
+    expect(one(db, "SELECT * FROM usage_user_days WHERE user_id = 'u1'")).toMatchObject({ stt_audio_ms: 0, cost_micro_usd: 100_000 });
+    const mock = setup({ mock: true });
+    mock.ledger.meter('s2', 'u1', T0, true).addPostStt('stt-async-v6', 3_600_000);
+    mock.ledger.flush();
+    expect(one(mock.db, "SELECT * FROM usage_sessions WHERE session_id = 's2'").cost_micro_usd).toBe(0);
+  });
+
   it('adds deltas across flushes and counts the session once', () => {
     const { db, ledger } = setup();
     const m = ledger.meter('s1', 'u1', T0, true);

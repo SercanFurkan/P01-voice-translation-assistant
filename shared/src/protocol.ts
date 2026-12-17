@@ -543,6 +543,12 @@ export interface NotesVariantState {
 export interface NotesInfo {
   /** Same order as SessionConfig.notesLanguages; variants[0] = primary. */
   variants: NotesVariantState[];
+  /**
+   * v3 only (ARCHITECTURE §17.13): present while the post-meeting speaker pass runs (speakers are being corrected
+   * from the whole recording); the final notes start after it. Never persisted; v2 connections never see it.
+   * Absent = no pass running.
+   */
+  speakerPass?: 'running';
 }
 
 export type ServiceMode = 'real' | 'mock';
@@ -1102,7 +1108,12 @@ export interface MetricsResponse {
   };
   /** Over the last PIPELINE_SAMPLE_WINDOW translation.final messages of all sessions. Null without samples. */
   pipelineMs: { p50: number | null; p95: number | null; samples: number; window: number };
-  stt: { reconnectsTotal: number; downTotal: number };
+  stt: {
+    reconnectsTotal: number;
+    downTotal: number;
+    /** Post-meeting speaker passes (ARCHITECTURE §17.13) by outcome since start. Absent on older servers. */
+    postDiarization?: { okTotal: number; failedTotal: number; skippedTotal: number };
+  };
   translation: { doneTotal: number; failedTotal: number };
   notes: { callsTotal: { live: number; final: number; translation: number }; failedTotal: number };
   /** Error codes sent to clients (WS `error`, translation.failed, notes failures). */
@@ -1657,6 +1668,49 @@ export interface NotesTranslator {
 
 /* ---- Factory (exported by the speech package) ---- */
 
+/* ---- Post-meeting speaker pass (ARCHITECTURE §17.13) ---- */
+
+export interface PostDiarizationRequest {
+  /**
+   * Absolute path of the session audio kept for this pass: raw PCM in AUDIO_FORMAT (16 kHz, mono, s16le), no header.
+   * Byte 0 is session-timeline ms 0 (32 bytes per ms), so token times are session ms without any mapping.
+   */
+  audioPath: string;
+  /** Length of that audio in ms (file size / 32). */
+  audioMs: number;
+  /** Same hints as the live stream. */
+  languageHints: LanguageCode[];
+  /** Shown in the provider's usage logs (the session id). */
+  clientReferenceId?: string;
+}
+
+/** One provider token with a speaker label (text is not passed on: only times and labels are needed). */
+export interface PostDiarizationToken {
+  startMs: number;
+  endMs: number;
+  /** Raw provider label ("1", "2", ...), scoped to this one transcription. */
+  speaker: string;
+}
+
+export interface PostDiarizationResult {
+  /** Labelled tokens in time order. */
+  tokens: PostDiarizationToken[];
+  /** Audio length the provider reports (billing), or null when it reports none. */
+  audioMs: number | null;
+}
+
+/**
+ * Speaker labels for a whole recording (file transcription with diarization). The implementation uploads the
+ * audio, waits for the result and deletes everything it created at the provider, also on failure or abort.
+ * Rejects with ProviderError: STT_AUTH_FAILED | STT_QUOTA_EXCEEDED | STT_RATE_LIMITED | STT_BAD_REQUEST |
+ * STT_UNAVAILABLE | STT_STREAM_DROPPED (aborted: rejects with the signal's reason or an AbortError).
+ */
+export interface PostDiarizer {
+  readonly provider: string;
+  readonly model: string;
+  diarize(request: PostDiarizationRequest, options?: { signal?: AbortSignal }): Promise<PostDiarizationResult>;
+}
+
 export interface SpeechServices {
   stt: SttProvider;
   translator: Translator;
@@ -1664,6 +1718,8 @@ export interface SpeechServices {
   liveNotes: LiveNotesUpdater;
   notesTranslator: NotesTranslator;
   modes: ServiceModes;
+  /** Present only with a real speech key (never in mock mode): the post-meeting speaker pass (§17.13). */
+  postDiarizer?: PostDiarizer;
 }
 
 /**

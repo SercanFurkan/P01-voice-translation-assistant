@@ -18,7 +18,8 @@ export interface UsagePrices {
 }
 
 export const DEFAULT_PRICES: UsagePrices = {
-  sttUsdPerHour: { 'stt-rt-v6': 0.12 },
+  // Async (file) price for the post-meeting speaker pass (ARCHITECTURE §17.13): soniox.com/pricing, checked 2026-12-17.
+  sttUsdPerHour: { 'stt-rt-v6': 0.12, 'stt-async-v6': 0.1 },
   llm: {
     'claude-haiku-5-5': { inUsdPerMTok: 0.1, outUsdPerMTok: 0.5 },
     'claude-sonnet-5-5': { inUsdPerMTok: 2, outUsdPerMTok: 10 },

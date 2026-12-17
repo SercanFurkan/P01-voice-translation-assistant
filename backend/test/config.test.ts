@@ -68,6 +68,21 @@ describe('parseConfig', () => {
     }
   });
 
+  it('parses POST_DIARIZATION (default = DIARIZATION) and its limits (ARCHITECTURE §17.13)', () => {
+    expect(parseConfig({}).postDiarization).toBe(false);
+    expect(parseConfig({ DIARIZATION: 'true' }).postDiarization).toBe(true);
+    expect(parseConfig({ DIARIZATION: 'true', POST_DIARIZATION: 'false' }).postDiarization).toBe(false);
+    expect(parseConfig({ POST_DIARIZATION: 'true' }).postDiarization).toBe(true);
+    expect(parseConfig({}).postDiarizationTimeoutMs).toBe(90_000);
+    expect(parseConfig({}).postDiarizationMaxMinutes).toBe(180);
+    expect(parseConfig({ POST_DIARIZATION_TIMEOUT_MS: '5000', POST_DIARIZATION_MAX_MINUTES: '60' })).toMatchObject({
+      postDiarizationTimeoutMs: 5000,
+      postDiarizationMaxMinutes: 60,
+    });
+    expect(() => parseConfig({ POST_DIARIZATION: 'maybe' })).toThrow(ConfigError);
+    expect(() => parseConfig({ POST_DIARIZATION_MAX_MINUTES: '301' })).toThrow(ConfigError);
+  });
+
   it('parses DIARIZATION (default false, empty = unset, invalid values are reported)', () => {
     expect(parseConfig({}).diarization).toBe(false);
     expect(parseConfig({ DIARIZATION: '' }).diarization).toBe(false);

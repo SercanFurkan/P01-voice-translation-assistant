@@ -84,6 +84,8 @@ export class NotesCoordinator {
   private published = new Set<LanguageCode>();
   /** `speakersRevision` the current final notes were (or are being) generated from; null = unknown (old sessions). */
   private genRevision: number | null = null;
+  /** The post-meeting speaker pass runs (ARCHITECTURE §17.13); in-memory only. */
+  private speakerPassRunning = false;
 
   constructor(private readonly deps: NotesCoordinatorDeps) {
     this.variants = deps.host.config.notesLanguages.map((language, i) => ({
@@ -114,7 +116,28 @@ export class NotesCoordinator {
     if (!forDisk) {
       for (const v of variants) if (v.status === 'ready' && !this.published.has(v.language)) v.status = 'pending';
     }
-    return { variants };
+    // The speaker pass flag is a live hint only (ARCHITECTURE §17.13): never written to disk.
+    return !forDisk && this.speakerPassRunning ? { variants, speakerPass: 'running' } : { variants };
+  }
+
+  /** True while the post-meeting speaker pass runs (the final notes wait for it). */
+  get speakerPass(): boolean {
+    return this.speakerPassRunning;
+  }
+
+  /** Mark the speaker pass as running (before session.ended is sent, so that message already carries it). */
+  beginSpeakerPass(): void {
+    this.speakerPassRunning = true;
+  }
+
+  /**
+   * The speaker pass is over (applied, failed or timed out): persist (the transcripts are re-rendered with the
+   * current speakers) and announce `notes.status` without the flag. Call {@link start} right after.
+   */
+  endSpeakerPass(): void {
+    if (!this.speakerPassRunning) return;
+    this.speakerPassRunning = false;
+    if (!this.disposed) this.commit();
   }
 
   /** The speakers revision the final notes come from (persisted in notes.json), or null when unknown. */

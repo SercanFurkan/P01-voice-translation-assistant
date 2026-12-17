@@ -173,6 +173,31 @@ export class SpeakerRegistry {
     return this.bindings.get(bindingKey(streamIndex, raw)) ?? null;
   }
 
+  /**
+   * A new diarization speaker without a provider binding (post-meeting speaker pass, ARCHITECTURE §17.13). Same
+   * cap, ordinals and labels as {@link bindFinal}. Null at the cap.
+   */
+  allocateSpeaker(): Speaker | null {
+    const created = this.allocate('diarization', (n) => `Speaker ${n}`);
+    return created ? publicSpeaker(created) : null;
+  }
+
+  /**
+   * Drop every name that came from a self-introduction (they are re-detected after a re-attribution). Manual,
+   * platform and channel names are kept. Returns whether anything changed.
+   */
+  clearSelfIntroNames(): boolean {
+    let changed = false;
+    for (const s of this.speakers.values()) {
+      if (s.nameSource !== 'self-intro') continue;
+      delete s.nameSource;
+      if (s.origin === 'diarization') s.displayName = null;
+      changed = true;
+    }
+    if (changed) this._revision++;
+    return changed;
+  }
+
   /** The synthetic "Me" / "Others" speaker (channel mode, ARCHITECTURE §17.7), created on first use. */
   channelSpeaker(which: 'me' | 'others'): BindResult | null {
     const label = which === 'me' ? 'Me' : 'Others';
