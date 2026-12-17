@@ -2,7 +2,7 @@ import type WebSocket from 'ws';
 import type { ErrorInfo, SttCloseEvent, SttStream, SttStreamHandlers } from '@p01/shared';
 import { SpeechError, toErrorInfo } from '../../errors';
 import { TokenAssembler } from './assembler';
-import type { AssemblerEvent } from './assembler';
+import type { AssemblerEvent, AssemblerOptions } from './assembler';
 import { mapSonioxErrorResponse, sanitizeMessage } from './errors';
 import { FINALIZE_MESSAGE, KEEPALIVE_MESSAGE, isErrorResponse, parseSonioxResponse } from './messages';
 import type { SonioxResponse } from './messages';
@@ -18,6 +18,8 @@ export interface SonioxStreamOptions {
   secrets: readonly string[];
   /** Debug tap for every parsed server message (eval only). Exceptions are swallowed. */
   onRawResponse?: (response: SonioxResponse) => void;
+  /** Assembler settings (e.g. `turnGapMs` from STT_TURN_GAP_MS). Defaults when absent. */
+  assembler?: AssemblerOptions;
 }
 
 /**
@@ -26,7 +28,7 @@ export interface SonioxStreamOptions {
  * `whenReady()` promise rejects instead and no handler is called).
  */
 export class SonioxStream implements SttStream {
-  private readonly assembler = new TokenAssembler();
+  private readonly assembler: TokenAssembler;
   private closed = false;
   private ending = false;
   private lastSendAt = Date.now();
@@ -43,6 +45,7 @@ export class SonioxStream implements SttStream {
     private readonly handlers: SttStreamHandlers,
     private readonly options: SonioxStreamOptions,
   ) {
+    this.assembler = new TokenAssembler(options.assembler);
     ws.on('message', (data, isBinary) => this.onMessage(data, isBinary));
     ws.on('error', (err) => this.fail(errorInfoFromSocket(err, options.secrets)));
     ws.on('close', (code) => this.onSocketClose(code));

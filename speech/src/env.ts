@@ -1,5 +1,6 @@
 import { ERROR_CODES } from '@p01/shared';
 import type { ErrorCode, MockFaults } from '@p01/shared';
+import { DEFAULT_TURN_GAP_MS } from './stt/soniox/assembler';
 
 export type EnvMap = Readonly<Record<string, string | undefined>>;
 export type SummaryEffort = 'low' | 'medium' | 'high';
@@ -16,6 +17,8 @@ export interface SpeechEnv {
   endpointSensitivity: number | undefined;
   /** Soniox `endpoint_latency_adjustment_level` (0..3, STT_ENDPOINT_LATENCY_LEVEL). Undefined = not sent (default 0). */
   endpointLatencyLevel: number | undefined;
+  /** Assembler short-turn pause (STT_TURN_GAP_MS, ARCHITECTURE §17.4). 0 = rule off (old behaviour). */
+  turnGapMs: number;
   anthropicApiKey: string | undefined;
   translationModel: string;
   summaryModel: string;
@@ -145,6 +148,13 @@ function parseNumberIn(value: string | undefined, min: number, max: number, inte
   return n;
 }
 
+/** STT_TURN_GAP_MS: unset/invalid -> default; "0" / "off" / "false" -> 0 (rule disabled); else an integer 100..5000. */
+function parseTurnGap(value: string | undefined): number {
+  const v = str(value)?.toLowerCase();
+  if (v === 'off' || v === 'false' || v === '0') return 0;
+  return parseIntOr(v, DEFAULT_TURN_GAP_MS, 100, 5000);
+}
+
 /** Parse all speech-related environment variables, applying defaults. */
 export function parseSpeechEnv(env: EnvMap): SpeechEnv {
   return {
@@ -156,6 +166,7 @@ export function parseSpeechEnv(env: EnvMap): SpeechEnv {
     maxEndpointDelayMs: parseIntOr(env.STT_MAX_ENDPOINT_DELAY_MS, DEFAULTS.maxEndpointDelayMs, 500, 3000),
     endpointSensitivity: parseNumberIn(env.STT_ENDPOINT_SENSITIVITY, -1, 1, false),
     endpointLatencyLevel: parseNumberIn(env.STT_ENDPOINT_LATENCY_LEVEL, 0, 3, true),
+    turnGapMs: parseTurnGap(env.STT_TURN_GAP_MS),
     anthropicApiKey: str(env.ANTHROPIC_API_KEY),
     translationModel: str(env.ANTHROPIC_TRANSLATION_MODEL) ?? DEFAULTS.translationModel,
     summaryModel: str(env.ANTHROPIC_SUMMARY_MODEL) ?? DEFAULTS.summaryModel,
