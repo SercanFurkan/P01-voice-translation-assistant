@@ -2,15 +2,19 @@
 .SYNOPSIS
   Minuvo: update, build and start the backend (serves the built web app).
 .PARAMETER Port       Backend port (default 8787).
-.PARAMETER NoUpdate   Skip git fetch/pull.
+.PARAMETER Update     Opt-in: git pull --ff-only (clean tree + upstream only). Default: use local code as-is.
+.PARAMETER NoBrowser  Do not open the browser.
 .PARAMETER Foreground Run the server in this window instead of a new one.
 .PARAMETER CheckOnly  Only run the port and .env checks, then exit (used by tests).
+.PARAMETER PlanOnly   Run checks and the code-source step (3), then exit before npm ci/build (used by tests).
 #>
 param(
   [int]$Port = 8787,
-  [switch]$NoUpdate,
+  [switch]$Update,
+  [switch]$NoBrowser,
   [switch]$Foreground,
-  [switch]$CheckOnly
+  [switch]$CheckOnly,
+  [switch]$PlanOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,7 +25,7 @@ function Say([string]$msg) { Write-Host $msg }
 function Fail([string]$msg) { Write-Host "HATA: $msg" -ForegroundColor Red; exit 1 }
 
 # Runs git without letting stderr output turn into a terminating error (PowerShell 5.1).
-function Git {
+function GitCmd {
   $old = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   try { $out = & git @args 2>&1 | ForEach-Object { "$_" } } finally { $ErrorActionPreference = $old }
@@ -49,60 +53,76 @@ function Get-DirHash([string]$dir) {
 Say "[1/6] Port $Port kontrol ediliyor..."
 $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
 if ($listeners.Count -gt 0) {
+  Say "      Port $Port dolu, calisan Minuvo durduruluyor (yeniden baslatma)..."
+  $old = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try { & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'stop.ps1') -Port $Port 2>&1 | ForEach-Object { Write-Host "      $_" } } finally { $ErrorActionPreference = $old }
+  Start-Sleep -Seconds 1
+  $listeners = @(Get-NetTCPConnection -State Listen -LocalPort $Port -ErrorAction SilentlyContinue)
+}
+if ($listeners.Count -gt 0) {
   foreach ($l in $listeners) {
     $p = Get-Process -Id $l.OwningProcess -ErrorAction SilentlyContinue
     $name = if ($p) { $p.ProcessName } else { '?' }
     Say "      Port $Port dolu: PID $($l.OwningProcess) ($name)"
   }
-  Fail "Port $Port zaten kullanimda. Once scripts\stop.cmd calistir."
+  Fail "Port $Port baska bir surec tarafindan kullaniliyor ve Minuvo'ya ait degil; durdurulmadi. Kapat ya da -Port ile baska port sec."
 }
 Say "      Port $Port bos."
 
 # 2. .env check (existence only, never read)
 Say '[2/6] .env kontrol ediliyor...'
-if (-not (Test-Path (Join-Path $root '.env'))) {
+if (-not $PlanOnly -and -not (Test-Path (Join-Path $root '.env'))) {
   Fail ".env bulunamadi. docs\env.example dosyasini kok klasore .env adiyla kopyala, anahtarlari doldur ve tekrar dene."
 }
-Say '      .env var.'
+if (-not $PlanOnly) { Say '      .env var.' }
 
 if ($CheckOnly) { Say 'Kontroller tamam (CheckOnly).'; exit 0 }
 
-# 3. Update
-$lockChanged = $false
-if ($NoUpdate) {
-  Say '[3/6] Guncelleme atlandi (-NoUpdate).'
+# 3. Code source
+$branch = (GitCmd rev-parse --abbrev-ref HEAD) -join ''
+$short = (GitCmd rev-parse --short HEAD) -join ''
+$dirty = (GitCmd status --porcelain --untracked-files=no) -join ''
+if (-not $Update) {
+  Say "[3/6] Yerel kod kullaniliyor (git'ten cekilmedi): $branch $short"
+  if ($dirty) { Say '      Commitlenmemis degisiklikler oldugu gibi dahil.' }
 } else {
-  $branch = (Git rev-parse --abbrev-ref HEAD) -join ''
-  $old = (Git rev-parse --short HEAD) -join ''
-  Say "[3/6] Guncelleme: dal $branch, commit $old"
-  $dirty = (Git status --porcelain --untracked-files=no) -join ''
-  $upstream = (Git rev-parse --abbrev-ref '@{u}') -join ''
+  Say "[3/6] Guncelleme (-Update): dal $branch, commit $short"
+  $null = GitCmd rev-parse --abbrev-ref '@{u}'
   $hasUpstream = ($script:gitExit -eq 0)
   if ($dirty) {
     Say '      Calisma agaci kirli, git pull atlandi (hicbir sey degistirilmedi).'
   } elseif (-not $hasUpstream) {
     Say '      Dalin upstream baglantisi yok, git pull atlandi.'
   } else {
-    $null = Git fetch
+    $null = GitCmd fetch
     if ($script:gitExit -ne 0) { Say '      git fetch basarisiz (cevrimdisi olabilir), pull atlandi.' }
     else {
-      $oldFull = (Git rev-parse HEAD) -join ''
-      $null = Git pull --ff-only
-      if ($script:gitExit -ne 0) { Fail 'git pull --ff-only basarisiz (dal ayrismis olabilir). Elle coz: git status' }
-      $newFull = (Git rev-parse HEAD) -join ''
-      if ($oldFull -eq $newFull) { Say '      Guncel, yeni commit yok.' }
+      $oldFull = (GitCmd rev-parse HEAD) -join ''
+      $null = GitCmd pull --ff-only
+      if ($script:gitExit -ne 0) { Say '      git pull --ff-only yapilamadi (dal ayrismis olabilir); yerel kodla devam.' }
       else {
-        Say '      Yeni commitler:'
-        foreach ($line in (Git log --oneline "$oldFull..$newFull")) { Say "        $line" }
-        $changed = Git diff --name-only $oldFull $newFull
-        if ($changed -contains 'package-lock.json') { $lockChanged = $true }
+        $newFull = (GitCmd rev-parse HEAD) -join ''
+        if ($oldFull -eq $newFull) { Say '      Guncel, yeni commit yok.' }
+        else {
+          Say '      Yeni commitler:'
+          foreach ($line in (GitCmd log --oneline "$oldFull..$newFull")) { Say "        $line" }
+        }
       }
     }
   }
 }
-if ($lockChanged -or -not (Test-Path (Join-Path $root 'node_modules'))) {
+if ($PlanOnly) { Say 'Plan tamam (PlanOnly).'; exit 0 }
+# npm ci only when node_modules is missing or package-lock.json changed since the last install
+$dataDir = Join-Path $root 'data'
+if (-not (Test-Path $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
+$lockHashFile = Join-Path $dataDir '.minuvo-lock.hash'
+$lockHash = (Get-FileHash (Join-Path $root 'package-lock.json') -Algorithm SHA256).Hash
+$lastHash = if (Test-Path $lockHashFile) { (Get-Content $lockHashFile -ErrorAction SilentlyContinue | Select-Object -First 1) } else { '' }
+if (-not (Test-Path (Join-Path $root 'node_modules')) -or $lastHash -ne $lockHash) {
   Say '      Bagimliliklar kuruluyor (npm ci)...'
   if ((Invoke-Npm @('ci')) -ne 0) { Fail 'npm ci basarisiz.' }
+  Set-Content -Path $lockHashFile -Value $lockHash -Encoding ASCII
 }
 
 # 4. Build
@@ -120,8 +140,6 @@ if ($before -ne $after) {
 
 # 5. Start
 Say '[5/6] Sunucu baslatiliyor...'
-$dataDir = Join-Path $root 'data'
-if (-not (Test-Path $dataDir)) { New-Item -ItemType Directory -Path $dataDir | Out-Null }
 $pidFile = Join-Path $dataDir '.minuvo-server.pid'
 $env:PORT = "$Port"
 if ($Foreground) {
@@ -162,5 +180,9 @@ if ($mock.Count -gt 0) {
 }
 Say ''
 Say "  Adres: http://127.0.0.1:$Port"
+if (-not $NoBrowser) {
+  Start-Process "http://127.0.0.1:$Port/app"
+  Say '  Tarayici aciliyor...'
+}
 Say '  Durdurmak icin: scripts\stop.cmd'
 exit 0

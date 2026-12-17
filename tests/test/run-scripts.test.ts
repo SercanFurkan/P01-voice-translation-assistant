@@ -1,24 +1,61 @@
-import { spawnSync } from 'node:child_process';
-import { createServer } from 'node:net';
+import { spawn, spawnSync } from 'node:child_process';
+import type { ChildProcess } from 'node:child_process';
 import { resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 const isWindows = process.platform === 'win32';
-const scriptsDir = resolve(__dirname, '..', '..', 'scripts');
-const START = resolve(scriptsDir, 'start.ps1');
-const STOP = resolve(scriptsDir, 'stop.ps1');
+const repoRoot = resolve(__dirname, '..', '..');
+const START = resolve(repoRoot, 'scripts', 'start.ps1');
+const STOP = resolve(repoRoot, 'scripts', 'stop.ps1');
 /** Ports nothing should listen on during the tests. */
 const FREE_PORT = 58731;
 const FREE_VITE_PORT = 58732;
+const BUSY_PORT = 58733;
 
 function ps(args: string[]) {
   return spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', ...args], {
     encoding: 'utf8',
-    timeout: 60_000,
+    timeout: 90_000,
   });
 }
 
-describe.skipIf(!isWindows)('run scripts (Windows)', { timeout: 60_000 }, () => {
+const children: ChildProcess[] = [];
+afterEach(() => {
+  for (const c of children.splice(0)) {
+    if (c.pid) spawnSync('taskkill.exe', ['/PID', String(c.pid), '/T', '/F']);
+  }
+});
+
+function portListening(port: number): boolean {
+  const r = ps(['-Command', `if (Get-NetTCPConnection -State Listen -LocalPort ${port} -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }`]);
+  return r.status === 0;
+}
+
+async function waitListening(port: number): Promise<void> {
+  for (let i = 0; i < 40; i++) {
+    if (portListening(port)) return;
+    await new Promise((ok) => setTimeout(ok, 300));
+  }
+  throw new Error(`dummy listener never came up on ${port}`);
+}
+
+/** A node listener whose command line contains the repo path, so the scripts treat it as ours. */
+function ourListener(port: number): ChildProcess {
+  const code = `require('net').createServer().listen(${port},'127.0.0.1');setInterval(()=>{},1000)`;
+  const c = spawn(process.execPath, ['-e', code, repoRoot], { stdio: 'ignore' });
+  children.push(c);
+  return c;
+}
+
+/** A non-node (PowerShell) listener: never ours. */
+function foreignListener(port: number): ChildProcess {
+  const code = `$l = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Parse('127.0.0.1'), ${port}); $l.Start(); Start-Sleep -Seconds 120`;
+  const c = spawn('powershell.exe', ['-NoProfile', '-Command', code], { stdio: 'ignore' });
+  children.push(c);
+  return c;
+}
+
+describe.skipIf(!isWindows)('run scripts (Windows)', { timeout: 120_000 }, () => {
   for (const file of [START, STOP]) {
     it(`parses without errors: ${file.split(/[\\/]/).pop()}`, () => {
       const cmd =
@@ -37,19 +74,45 @@ describe.skipIf(!isWindows)('run scripts (Windows)', { timeout: 60_000 }, () => 
     expect(r.stdout).not.toContain('durdurulacak');
   });
 
-  it('start.ps1 -CheckOnly reports a busy port and exits non-zero', async () => {
-    const server = createServer();
-    await new Promise<void>((ok) => server.listen(FREE_PORT, '127.0.0.1', ok));
-    try {
-      const r = await new Promise<ReturnType<typeof ps>>((ok) => {
-        // Run off the event loop's critical path so the dummy listener stays responsive.
-        setImmediate(() => ok(ps(['-File', START, '-CheckOnly', '-Port', String(FREE_PORT)])));
-      });
-      expect(r.status).not.toBe(0);
-      expect(r.stdout).toContain('dolu');
-      expect(r.stdout).toContain('stop.cmd');
-    } finally {
-      await new Promise((ok) => server.close(ok));
-    }
+  it('stop.ps1 stops a listener of this repo (command line contains the repo path)', async () => {
+    ourListener(BUSY_PORT);
+    await waitListening(BUSY_PORT);
+    const r = ps(['-File', STOP, '-Port', String(BUSY_PORT), '-VitePort', String(FREE_VITE_PORT)]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Minuvo durdu');
+    expect(portListening(BUSY_PORT)).toBe(false);
+  });
+
+  it('start.ps1 without -Update uses local code and runs no git network command', () => {
+    const r = ps(['-File', START, '-PlanOnly', '-NoBrowser', '-Port', String(FREE_PORT)]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Yerel kod kullaniliyor');
+    expect(r.stdout).not.toMatch(/Guncelleme|fetch|pull/);
+  });
+
+  it('start.ps1 -Update announces the update step', () => {
+    const r = ps(['-File', START, '-PlanOnly', '-Update', '-NoBrowser', '-Port', String(FREE_PORT)]);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('Guncelleme (-Update)');
+  });
+
+  it('start.ps1 restarts when the busy port belongs to this repo', async () => {
+    ourListener(BUSY_PORT);
+    await waitListening(BUSY_PORT);
+    const r = ps(['-File', START, '-CheckOnly', '-NoBrowser', '-Port', String(BUSY_PORT)]);
+    expect(r.stdout).toContain('durduruluyor');
+    expect(r.stdout).not.toContain('ait degil');
+    expect(portListening(BUSY_PORT)).toBe(false);
+  });
+
+  it('start.ps1 fails when the busy port belongs to a foreign process', async () => {
+    const c = foreignListener(BUSY_PORT);
+    await waitListening(BUSY_PORT);
+    const r = ps(['-File', START, '-CheckOnly', '-NoBrowser', '-Port', String(BUSY_PORT)]);
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('dolu');
+    expect(r.stdout).toContain('ait degil');
+    expect(portListening(BUSY_PORT)).toBe(true);
+    expect(c.exitCode).toBeNull();
   });
 });
