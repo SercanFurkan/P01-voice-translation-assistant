@@ -29,7 +29,7 @@ describe('NotesExports', () => {
     expect((await screen.findByRole('status')).textContent).toContain('Copied. Paste it into a Notion page.');
     expect(writeText).toHaveBeenCalledTimes(1);
     expect(writeText).toHaveBeenCalledWith(buildNotesMarkdown({ notes, segments, date: fixedNow() }));
-    expect(writeText.mock.calls[0]![0]).toContain('- [ ] Ayşe: Duyuruyu hazırla');
+    expect(writeText.mock.calls[0]![0]).toContain('- [ ] **Ayşe**: Duyuruyu hazırla');
   });
 
   it('shows a friendly error when the clipboard is unavailable', async () => {

@@ -315,16 +315,16 @@ describe('notes show the current speaker names', () => {
   it('notes Markdown uses current names for owners, key points and transcript lines', () => {
     const segments = [segment(1, { text: 'Merhaba', speakerId: 'spk-2' }), segment(2, { text: 'Kimse' })];
     const markdown = buildNotesMarkdown({ notes: ownedNotes, segments, speakers: index });
-    expect(markdown).toContain('- [ ] Mehmet: Duyuruyu hazırla (due: cuma)');
-    expect(markdown).toContain('- [ ] Ayşe: Odayı ayır');
-    expect(markdown).toContain('- Lansman takvimde (Mehmet)');
+    expect(markdown).toContain('- [ ] **Mehmet**: Duyuruyu hazırla (due: cuma)');
+    expect(markdown).toContain('- [ ] **Ayşe**: Odayı ayır');
+    expect(markdown).toContain('- Lansman takvimde \u2014 Mehmet');
     expect(markdown).toContain('Mehmet: Merhaba');
     expect(markdown).toMatch(/\*\*00:06\*\* Kimse/);
   });
 
   it('notes Markdown is unchanged without speakers', () => {
     const markdown = buildNotesMarkdown({ notes: ownedNotes, segments: [] });
-    expect(markdown).toContain('- [ ] Speaker 1: Duyuruyu hazırla (due: cuma)');
+    expect(markdown).toContain('- [ ] **Speaker 1**: Duyuruyu hazırla (due: cuma)');
     expect(markdown).toContain('- Lansman takvimde\n');
   });
 });

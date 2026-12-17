@@ -1,4 +1,4 @@
-import type { ErrorInfo, LanguageCode, LanguageInfo, MeetingNotes, NotesVariantState } from '@p01/shared';
+import type { ErrorInfo, LanguageCode, LanguageInfo, MeetingNotes, NotesVariantState, SegmentId, TranscriptSegment } from '@p01/shared';
 import { Button } from '../../components/Button';
 import { Icon } from '../../components/Icon';
 import { copy } from '../../copy/copy';
@@ -17,6 +17,9 @@ export interface NotesColumnProps {
   /** Live draft of the meeting: shown while the final notes are pending and when they failed. */
   liveNotes: MeetingNotes | null;
   languages?: readonly LanguageInfo[];
+  /** Transcript, for speaker chips on note items. */
+  segments?: readonly TranscriptSegment[];
+  onJumpToSegment?(id: SegmentId): void;
   onRegenerate(): void;
   onRetryLanguage(language: LanguageCode): void;
 }
@@ -68,14 +71,14 @@ function Failure({
   );
 }
 
-function Draft({ notes }: { notes: MeetingNotes }) {
+function Draft({ notes, segments, onJumpToSegment }: Pick<NotesColumnProps, 'segments' | 'onJumpToSegment'> & { notes: MeetingNotes }) {
   return (
     <div className="ndraft">
       <p className="ndraft__label">
         <span className="ndraft__tag">{copy.transcript.interim}</span>
         {copy.notes.draftTitle}
       </p>
-      <NotesDocument notes={notes} />
+      <NotesDocument notes={notes} segments={segments} onJumpToSegment={onJumpToSegment} />
     </div>
   );
 }
@@ -89,6 +92,8 @@ export function NotesColumn({
   primary,
   liveNotes,
   languages,
+  segments,
+  onJumpToSegment,
   onRegenerate,
   onRetryLanguage,
 }: NotesColumnProps) {
@@ -97,7 +102,7 @@ export function NotesColumn({
   if (notes && variant?.status === 'ready') {
     return (
       <>
-        <NotesDocument notes={notes} />
+        <NotesDocument notes={notes} segments={segments} onJumpToSegment={onJumpToSegment} />
         {notes.model === 'mock' ? <p className="nhint">{copy.notes.mock}</p> : null}
       </>
     );
@@ -115,7 +120,7 @@ export function NotesColumn({
         {isPrimary && liveNotes ? (
           <>
             <p className="nhint">{copy.notes.draftFallback}</p>
-            <Draft notes={liveNotes} />
+            <Draft notes={liveNotes} segments={segments} onJumpToSegment={onJumpToSegment} />
           </>
         ) : null}
       </>
@@ -156,7 +161,7 @@ export function NotesColumn({
             <strong>{copy.notes.pending}</strong> {copy.notes.draftHint}
           </span>
         </p>
-        <Draft notes={liveNotes} />
+        <Draft notes={liveNotes} segments={segments} onJumpToSegment={onJumpToSegment} />
       </>
     );
   }

@@ -1,6 +1,7 @@
 import type { MeetingNotes, TranscriptSegment } from '@p01/shared';
 import { formatClock } from '../../state/session-store';
-import { ownerLabel, speakerNames, type SpeakerIndex } from '../../speakers/speaker-index';
+import { ownerLabel, type SpeakerIndex } from '../../speakers/speaker-index';
+import { attributeItem, attributionText, segmentLookup, type SegmentLookup } from './notes-attribution';
 import { readKeywords } from './PrintNotes';
 
 export interface NotesMarkdownInput {
@@ -40,16 +41,28 @@ export function notesFilename(date: Date): string {
   return `minuvo-notes-${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}.md`;
 }
 
-function bullets(items: readonly { text: string; speakerIds?: string[] }[], speakers: SpeakerIndex | null): string[] {
+function bullets(
+  items: readonly { text: string; sourceSegmentIds?: string[]; speakerIds?: string[] }[],
+  speakers: SpeakerIndex | null,
+  lookup: SegmentLookup,
+): string[] {
   return items.map((item) => {
-    const who = speakers ? speakerNames(item.speakerIds, speakers) : [];
-    return `- ${escapeMarkdown(item.text)}${who.length > 0 ? ` (${who.map(escapeMarkdown).join(', ')})` : ''}`;
+    const who = speakers ? attributionText(attributeItem(item, lookup, speakers)) : '';
+    return `- ${escapeMarkdown(item.text)}${who ? ` \u2014 ${escapeMarkdown(who)}` : ''}`;
+  });
+}
+
+/** Decisions are numbered, so "decision 2" can be referred to in chat. */
+function decisionLines(items: MeetingNotes['decisions'], speakers: SpeakerIndex | null, lookup: SegmentLookup): string[] {
+  return items.map((item, index) => {
+    const who = speakers ? attributionText(attributeItem(item, lookup, speakers)) : '';
+    return `${index + 1}. ${escapeMarkdown(item.text)}${who ? ` \u2014 ${escapeMarkdown(who)}` : ''}`;
   });
 }
 
 function actionLine(item: MeetingNotes['actionItems'][number], speakers: SpeakerIndex | null): string {
   const owner = speakers ? ownerLabel(item, speakers) : item.owner?.trim() || null;
-  const who = owner ? `${escapeMarkdown(owner)}: ` : '';
+  const who = owner ? `**${escapeMarkdown(owner)}**: ` : '';
   const when = item.due?.trim() ? ` (due: ${escapeMarkdown(item.due)})` : '';
   return `- [ ] ${who}${escapeMarkdown(item.task)}${when}`;
 }
@@ -69,12 +82,13 @@ function transcriptBlock(segments: readonly TranscriptSegment[], speakers: Speak
 }
 
 /**
- * Notion friendly Markdown: title as H1, then Summary, Keywords, Key points, Decisions, Action items
- * (as to-dos), Open questions and the transcript collapsed under its own heading.
+ * Notion friendly Markdown: title as H1, then Summary, Keywords, Decisions (numbered, with who), Action items
+ * (as to-dos, owner in bold), Key points, Open questions and the transcript collapsed under its own heading.
  * The same text is used for the Notion clipboard copy and for the NotebookLM source file.
  */
 export function buildNotesMarkdown({ notes, segments, date = null, speakers = null }: NotesMarkdownInput): string {
   const out: string[] = [];
+  const lookup = segmentLookup(segments);
   const section = (title: string, body: string[]) => {
     if (body.length === 0) return;
     out.push(`## ${title}`, '', ...body, '');
@@ -87,10 +101,10 @@ export function buildNotesMarkdown({ notes, segments, date = null, speakers = nu
     const keywords = readKeywords(notes);
     section('Summary', notes.overview.trim() ? [escapeMarkdown(notes.overview)] : []);
     if (keywords.length > 0) out.push(`**Keywords:** ${keywords.map(escapeMarkdown).join(', ')}`, '');
-    section('Key points', bullets(notes.keyPoints, speakers));
-    section('Decisions', bullets(notes.decisions, speakers));
+    section('Decisions', decisionLines(notes.decisions, speakers, lookup));
     section('Action items', notes.actionItems.map((item) => actionLine(item, speakers)));
-    section('Open questions', bullets(notes.openQuestions, speakers));
+    section('Key points', bullets(notes.keyPoints, speakers, lookup));
+    section('Open questions', bullets(notes.openQuestions, speakers, lookup));
   } else {
     out.push('The notes are not ready yet.', '');
   }

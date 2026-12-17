@@ -47,7 +47,7 @@ describe('PrintNotes', () => {
     const headings = within(sheet)
       .getAllByRole('heading', { level: 2 })
       .map((h) => h.textContent);
-    expect(headings).toEqual(['Summary', 'Key points', 'Decisions', 'Action items', 'Open questions', 'Transcript']);
+    expect(headings).toEqual(['Summary', 'Decisions', 'Action items', 'Key points', 'Open questions', 'Transcript']);
     expect(within(sheet).getByText('The team agreed on the launch date.')).toBeTruthy();
     expect(within(sheet).getByText('Launch is on track')).toBeTruthy();
     expect(within(sheet).getByText('Launch on Dec 1')).toBeTruthy();
