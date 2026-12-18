@@ -30,6 +30,14 @@ interface PendingEdge {
   wall: number;
 }
 
+/**
+ * The gateway allows 20 messages a second per connection and audio frames use about half of it, so after a reconnect
+ * (queue full of edges) one flush sends at most this many messages (the roster first) and the rest follows later.
+ */
+export const MAX_MESSAGES_PER_FLUSH = 10;
+/** Pause before the rest of a capped flush goes out (keeps the average at or below 10 messages a second). */
+export const CAPPED_FLUSH_PAUSE_MS = 1_000;
+
 /** Upper bound of edges held while offline or while the gate is unknown (a 2 min outage has far fewer). */
 const MAX_PENDING_EDGES = 2_000;
 
@@ -91,14 +99,20 @@ export class MeetSignalForwarder {
       return;
     }
     if (!Array.isArray(signal.events)) return;
+    let stopQueued = false;
     for (const raw of signal.events.slice(0, MAX_EDGES_PER_MESSAGE * 10)) {
       const pid = sanitizePid(raw?.pid);
       if (!pid || typeof raw.speaking !== 'boolean' || !Number.isFinite(raw.at)) continue;
       if (raw.speaking) this.current.add(pid);
       else this.current.delete(pid);
+      const before = this.pending.length;
       this.enqueue(pid, raw.speaking, raw.at);
+      if (!raw.speaking && this.pending.length > before) stopQueued = true;
     }
-    this.scheduleFlush(EDGE_BATCH_MS);
+    // A stop goes out at once: held back for the 500 ms batch, the next person's short sentence would still count as
+    // the previous speaker's on the server. Starts may wait for the batch.
+    if (stopQueued) this.flushNow();
+    else this.scheduleFlush(EDGE_BATCH_MS);
   }
 
   /** The session is (re)established on the socket: resend the roster and re-open what is speaking. */
@@ -155,6 +169,13 @@ export class MeetSignalForwarder {
     }, ms);
   }
 
+  /** Sends what is queued right now instead of waiting for the batch timer. */
+  private flushNow(): void {
+    if (this.stopped) return;
+    this.cancelTimer();
+    this.flush();
+  }
+
   private cancelTimer(): void {
     if (this.flushTimer !== null) this.deps.timers.clearTimeout(this.flushTimer);
     this.flushTimer = null;
@@ -171,15 +192,18 @@ export class MeetSignalForwarder {
 
   private flush(): void {
     if (this.gate !== true || !this.online) return;
+    let sent = 0;
     if (this.rosterDirty && this.roster) {
       const at = this.deps.timeline.toTimelineMs(this.rosterWall);
       if (at === null) return this.retryLater(); // no audio yet: the timeline does not exist
       const msg: MeetClientMessage = { type: 'meeting.participants', platform: this.platform, at, participants: this.roster };
       if (!this.deps.send(msg)) return;
       this.rosterDirty = false;
+      sent++;
       this.deps.log?.(`participants sent n=${this.roster.length}`);
     }
     while (this.pending.length > 0) {
+      if (sent >= MAX_MESSAGES_PER_FLUSH) return this.scheduleFlushAfterCap();
       const batch = this.pending.slice(0, MAX_EDGES_PER_MESSAGE);
       const events: SpeakingEdge[] = [];
       for (const e of batch) {
@@ -190,9 +214,14 @@ export class MeetSignalForwarder {
         events.push({ pid: e.pid, speaking: e.speaking, at: clamped });
       }
       if (events.length > 0 && !this.deps.send({ type: 'meeting.speaking', platform: this.platform, events })) return;
+      sent++;
       this.pending.splice(0, batch.length);
       for (const e of events) this.deps.log?.(`edge ${e.speaking ? 'start' : 'stop'} pid=${shortPid(e.pid)}`);
     }
+  }
+
+  private scheduleFlushAfterCap(): void {
+    this.scheduleFlush(CAPPED_FLUSH_PAUSE_MS);
   }
 
   private retryLater(): void {

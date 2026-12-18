@@ -79,8 +79,10 @@ export class MeetingRunner {
       },
       onActive: () => meet.onOnline(),
       onLost: () => meet.onOffline(),
-      onDropped: (n) =>
-        this.deps.publish({ kind: 'warning', code: 'AUDIO_DROPPED', text: `${(n / 10).toFixed(1)} s of audio were dropped while offline.` }),
+      onDropped: (n) => {
+        timeline.dropFrames(n); // the server never gets these frames: its audio clock stands still for them
+        this.deps.publish({ kind: 'warning', code: 'AUDIO_DROPPED', text: `${(n / 10).toFixed(1)} s of audio were dropped while offline.` });
+      },
       ...(this.deps.timers ? { timers: this.deps.timers } : {}),
     });
     this.connection = conn;
