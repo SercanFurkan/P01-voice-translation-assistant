@@ -23,6 +23,7 @@
     "build": "npm run build -w frontend --if-present -- --mode demo",
     "build:prod": "npm run build -w frontend -- --mode production",
     "build:extension": "npm run build -w extension",
+    "pack:extension": "node scripts/pack-extension.mjs",
     "start": "npm run build && npm run start -w backend"
   },
   "devDependencies": {

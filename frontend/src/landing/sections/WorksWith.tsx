@@ -22,10 +22,20 @@ export default function WorksWith() {
         <div className="lp-works__head" data-reveal>
           <h2 id="works-title">Works where you already meet.</h2>
           <p className="lp-works__lede">
-            Minuvo captures the audio of your meeting tab in Chrome or Edge. No bot joins the call, and nobody has to install
-            anything.
+            Minuvo captures the audio of your meeting tab in Chrome or Edge. No bot joins the call. Use it as a Chrome extension or
+            right in your browser.
           </p>
         </div>
+        <ul className="lp-works__modes" aria-label="Two ways to use Minuvo">
+          <li>
+            <strong>As a Chrome extension</strong>
+            <span>A side panel opens inside your meeting tab.</span>
+          </li>
+          <li>
+            <strong>Right in your browser</strong>
+            <span>Open the web app and pick the meeting tab as the audio source.</span>
+          </li>
+        </ul>
         <ul className="lp-works__tabs" aria-label="Supported meeting apps">
           {MEETING_APPS.map((app) => (
             <li key={app.name} className="lp-slot">

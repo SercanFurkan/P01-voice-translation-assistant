@@ -167,6 +167,8 @@ $extDist = Join-Path $root 'extension\dist'
 $before = Get-DirHash $extDist
 if ((Invoke-Npm @('run', 'build:prod')) -ne 0) { Fail 'npm run build:prod basarisiz.' }
 if ((Invoke-Npm @('run', 'build:extension')) -ne 0) { Fail 'npm run build:extension basarisiz.' }
+# The web app offers the extension as a download; a packing failure only warns.
+if ((Invoke-Npm @('run', 'pack:extension')) -ne 0) { Write-Warning 'Eklenti zip paketi olusturulamadi (web uygulamasindaki indirme dugmesi calismaz).' }
 $after = Get-DirHash $extDist
 if ($before -ne $after) {
   Say "      Eklenti guncellendi: chrome://extensions sayfasinda Minuvo'nun (yenile) dugmesine bas."
