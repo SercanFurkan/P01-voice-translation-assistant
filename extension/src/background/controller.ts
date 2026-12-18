@@ -4,8 +4,12 @@ import {
   OFFSCREEN_PATH,
   friendlyStartError,
   type CaptureOptions,
+  type MicHint,
+  type MicState,
   type ClickOutcome,
   type OffscreenCommand,
+  type PanelEvent,
+  type PanelPortMessage,
   type StartFailure,
   type StartResult,
 } from '../messages';
@@ -14,6 +18,12 @@ import { loadSettings, type Settings } from '../settings';
 /** How long the service worker waits for the user to log in on the opened tab. */
 export const LOGIN_WAIT_MS = 2 * 60_000;
 export const LOGIN_POLL_MS = 3000;
+
+export interface WatchPort {
+  onMessage: { addListener(cb: (message: unknown) => void): void };
+  onDisconnect: { addListener(cb: () => void): void };
+  disconnect(): void;
+}
 
 /** The chrome.* surface the controller needs (real APIs in index.ts, fakes in tests). */
 export interface BackgroundDeps {
@@ -32,13 +42,17 @@ export interface BackgroundDeps {
     get(tabId: number): Promise<{ id?: number; url?: string }>;
     /** To the content script of a tab (the Meet speaker signal switches on and off with the capture). */
     sendMessage?(tabId: number, message: MeetCaptureCommand): Promise<unknown>;
-    create(props: { url: string }): Promise<unknown>;
+    create(props: { url: string; active?: boolean }): Promise<unknown>;
   };
   tokens: { getToken(): Promise<string | null> };
   /** chrome.storage.local (remembered settings). */
   storage: { get(keys: string | string[]): Promise<Record<string, unknown>>; set(items: Record<string, unknown>): Promise<void> };
   /** Current recording-notice version from the server, or null when unreachable. */
   fetchNoticeVersion(): Promise<string | null>;
+  /** Microphone permission of the extension origin; absent = treated as granted. */
+  micState?(): Promise<MicState>;
+  /** Port to the offscreen document's panel hub (same feed the side panel gets); lets the service worker see session.started. */
+  connectPanelPort?(): WatchPort;
   backendUrl: string;
   now?: () => number;
   setTimeout?: (fn: () => void, ms: number) => unknown;
@@ -81,6 +95,7 @@ export class BackgroundController {
     this.captureTabId = tabId;
     await this.deps.runtime.sendMessage({ target: 'offscreen', type: 'offscreen.start', streamId, token, options });
     void this.tellContentScript(tabId, true);
+    this.watchSession();
     return { ok: true };
   }
 
@@ -88,10 +103,14 @@ export class BackgroundController {
   lastOutcome: ClickOutcome | null = null;
   /** True while the login tab is open and the token is being polled. */
   loginPending = false;
+  /** Meeting tab whose start waits for one user action (login, consent, mic, server). Its activeTab grant stays valid until a reload. */
+  pendingTabId: number | null = null;
+  private readonly openedSessions = new Set<string>();
 
   /**
    * Toolbar click or Alt+M (a user gesture on this tab, which also grants activeTab): open the panel FIRST,
-   * then start with the remembered settings when this is a meeting tab. Never throws.
+   * then start with the remembered settings when this is a meeting tab. Never throws. When something is missing
+   * (login, consent, microphone, server) the tab stays pending and `continueStart` finishes it after the one action.
    */
   async onActionClick(tab: { id?: number; url?: string }): Promise<ClickOutcome> {
     const tabId = tab.id;
@@ -101,21 +120,64 @@ export class BackgroundController {
       await opened;
       return this.remember({ kind: 'panel_only' });
     }
+    this.pendingTabId = tabId;
+    const outcome = await this.attempt(tabId, { gesture: true });
+    await opened;
+    return outcome;
+  }
+
+  /**
+   * The user did the one missing action (logged in, confirmed the notice, answered the mic prompt, restarted the
+   * server): run the same checks again for the same tab, no new icon click needed.
+   */
+  async continueStart(tabId?: number, mic?: MicHint): Promise<ClickOutcome> {
+    const id = tabId ?? this.pendingTabId;
+    if (id === null || id === undefined) return this.remember({ kind: 'panel_only' });
+    if (this.captureTabId !== null) return this.lastOutcome ?? { kind: 'started' };
+    const tab = await this.deps.tabs.get(id).catch(() => null);
+    if (!tab || !meetingPlatform(tab.url)) {
+      this.pendingTabId = null;
+      return this.remember({ kind: 'panel_only' });
+    }
+    this.pendingTabId = id;
+    return this.attempt(id, { gesture: false, ...(mic ? { mic } : {}) });
+  }
+
+  /** The shared first-run state machine: login -> server -> consent -> microphone -> start. */
+  private async attempt(tabId: number, o: { gesture: boolean; mic?: MicHint }): Promise<ClickOutcome> {
     // Login first: tabs.create also needs the gesture, so no await may precede it except the token check.
     const token = await this.deps.tokens.getToken();
+    const noticeVersion = await this.deps.fetchNoticeVersion();
+    if (noticeVersion === null) return this.remember({ kind: 'server_down', tabId });
     if (!token) {
-      await opened;
-      void this.deps.tabs.create({ url: `${this.deps.backendUrl}/login?next=/app` }).catch(() => undefined);
+      if (o.gesture) void this.deps.tabs.create({ url: `${this.deps.backendUrl}/login?next=/app` }).catch(() => undefined);
       this.waitForLogin();
-      return this.remember({ kind: 'login_needed' });
+      return this.remember({ kind: 'login_needed', tabId });
     }
     const settings = await loadSettings(this.deps.storage);
-    const noticeVersion = (await this.deps.fetchNoticeVersion()) ?? settings.consentVersion;
-    await opened;
-    if (!noticeVersion || settings.consentVersion !== noticeVersion) return this.remember({ kind: 'consent_needed' });
+    if (settings.consentVersion !== noticeVersion) return this.remember({ kind: 'consent_needed', tabId });
+
+    let useMic = settings.mic;
+    let micOff: 'denied' | 'chosen' | undefined;
+    if (useMic && o.mic === 'off') {
+      useMic = false;
+      micOff = 'chosen';
+    } else if (useMic) {
+      const state: MicState = o.mic === 'granted' ? 'granted' : o.mic === 'denied' ? 'denied' : ((await this.deps.micState?.()) ?? 'granted');
+      if (state === 'prompt') return this.remember({ kind: 'mic_needed', tabId });
+      if (state === 'denied') {
+        useMic = false;
+        micOff = 'denied';
+      }
+    }
     const now = this.deps.now ?? Date.now;
-    const res = await this.start(tabId, optionsFrom(settings, noticeVersion, new Date(now()).toISOString()));
-    if (res.ok) return this.remember({ kind: 'started' });
+    const res = await this.start(tabId, optionsFrom({ ...settings, mic: useMic }, noticeVersion, new Date(now()).toISOString()));
+    if (res.ok) {
+      this.pendingTabId = null;
+      return this.remember({ kind: 'started', ...(micOff ? { micOff } : {}) });
+    }
+    if (res.error === 'NO_TOKEN') return this.remember({ kind: 'login_needed', tabId });
+    this.pendingTabId = null;
     return this.remember({ kind: 'error', error: res.error, message: res.message });
   }
 
@@ -124,7 +186,7 @@ export class BackgroundController {
     return o;
   }
 
-  /** Poll for the token after the login tab was opened; stops on success or after LOGIN_WAIT_MS. */
+  /** Poll for the token after the login tab was opened; continues the pending start on success, stops after LOGIN_WAIT_MS. */
   private waitForLogin(): void {
     if (this.loginPending) return;
     this.loginPending = true;
@@ -135,11 +197,24 @@ export class BackgroundController {
       const token = await this.deps.tokens.getToken().catch(() => null);
       if (token || now() >= deadline) {
         this.loginPending = false;
+        if (token && this.pendingTabId !== null) void this.continueStart().catch(() => undefined);
         return;
       }
       later(() => void tick(), LOGIN_POLL_MS);
     };
     later(() => void tick(), LOGIN_POLL_MS);
+  }
+
+  /**
+   * Once per session: open the meeting's web page in a background tab next to the meeting (setting openAppPage).
+   * Fed with the session.started events the offscreen document publishes.
+   */
+  async onSessionStarted(sessionId: string): Promise<void> {
+    if (this.openedSessions.has(sessionId)) return;
+    this.openedSessions.add(sessionId);
+    const settings = await loadSettings(this.deps.storage);
+    if (!settings.openAppPage) return;
+    await this.deps.tabs.create({ url: `${this.deps.backendUrl}/app/meeting/${encodeURIComponent(sessionId)}`, active: false }).catch(() => undefined);
   }
 
   /** Panel Stop, tab closed or meeting left: the offscreen document sends session.end. */
@@ -154,17 +229,47 @@ export class BackgroundController {
   /** Side panel only on meeting tabs (sidePanel.setOptions per tab). */
   async onTabUrl(tabId: number, url: string | undefined): Promise<void> {
     const meeting = meetingPlatform(url) !== null;
+    if (!meeting && tabId === this.pendingTabId) this.pendingTabId = null;
     await this.deps.sidePanel.setOptions({ tabId, path: 'sidepanel.html', enabled: meeting });
     // Navigating away from the meeting (leaving the call) ends the capture.
     if (!meeting && tabId === this.captureTabId) await this.stop();
   }
 
   async onTabRemoved(tabId: number): Promise<void> {
+    if (tabId === this.pendingTabId) this.pendingTabId = null;
     if (tabId === this.captureTabId) await this.stop();
+  }
+
+  private watchPort: WatchPort | null = null;
+
+  /** Follow the offscreen feed while capturing, to react to session.started (web page tab). Reconnects while capturing. */
+  private watchSession(): void {
+    if (!this.deps.connectPanelPort || this.watchPort) return;
+    let port: WatchPort;
+    try {
+      port = this.deps.connectPanelPort();
+    } catch {
+      return;
+    }
+    this.watchPort = port;
+    const handle = (events: PanelEvent[]): void => {
+      for (const e of events) if (e.kind === 'server' && e.msg.type === 'session.started') void this.onSessionStarted(e.msg.sessionId);
+    };
+    port.onMessage.addListener((raw) => {
+      const m = raw as PanelPortMessage;
+      handle(m.type === 'replay' ? m.events : [m.event]);
+    });
+    port.onDisconnect.addListener(() => {
+      if (this.watchPort === port) this.watchPort = null;
+      const later = this.deps.setTimeout ?? ((fn, ms) => setTimeout(fn, ms));
+      if (this.captureTabId !== null) later(() => this.watchSession(), 1000);
+    });
   }
 
   /** The offscreen document reports the end of a session (ended or failed). */
   onCaptureFinished(): void {
+    this.watchPort?.disconnect();
+    this.watchPort = null;
     if (this.captureTabId !== null) void this.tellContentScript(this.captureTabId, false);
     this.captureTabId = null;
   }

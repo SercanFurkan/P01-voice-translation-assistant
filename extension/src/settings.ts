@@ -9,6 +9,8 @@ export interface Settings {
   mic: boolean;
   /** Notice version the user accepted with "start automatically in every meeting"; null = ask. */
   consentVersion: string | null;
+  /** Open the meeting's web page (/app/meeting/<id>) in a background tab once the session is live. */
+  openAppPage: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -17,6 +19,7 @@ export const DEFAULT_SETTINGS: Settings = {
   bidirectional: true,
   mic: true,
   consentVersion: null,
+  openAppPage: true,
 };
 
 export const SETTINGS_KEY = 'settings';
@@ -37,6 +40,7 @@ export async function loadSettings(storage: StorageLike): Promise<Settings> {
     bidirectional: typeof r.bidirectional === 'boolean' ? r.bidirectional : DEFAULT_SETTINGS.bidirectional,
     mic: typeof r.mic === 'boolean' ? r.mic : DEFAULT_SETTINGS.mic,
     consentVersion: typeof r.consentVersion === 'string' ? r.consentVersion : null,
+    openAppPage: typeof r.openAppPage === 'boolean' ? r.openAppPage : DEFAULT_SETTINGS.openAppPage,
   };
 }
 
