@@ -287,7 +287,7 @@ describe('meeting platform speakers (session, §16.5)', () => {
     // Announced first, then the line is re-sent to v3 sockets only.
     const types = h.sink.types.filter((t) => t === 'speakers.update' || t === 'transcript.final');
     expect(types).toEqual(['transcript.final', 'speakers.update', 'transcript.final']);
-    const resent = h.sink.messages.findLastIndex((m) => m.type === 'transcript.final');
+    const resent = h.sink.types.lastIndexOf('transcript.final');
     expect(h.sink.v3Only.has(resent)).toBe(true);
     h.session.dispose();
   });
