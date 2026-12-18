@@ -1616,23 +1616,36 @@ is sent per window. Without a session (or after the end) the messages are ignore
 
 **State** (`backend/src/speakers/platform-timeline.ts`, per session, memory only): the roster (pid → sanitized name,
 isSelf) and speaking intervals per pid on the session timeline (open interval = still speaking; a participant who
-leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals). Never persisted, never logged; names
-only reach disk as speaker display names (deleted with the session).
+leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals). Bounded: an edge whose pid is not in the
+current roster is ignored (no state; before the roster names someone, diarization decides), at most
+`MAX_MEETING_PARTICIPANTS` intervals are open, and `owner()` only considers roster pids. The timeline keeps a **data
+horizon** (max `at` of any edge/roster message, and "now minus 3 s" of the audio clock when the page is quiet).
+Server guard: edges with `at` > received audio ms + 5000 (and a roster `at` that far ahead, which is clamped) are dropped
+as clock drift / bogus data. Never persisted, never logged; names only reach disk as speaker display names (deleted
+with the session).
 
 **Attribution** (`Session.onSttFinal`, before diarization): shift the intervals back by `SPEAKER_NAME_OFFSET_MS`
 (500 ms, the page's indicator lag) and find the participants covering ≥ 60 % of the segment `[startMs, endMs]`. Exactly
 one → the segment goes to that participant's speaker (registry `platformSpeaker(pid, name)`: created on first use,
 `origin`/`baseOrigin` = `platform`, announced with `speakers.update` **before** the `transcript.final`, ordering rule of
 §17). None or several (overlapping talk, silence on the page, late join before the roster) → the diarization speaker
-exactly as before. Names: the page name; the own tile (`isSelf`, or a "You"/"Sen" tile) gets the account user's name and
-`isLocalUser`; no account name → unnamed. Roster renames follow via `autoName(…, 'platform')`; a manual name always
+exactly as before. Open intervals count only up to the data horizon (the extension's "stopped" edge arrives 1.1–1.5 s
+late, so an open interval must not run to +infinity: Bob's short line right after Ali is not Ali's). A segment ending
+more than 300 ms past the horizon is not decided yet: it keeps the diarization label for now and is re-decided when
+more page data or audio arrives (a changed owner re-sends `transcript.final`, v3 only) and at the end of the meeting.
+Same person, new id (Teams/Zoom ids change with the view): when no other current participant shows the same normalized
+page name, the new pid joins the unmerged platform speaker last seen with that name, so one person stays one speaker.
+Names: the page name; the own tile (`isSelf: true` whatever its label — "Me", "Du", "Vous", "Tú", "Ты" — or a "You"/"Sen"
+tile) gets the account user's name and `isLocalUser`; no account name → unnamed. Roster renames follow via `autoName(…, 'platform')`; a manual name always
 wins, and resetting it (`PATCH` with `null`) returns to the page name. **Fail-safe:** without meeting messages nothing
 changes (same segments, same speakers).
 
 **Name mapper** (§16.3) for the diarization speakers the per-segment attribution did not cover: live every 10 finals
 (names only, `speakers.update`), and once at the end before the final notes, where a diarization speaker whose
 proposed name is a participant's (by the page name, even if the user renamed that participant's speaker) is merged
-into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed.
+into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed. A session
+restored from disk keeps each speaker's stored `baseOrigin`, so a diarization speaker named by the mapper does not come
+back as a fixed participant speaker.
 
 **Post-meeting pass (§17.13).** Platform speakers are fixed: their segments are never re-labelled and they are never
 merged away. Their segments only serve as evidence: an async cluster with ≥ 60 % and ≥ 3 s of its audio inside one

@@ -112,6 +112,8 @@ export class SpeakerRegistry {
   private capWarned = false;
   /** Meeting participant id -> speaker (§16.5). Memory only: sessions never resume across a restart. */
   private readonly platformBindings = new Map<string, SpeakerId>();
+  /** Platform speaker -> key of the page name it was last seen with (memory only, §16.5). */
+  private readonly platformPageKeys = new Map<SpeakerId, string>();
   /** Final audio (ms) of labels that are not speakers yet, by binding key. Not persisted. */
   private readonly pendingAudio = new Map<string, number>();
   private readonly maxSpeakers: number;
@@ -208,21 +210,41 @@ export class SpeakerRegistry {
    * The speaker of a meeting participant (§16.5), created on first use with the participant's name (origin
    * `platform`). An existing one is only looked up; names follow through {@link autoName}. Null at the cap.
    */
-  platformSpeaker(pid: string, name: string | null): BindResult | null {
+  platformSpeaker(pid: string, name: string | null, reuse?: { pageKey: string; unique: boolean }): BindResult | null {
     const existing = this.platformBindings.get(pid);
-    if (existing && this.speakers.has(existing)) return { id: existing, created: false };
+    if (existing && this.speakers.has(existing)) {
+      if (reuse) this.platformPageKeys.set(existing, reuse.pageKey);
+      return { id: existing, created: false };
+    }
+    // Teams / Zoom ids can change for the same person (view switch, hashed names): a new id whose page name no other
+    // current participant shows joins the unmerged platform speaker last seen with that name.
+    if (reuse?.unique === true) {
+      for (const [id, key] of this.platformPageKeys) {
+        const sp = this.speakers.get(id);
+        if (key === reuse.pageKey && sp && sp.mergedInto === null) {
+          this.platformBindings.set(pid, id);
+          return { id, created: false };
+        }
+      }
+    }
     const created = this.allocate('platform', (n) => `Speaker ${n}`);
     if (!created) return null;
     const check = name === null ? null : normalizeSpeakerName(name);
     if (check?.ok) created.displayName = check.name;
     created.origin = 'platform';
     this.platformBindings.set(pid, created.id);
+    if (reuse) this.platformPageKeys.set(created.id, reuse.pageKey);
     return { id: created.id, created: true };
   }
 
   /** The speaker already bound to a participant id, or null. */
   platformSpeakerOf(pid: string): SpeakerId | null {
     return this.platformBindings.get(pid) ?? null;
+  }
+
+  /** Remember the page name a participant's speaker is shown with now (roster updates). */
+  setPlatformPageKey(id: SpeakerId, pageKey: string): void {
+    if (this.speakers.has(id)) this.platformPageKeys.set(id, pageKey);
   }
 
   /** Participant id -> speaker id of every bound participant. */
