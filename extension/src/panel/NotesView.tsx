@@ -25,7 +25,7 @@ export function NotesView({ notes, speakers }: { notes: MeetingNotes; speakers?:
                   {owner && <strong className="owner">{owner}</strong>}
                   {owner ? ': ' : ''}
                   <span className="task">{a.task}</span>
-                  {a.due && <span className="due"> {a.due}</span>}
+                  {a.due && <span className="due">{a.due}</span>}
                 </li>
               );
             })}

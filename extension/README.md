@@ -16,20 +16,32 @@ npm run build:extension
 
 ## How to use (one click)
 
-1. Install once (steps above).
-2. Log in to the Minuvo web app once in the same browser. If you are not logged in, the first click opens the login
-   page for you; log in, go back to the meeting tab and click again.
-3. In a meeting tab (Meet, Teams web, Zoom web) click the Minuvo icon, or press **Alt+M**: the panel opens and
-   captions start with your remembered languages (default Turkish <-> English) and microphone choice.
-4. First time only: tick "Anladim, katilimcilari bilgilendirecegim" in the panel once. From then on the click starts
-   without questions (asked again only when the server's recording notice changes). While recording, the panel has a
-   "bildirimi panoya kopyala" button to paste the notice into the meeting chat.
-5. Microphone: the first time use the single "Mikrofon izni ver" link once.
+1. Install once (steps above) and start the backend (`scripts\start.cmd`).
+2. In a meeting tab (Meet, Teams web, Zoom web) click the Minuvo icon, or press **Alt+M**. The panel opens and the
+   start continues by itself for that tab, with your remembered languages and microphone choice. Minuvo never clicks
+   the meeting's own "Join now" button.
+3. First run: the panel shows exactly ONE action for whatever is missing, and the start continues by itself afterwards
+   (no second icon click, as long as the tab was not reloaded):
+   - **Not logged in:** the login page opens in a tab; log in there and the meeting starts (the panel also has a link).
+   - **Notice not confirmed yet:** tick "Anladim, ..." and press "Onayla ve baslat" once; later meetings start without asking
+     (asked again only when the server's recording notice changes).
+   - **Microphone not granted:** press "Mikrofon izni ver ve baslat". The browser prompt is shown INSIDE the panel; right
+     after you answer, the meeting starts. If the panel cannot show the prompt, a small popup window (not a tab) asks and
+     closes itself, and the start continues. "Yalnizca toplantı sesiyle basla" starts without the microphone. If the mic is
+     denied, the meeting starts with tab audio only and the panel says so and how to re-enable it
+     (chrome://extensions -> Minuvo -> Details -> Site settings -> Microphone).
+   - **Server not running:** "Minuvo sunucusu calismiyor - scripts\start.cmd ile baslatin" with a "Tekrar dene" button.
+4. When the session is live, the meeting's web page (`/app/meeting/<id>`) opens once in a background tab (switch off with
+   "Toplantiyi Minuvo web sayfasinda da ac" in the panel). The panel keeps the live transcript, each translation under its
+   original line, the speakers and the live notes draft.
+5. "Durdur" asks "Toplantiyi bitir?". After the end the panel shows "Konusmacilar duzeltiliyor..." and then the final
+   notes (decisions, action items with owner and due date), download buttons (Dokum .md / .txt, Notlar .md; the server
+   answers with a download header, so no extra permission is needed) and "Minuvo'da ac".
 
 Chrome only allows tab capture after you click the icon (or Alt+M) ON THAT TAB; a page reload resets it, so click the
-icon again after reloading the meeting. Side-panel buttons do not count. Pairing with a code is a small fallback link
-in the panel for another browser. Developer-only: `?minuvoDebug=1` (or `localStorage.minuvoDebug = '1'`) turns on
-pid-only Meet debug logs; no normal step needs it.
+icon again after reloading the meeting. Pairing with a code is a small fallback link in the panel for another browser.
+Developer-only: `?minuvoDebug=1` (or `localStorage.minuvoDebug = '1'`) turns on pid-only Meet debug logs; no normal step
+needs it.
 
 Requires Chrome 116+ (tab capture from the service worker with an offscreen document). Edge is Chromium-based and should
 work the same; it still needs a manual check.
@@ -38,6 +50,7 @@ work the same; it still needs a manual check.
 
 - Meet, Teams web and Zoom web: frames reach the backend, the meeting stays audible, captions appear in the panel.
 - `pipelineMs` p50/p95 from the panel's latency pill or the backend logs (budget ≤ 3 s).
+- Side-panel microphone prompt: does Chrome show it inside the panel (else the popup fallback runs)? Does `navigator.permissions.query` in the service worker see the extension's grant?
 - Which gestures allow `getMediaStreamId`: action click → panel → Start button (expected), keyboard shortcut Alt+M (same as the click; confirm on a real meeting).
 - Cookie-based token from the service worker (`credentials: 'include'` to the backend origin).
 
