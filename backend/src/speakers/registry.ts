@@ -213,18 +213,22 @@ export class SpeakerRegistry {
   platformSpeaker(pid: string, name: string | null, reuse?: { pageKey: string; unique: boolean }): BindResult | null {
     const existing = this.platformBindings.get(pid);
     if (existing && this.speakers.has(existing)) {
-      if (reuse) this.platformPageKeys.set(existing, reuse.pageKey);
+      if (reuse) this.setPlatformPageKey(existing, reuse.pageKey);
       return { id: existing, created: false };
     }
     // Teams / Zoom ids can change for the same person (view switch, hashed names): a new id whose page name no other
-    // current participant shows joins the unmerged platform speaker last seen with that name.
+    // current participant shows joins the platform speaker most recently seen with that name (or the speaker it was
+    // merged into: the user said they are one person).
     if (reuse?.unique === true) {
-      for (const [id, key] of this.platformPageKeys) {
-        const sp = this.speakers.get(id);
-        if (key === reuse.pageKey && sp && sp.mergedInto === null) {
-          this.platformBindings.set(pid, id);
-          return { id, created: false };
-        }
+      const keys = [...this.platformPageKeys];
+      for (let i = keys.length - 1; i >= 0; i--) {
+        const [id, key] = keys[i]!;
+        if (key !== reuse.pageKey) continue;
+        const root = this.rootOf(id);
+        if (!root) continue;
+        this.platformBindings.set(pid, root.id);
+        this.setPlatformPageKey(root.id, reuse.pageKey);
+        return { id: root.id, created: false };
       }
     }
     const created = this.allocate('platform', (n) => `Speaker ${n}`);
@@ -233,7 +237,7 @@ export class SpeakerRegistry {
     if (check?.ok) created.displayName = check.name;
     created.origin = 'platform';
     this.platformBindings.set(pid, created.id);
-    if (reuse) this.platformPageKeys.set(created.id, reuse.pageKey);
+    if (reuse) this.setPlatformPageKey(created.id, reuse.pageKey);
     return { id: created.id, created: true };
   }
 
@@ -242,9 +246,12 @@ export class SpeakerRegistry {
     return this.platformBindings.get(pid) ?? null;
   }
 
-  /** Remember the page name a participant's speaker is shown with now (roster updates). */
+  /** Remember the page name a participant's speaker is shown with now (roster updates); the latest one is seen last. */
   setPlatformPageKey(id: SpeakerId, pageKey: string): void {
-    if (this.speakers.has(id)) this.platformPageKeys.set(id, pageKey);
+    if (!this.speakers.has(id)) return;
+    // Re-insert: Map order = order of last sighting, so reuse can prefer the most recently seen speaker.
+    this.platformPageKeys.delete(id);
+    this.platformPageKeys.set(id, pageKey);
   }
 
   /** Participant id -> speaker id of every bound participant. */
@@ -255,6 +262,13 @@ export class SpeakerRegistry {
   /** Ids of the speakers that stand for a meeting participant (base origin `platform`). */
   platformSpeakerIds(): Set<SpeakerId> {
     return new Set([...this.speakers.values()].filter((s) => s.baseOrigin === 'platform').map((s) => s.id));
+  }
+
+  /** The synthetic "Me" / "Others" speaker if it exists already; never allocates. */
+  channelSpeakerOf(which: 'me' | 'others'): SpeakerId | null {
+    const label = which === 'me' ? 'Me' : 'Others';
+    for (const s of this.speakers.values()) if (s.baseOrigin === 'channel' && s.label === label) return s.id;
+    return null;
   }
 
   /** The synthetic "Me" / "Others" speaker (channel mode, ARCHITECTURE §17.7), created on first use. */

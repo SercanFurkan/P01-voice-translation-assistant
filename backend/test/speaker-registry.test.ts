@@ -566,10 +566,25 @@ describe('platform speakers (§16.5)', () => {
     const c = reg.platformSpeaker('x1', 'Sam', { pageKey: 'sam', unique: false })!;
     const d = reg.platformSpeaker('x2', 'Sam', { pageKey: 'sam', unique: false })!;
     expect(d.id).not.toBe(c.id);
-    // A merged speaker is not a reuse target.
+    // A merged speaker leads to the speaker it was merged into (the user said they are one person).
     const e = reg.platformSpeaker('y1', 'Kim', { pageKey: 'kim', unique: true })!;
     reg.merge([e.id], a.id);
-    expect(reg.platformSpeaker('y2', 'Kim', { pageKey: 'kim', unique: true })!.created).toBe(true);
+    expect(reg.platformSpeaker('y2', 'Kim', { pageKey: 'kim', unique: true })).toEqual({ id: a.id, created: false });
+  });
+
+  it('page-name reuse prefers the speaker most recently seen with that name (review M3)', () => {
+    const reg = new SpeakerRegistry();
+    // Two people called Sam at once: two speakers.
+    const first = reg.platformSpeaker('s1', 'Sam', { pageKey: 'sam', unique: false })!;
+    const second = reg.platformSpeaker('s2', 'Sam', { pageKey: 'sam', unique: false })!;
+    expect(second.id).not.toBe(first.id);
+    // Roster updates: s2 left first, s1 was seen last.
+    reg.setPlatformPageKey(second.id, 'sam');
+    reg.setPlatformPageKey(first.id, 'sam');
+    expect(reg.platformSpeaker('s3', 'Sam', { pageKey: 'sam', unique: true })).toEqual({ id: first.id, created: false });
+    // Now the other one is seen last.
+    reg.setPlatformPageKey(second.id, 'sam');
+    expect(reg.platformSpeaker('s4', 'Sam', { pageKey: 'sam', unique: true })).toEqual({ id: second.id, created: false });
   });
 });
 
