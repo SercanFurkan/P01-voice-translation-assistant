@@ -64,6 +64,8 @@ declare namespace chrome {
   namespace sidePanel {
     function setOptions(options: { tabId?: number; path?: string; enabled?: boolean }): Promise<void>;
     function open(options: { tabId?: number; windowId?: number }): Promise<void>;
+    /** Chrome 141+; feature-detect before use. */
+    const close: ((options: { tabId?: number; windowId?: number }) => Promise<void>) | undefined;
     function setPanelBehavior(behavior: { openPanelOnActionClick?: boolean }): Promise<void>;
   }
 

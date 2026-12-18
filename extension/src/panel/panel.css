@@ -56,3 +56,5 @@ a.btn.primary { background: #2563eb; color: #fff; border-color: #2563eb; }
 .downloads { margin: 0; }
 .panel.is-ended { height: auto; min-height: 100vh; }
 .panel.is-ended .transcript { flex: none; max-height: 32vh; }
+.close-x { margin-left: auto; background: none; border: 0; cursor: pointer; font-size: 16px; color: inherit; opacity: .7; }
+.shortcut { font-size: 12px; opacity: .7; }
