@@ -6,6 +6,7 @@
 .PARAMETER NoBrowser  Do not open the browser.
 .PARAMETER Foreground Run the server in this window instead of a new one.
 .PARAMETER CheckOnly  Only run the port and .env checks, then exit (used by tests).
+.PARAMETER ExtensionCheckOnly  Only run the extension WebSocket origin check against the given port, then exit (used by tests).
 .PARAMETER PlanOnly   Run checks and the code-source step (3), then exit before npm ci/build (used by tests).
 #>
 param(
@@ -14,7 +15,8 @@ param(
   [switch]$NoBrowser,
   [switch]$Foreground,
   [switch]$CheckOnly,
-  [switch]$PlanOnly
+  [switch]$PlanOnly,
+  [switch]$ExtensionCheckOnly
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +50,40 @@ function Get-DirHash([string]$dir) {
   }
   return ($parts -join '|')
 }
+
+$ExtOrigin = 'chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj'
+
+# Raw WebSocket upgrade to /ws with the extension's Origin; returns the HTTP status (101 = allowed, 403 = refused) or 0.
+function Get-ExtensionUpgradeStatus([int]$checkPort) {
+  $client = $null
+  try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $client.ReceiveTimeout = 3000
+    $client.SendTimeout = 3000
+    $client.Connect('127.0.0.1', $checkPort)
+    $stream = $client.GetStream()
+    $key = [Convert]::ToBase64String([byte[]](1..16))
+    $req = "GET /ws HTTP/1.1`r`nHost: 127.0.0.1:$checkPort`r`nOrigin: $ExtOrigin`r`nConnection: Upgrade`r`nUpgrade: websocket`r`nSec-WebSocket-Version: 13`r`nSec-WebSocket-Key: $key`r`n`r`n"
+    $bytes = [Text.Encoding]::ASCII.GetBytes($req)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $buf = New-Object byte[] 256
+    $n = $stream.Read($buf, 0, $buf.Length)
+    $line = [Text.Encoding]::ASCII.GetString($buf, 0, $n)
+    if ($line -match '^HTTP/1\.[01] (\d{3})') { return [int]$Matches[1] }
+    return 0
+  } catch { return 0 } finally { if ($client) { $client.Close() } }
+}
+
+function Show-ExtensionCheck([int]$checkPort) {
+  $st = Get-ExtensionUpgradeStatus $checkPort
+  if ($st -eq 101) { Say '  Eklenti baglantisi: izinli' }
+  elseif ($st -eq 403) {
+    Write-Host "  UYARI: Eklenti baglantisi REDDEDILIYOR (403). .env icindeki ALLOWED_ORIGINS satirinin sonuna ,$ExtOrigin ekle (ya da satiri sil), sonra scripts\start.cmd ile yeniden baslat." -ForegroundColor Yellow
+  }
+  else { Say "  Eklenti baglantisi kontrol edilemedi (durum: $st)." }
+}
+
+if ($ExtensionCheckOnly) { Show-ExtensionCheck $Port; exit 0 }
 
 # 1. Port check
 Say "[1/6] Port $Port kontrol ediliyor..."
@@ -178,6 +214,7 @@ if ($s.notes.mode -eq 'mock') { $mock += 'notlar' }
 if ($mock.Count -gt 0) {
   Write-Host "  UYARI: sahte (mock) modda: $($mock -join ', '). .env'deki anahtarlari kontrol et." -ForegroundColor Yellow
 }
+Show-ExtensionCheck $Port
 Say ''
 Say "  Adres: http://127.0.0.1:$Port"
 if (-not $NoBrowser) {

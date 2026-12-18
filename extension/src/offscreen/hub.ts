@@ -49,6 +49,14 @@ export class PanelHub {
   /** New meeting: forget the previous one. */
   reset(): void {
     this.events = [];
+    // Open panels drop the previous meeting (e.g. the ended screen) right away.
+    for (const p of this.ports) {
+      try {
+        p.postMessage({ type: 'replay', events: [] });
+      } catch {
+        this.ports.delete(p);
+      }
+    }
   }
 
   get portCount(): number {

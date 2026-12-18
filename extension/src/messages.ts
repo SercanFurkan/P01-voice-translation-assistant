@@ -20,7 +20,8 @@ export type PanelRequest =
   | { type: 'auth.logout' }
   | { type: 'start.outcome' }
   /** Continue the pending start (after login, consent or the mic step). tabId defaults to the pending tab. */
-  | { type: 'start.continue'; tabId?: number; mic?: MicHint };
+  | { type: 'start.continue'; tabId?: number; mic?: MicHint }
+  | { type: 'panel.disable'; tabId: number };
 
 /** What the panel / permissions page just learned about the microphone: granted, denied, or "start without it". */
 export type MicHint = 'granted' | 'denied' | 'off';

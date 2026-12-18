@@ -327,3 +327,52 @@ describe('web page follows the live session', () => {
     expect(h.disconnected()).toBe(1);
   });
 });
+
+describe('toolbar icon = Alt+M (same onActionClick path)', () => {
+  const REMEMBERED = { sourceLanguage: 'en', targetLanguage: 'tr', bidirectional: true, mic: false, consentVersion: '2026-12-02.1' };
+  const MEET = { id: 7, url: 'https://meet.google.com/abc-defg-hij' };
+
+  it('(a) panel already open with a pending start: clicking the icon again continues the start', async () => {
+    const log = new CallLog();
+    const { deps, sent, store } = fakeBackground(log, { settings: { ...REMEMBERED, consentVersion: 'old' } });
+    const c = new BackgroundController(deps);
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'consent_needed', tabId: 7 });
+    expect(c.pendingTabId).toBe(7);
+    store.settings = REMEMBERED; // consent confirmed elsewhere; panel still open
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'started' });
+    expect(sent.filter((m) => (m as { type: string }).type === 'offscreen.start')).toHaveLength(1);
+    expect(log.calls.filter((x) => x === 'panel.open:7')).toHaveLength(2);
+  });
+
+  it('(b) after a meeting ended in that tab a new click starts a new meeting', async () => {
+    const log = new CallLog();
+    const { deps, sent } = fakeBackground(log, { settings: REMEMBERED });
+    const c = new BackgroundController(deps);
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'started' });
+    c.onCaptureFinished(); // session ended on its own (offscreen reports it)
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'started' });
+    await c.stop();
+    expect(await c.onActionClick(MEET)).toEqual({ kind: 'started' });
+    expect(sent.filter((m) => (m as { type: string }).type === 'offscreen.start')).toHaveLength(3);
+  });
+
+  it('(c) service worker was asleep: a click starts from scratch, and Stop still reaches a running capture', async () => {
+    const log = new CallLog();
+    const { deps, sent } = fakeBackground(log, { settings: REMEMBERED });
+    await new BackgroundController(deps).onActionClick(MEET); // capture runs in the offscreen document
+    const woken = new BackgroundController(deps); // fresh in-memory state
+    expect(woken.captureTabId).toBeNull();
+    await woken.stop();
+    expect(sent.filter((m) => (m as { type: string }).type === 'offscreen.stop')).toHaveLength(1);
+    expect(await woken.onActionClick(MEET)).toEqual({ kind: 'started' });
+  });
+
+  it('a panel disabled as the last way to close it is enabled again by the next click', async () => {
+    const { deps, panelOptions } = fakeBackground(new CallLog(), { settings: REMEMBERED });
+    const c = new BackgroundController(deps);
+    await c.disablePanel(7);
+    expect(panelOptions).toEqual([{ tabId: 7, enabled: false }]);
+    await c.onActionClick(MEET);
+    expect(panelOptions[1]).toEqual({ tabId: 7, enabled: true });
+  });
+});

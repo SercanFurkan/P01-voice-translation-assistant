@@ -18,6 +18,8 @@ export interface RunnerDeps {
    * Missing or rejecting = no. Asked once per meeting.
    */
   fetchPlatformSpeakers?: () => Promise<boolean>;
+  /** Is the backend HTTP API reachable (`GET /api/config` answers)? Used to word a failed connection. */
+  probeServer?: () => Promise<boolean>;
   timers?: Timers;
 }
 
@@ -77,6 +79,8 @@ export class MeetingRunner {
         this.deps.publish({ kind: 'phase', phase: phase === 'connecting' ? 'starting' : phase });
         if (phase === 'ended' || phase === 'failed') this.release();
       },
+      onFailure: (code, text) => this.deps.publish({ kind: 'failure', code, text }),
+      ...(this.deps.probeServer ? { probeServer: this.deps.probeServer } : {}),
       onActive: () => meet.onOnline(),
       onLost: () => meet.onOffline(),
       onDropped: (n) => {

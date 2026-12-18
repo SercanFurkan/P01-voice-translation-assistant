@@ -27,6 +27,17 @@ describe('startCapture', () => {
     expect(audio.worklet.port.onmessage).toBeNull();
   });
 
+  it('a socket closed before session.started publishes a readable failure, then failed', async () => {
+    const { runner, events, sockets } = runnerSetup(new CallLog());
+    await runner.start('sid', 'tok', OPTS);
+    sockets[0]!.drop();
+    await new Promise<void>((r) => setTimeout(r, 0));
+    const i = events.findIndex((e) => e.kind === 'failure');
+    expect(i).toBeGreaterThan(-1);
+    expect(events[i]).toMatchObject({ code: 'CONNECT_FAILED', text: expect.stringContaining('start.cmd') });
+    expect(events.slice(i)).toContainEqual({ kind: 'phase', phase: 'failed' });
+  });
+
   it('mic denied → tab-only with a warning', async () => {
     const audio = fakeAudio(undefined, { micDenied: true });
     const h = await startCapture(audio.deps, 'sid', true, () => undefined);
@@ -57,6 +68,7 @@ function runnerSetup(log: CallLog, audioOpts: { tabFails?: boolean; micDenied?: 
     publish: (e) => events.push(e),
     onFinished: () => finished++,
     timers: new FakeTimers(),
+    probeServer: async () => false,
   });
   return { runner, events, sockets, audio, finished: () => finished };
 }

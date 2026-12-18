@@ -85,6 +85,11 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
       void controller.continueStart(m.tabId, m.mic).then(sendResponse, () => sendResponse({ kind: 'panel_only' }));
       return true;
     }
+    case 'panel.disable': {
+      const m = msg as { type: 'panel.disable'; tabId: number };
+      void controller.disablePanel(m.tabId).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+      return true;
+    }
     case 'start.outcome':
       sendResponse(controller.lastOutcome);
       return false;

@@ -106,6 +106,14 @@ export class BackgroundController {
   /** Meeting tab whose start waits for one user action (login, consent, mic, server). Its activeTab grant stays valid until a reload. */
   pendingTabId: number | null = null;
   private readonly openedSessions = new Set<string>();
+  /** Tabs whose panel was switched off as the last way to close it; re-enabled by the next action click. */
+  private readonly panelDisabledTabs = new Set<number>();
+
+  /** Last-resort "close the panel": disable it for the tab (the next toolbar click / Alt+M enables it again). */
+  async disablePanel(tabId: number): Promise<void> {
+    this.panelDisabledTabs.add(tabId);
+    await this.deps.sidePanel.setOptions({ tabId, path: 'sidepanel.html', enabled: false });
+  }
 
   /**
    * Toolbar click or Alt+M (a user gesture on this tab, which also grants activeTab): open the panel FIRST,
@@ -115,6 +123,8 @@ export class BackgroundController {
   async onActionClick(tab: { id?: number; url?: string }): Promise<ClickOutcome> {
     const tabId = tab.id;
     if (tabId === undefined) return this.remember({ kind: 'panel_only' });
+    // A panel the user closed with "Paneli kapat" (fallback: disabled for the tab) is enabled again by this click.
+    if (this.panelDisabledTabs.delete(tabId)) void this.deps.sidePanel.setOptions({ tabId, path: 'sidepanel.html', enabled: true }).catch(() => undefined);
     const opened = this.deps.sidePanel.open({ tabId }).catch(() => undefined); // gesture-sensitive: before any await
     if (this.captureTabId !== null || !meetingPlatform(tab.url)) {
       await opened;
@@ -219,7 +229,13 @@ export class BackgroundController {
 
   /** Panel Stop, tab closed or meeting left: the offscreen document sends session.end. */
   async stop(): Promise<void> {
-    if (this.captureTabId === null) return;
+    if (this.captureTabId === null) {
+      // The service worker may have been asleep (state lost) while the offscreen document still captures: still stop it.
+      const url = this.deps.runtime.getURL(OFFSCREEN_PATH);
+      const existing = await this.deps.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'], documentUrls: [url] }).catch(() => []);
+      if (existing.length > 0) await this.deps.runtime.sendMessage({ target: 'offscreen', type: 'offscreen.stop' }).catch(() => undefined);
+      return;
+    }
     const tabId = this.captureTabId;
     this.captureTabId = null;
     void this.tellContentScript(tabId, false);

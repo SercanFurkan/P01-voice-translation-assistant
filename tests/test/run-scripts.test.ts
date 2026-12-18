@@ -115,4 +115,39 @@ describe.skipIf(!isWindows)('run scripts (Windows)', { timeout: 120_000 }, () =>
     expect(portListening(BUSY_PORT)).toBe(true);
     expect(c.exitCode).toBeNull();
   });
+
+  describe('start.ps1 extension origin check', () => {
+    const EXT = 'chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj';
+    // Own mock server on a free port (never 8787) in a child process (spawnSync blocks this event loop):
+    // 101 for the allowed origin, 403 otherwise.
+    const SERVER_JS = `
+      const http = require('http');
+      const allowed = process.argv[1] === 'allow';
+      const s = http.createServer();
+      s.on('upgrade', (req, sock) => {
+        if (allowed && req.headers.origin === '${EXT}') sock.end('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: websocket\\r\\nConnection: Upgrade\\r\\n\\r\\n');
+        else sock.end('HTTP/1.1 403 Forbidden\\r\\nContent-Length: 0\\r\\n\\r\\n');
+      });
+      s.listen(0, '127.0.0.1', () => console.log('PORT=' + s.address().port));
+    `;
+    async function mock(allowed: boolean): Promise<number> {
+      const c = spawn(process.execPath, ['-e', SERVER_JS, allowed ? 'allow' : 'deny'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      children.push(c);
+      return await new Promise<number>((res) => c.stdout!.on('data', (d: Buffer) => { const m = /PORT=(\d+)/.exec(String(d)); if (m) res(Number(m[1])); }));
+    }
+
+    it.skipIf(!isWindows)('reports "izinli" when the upgrade is accepted', async () => {
+      const port = await mock(true);
+      const r = ps(['-File', START, '-ExtensionCheckOnly', '-Port', String(port)]);
+      expect(r.stdout).toContain('Eklenti baglantisi: izinli');
+    });
+
+    it.skipIf(!isWindows)('warns with the origin to add when the upgrade is refused (403)', async () => {
+      const port = await mock(false);
+      const r = ps(['-File', START, '-ExtensionCheckOnly', '-Port', String(port)]);
+      expect(r.stdout).toContain('403');
+      expect(r.stdout).toContain(`,${EXT}`);
+      expect(r.stdout).toContain('ALLOWED_ORIGINS');
+    });
+  });
 });

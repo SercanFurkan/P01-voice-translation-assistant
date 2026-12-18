@@ -19,6 +19,7 @@ import { NotesView } from './NotesView';
 import { MicOffNote, StartCard, pendingAction } from './StartCard';
 import { buildSpeakerViews, resolveSpeaker } from './speakers';
 import { TranscriptRow } from './TranscriptRow';
+import { closeSidePanel } from './close-panel';
 import { useMicPermission } from './useMicPermission';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from './reducer';
 
@@ -176,6 +177,16 @@ export function App() {
     }, 2000);
   };
 
+  const closePanel = () => {
+    if (tabId === null) return void window.close();
+    void closeSidePanel(tabId, {
+      ...(chrome.sidePanel.close ? { sidePanelClose: (o: { tabId: number }) => chrome.sidePanel.close!(o) } : {}),
+      windowClose: () => window.close(),
+      stillOpen: () => new Promise<boolean>((r) => setTimeout(() => r(true), 250)),
+      disableForTab: async (id) => void (await chrome.runtime.sendMessage({ type: 'panel.disable', tabId: id } satisfies PanelRequest)),
+    });
+  };
+
   const absolute = (path: string) => `${BACKEND_URL}${path}`;
 
   return (
@@ -185,6 +196,7 @@ export function App() {
         <span className={`pill pill-${state.phase}`}>{phaseLabel(state.phase)}</span>
         {state.status && <span className="pill">STT: {state.status.stt}</span>}
         {state.lastPipelineMs !== null && <span className="pill">{(state.lastPipelineMs / 1000).toFixed(1)} sn</span>}
+        <button className="close-x" aria-label="Paneli kapat" title="Paneli kapat" onClick={closePanel}>✕</button>
       </header>
 
       {platformOfTab !== null && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} platform={platformOfTab} />}
@@ -268,7 +280,12 @@ export function App() {
 
       {!running && outcome?.kind === 'error' && !startError && <p className="error" role="alert">{outcome.message}</p>}
       {(startError || state.error) && <p className="error" role="alert">{startError ?? state.error?.message}</p>}
+      {state.phase === 'failed' && !running && tabId !== null && (
+        <button onClick={() => void continueStart()} disabled={busy}>Tekrar dene</button>
+      )}
       {state.warnings.map((w) => <p key={w} className="warning">{w}</p>)}
+
+      {!running && <p className="hint shortcut">Kısayol: Alt+M veya Minuvo simgesi</p>}
 
       <div className="transcript" ref={listRef} aria-live="polite">
         {state.rows.map((r, i) => {
@@ -301,6 +318,7 @@ export function App() {
               {state.finalNotes.length > 0 && <a className="btn" href={absolute(state.downloads.notes)} download>Notlar (.md)</a>}
             </p>
           )}
+          <button className="btn" onClick={closePanel}>Paneli kapat</button>
           <a className="btn primary" href={state.sessionId ? `${BACKEND_URL}/app/meeting/${encodeURIComponent(state.sessionId)}` : BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
         </section>
       )}
