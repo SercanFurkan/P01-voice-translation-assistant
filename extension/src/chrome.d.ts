@@ -48,6 +48,10 @@ declare namespace chrome {
     const onActivated: Event<(info: { tabId: number }) => void>;
   }
 
+  namespace windows {
+    function create(props: { url: string; type?: 'popup' | 'normal'; width?: number; height?: number; focused?: boolean }): Promise<unknown>;
+  }
+
   namespace tabCapture {
     function getMediaStreamId(options: { targetTabId?: number; consumerTabId?: number }): Promise<string>;
   }
