@@ -1,8 +1,9 @@
 import type { PanelRow } from './reducer';
 import type { SpeakerView } from './speakers';
 
-/** One transcript row; `speaker` is shown only when set (the caller hides repeats for consecutive rows). */
+/** One transcript row: speaker (only when set), the original, the translation clearly under it. */
 export function TranscriptRow({ row, speaker }: { row: PanelRow; speaker: SpeakerView | null }) {
+  const t = row.translation;
   return (
     <div className={row.final ? 'row' : 'row partial'}>
       {speaker && (
@@ -12,8 +13,9 @@ export function TranscriptRow({ row, speaker }: { row: PanelRow; speaker: Speake
         </div>
       )}
       <div className="orig">{row.text}</div>
-      {row.translation?.text && <div className="tr">{row.translation.text}</div>}
-      {row.translation?.status === 'failed' && <div className="tr failed">Çeviri alınamadı</div>}
+      {t?.text && <div className={t.status === 'streaming' ? 'tr streaming' : 'tr'}>{t.text}</div>}
+      {t?.status === 'pending' && !t.text && row.final && <div className="tr pending">Çeviriliyor…</div>}
+      {t?.status === 'failed' && <div className="tr failed">Çeviri alınamadı</div>}
     </div>
   );
 }

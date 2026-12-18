@@ -1,12 +1,25 @@
 import { useCallback, useMemo, useEffect, useReducer, useRef, useState } from 'react';
-import { LANGUAGES, type ConfigResponse, type ConsentNoticeResponse, type LanguageCode, type MeetingNotes } from '@p01/shared';
+import { LANGUAGES, type ConfigResponse, type ConsentNoticeResponse, type LanguageCode } from '@p01/shared';
 import { BACKEND_URL, platformSpeakersEnabled } from '../config';
 import { meetingPlatform } from '../meeting-tabs';
 import { MeetIndicator } from './MeetIndicator';
-import { PANEL_PORT, type AuthStatus, type CaptureOptions, type ClickOutcome, type PanelPortMessage, type StartResult } from '../messages';
+import {
+  MIC_FLAG_KEY,
+  PANEL_PORT,
+  PERMISSIONS_PATH,
+  type AuthStatus,
+  type ClickOutcome,
+  type MicHint,
+  type PanelPortMessage,
+  type PanelRequest,
+} from '../messages';
+import { browserMicDeps, requestMicrophone } from '../permissions/mic';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from '../settings';
+import { NotesView } from './NotesView';
+import { MicOffNote, StartCard, pendingAction } from './StartCard';
 import { buildSpeakerViews, resolveSpeaker } from './speakers';
 import { TranscriptRow } from './TranscriptRow';
+import { useMicPermission } from './useMicPermission';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from './reducer';
 
 type Action = { type: 'replay'; state: PanelState } | { type: 'event'; event: Parameters<typeof reducePanel>[1] };
@@ -16,30 +29,6 @@ function reducer(state: PanelState, action: Action): PanelState {
 }
 
 const languageName = (code: string) => LANGUAGES.find((l) => l.code === code)?.nativeName ?? code;
-
-function NotesView({ notes }: { notes: MeetingNotes }) {
-  return (
-    <section className="notes" lang={notes.language}>
-      <h3>{notes.title}</h3>
-      <p>{notes.overview}</p>
-      {notes.keyPoints.length > 0 && (
-        <ul>{notes.keyPoints.map((k, i) => <li key={i}>{k.text}</li>)}</ul>
-      )}
-      {notes.decisions.length > 0 && (
-        <>
-          <h4>Kararlar</h4>
-          <ul>{notes.decisions.map((k, i) => <li key={i}>{k.text}</li>)}</ul>
-        </>
-      )}
-      {notes.actionItems.length > 0 && (
-        <>
-          <h4>Takip işleri</h4>
-          <ul>{notes.actionItems.map((a, i) => <li key={i}>{a.task}{a.owner ? ` — ${a.owner}` : ''}{a.due ? ` (${a.due})` : ''}</li>)}</ul>
-        </>
-      )}
-    </section>
-  );
-}
 
 export function App() {
   const [state, dispatch] = useReducer(reducer, initialPanelState);
@@ -59,6 +48,10 @@ export function App() {
   const [notice, setNotice] = useState<ConsentNoticeResponse | null>(null);
   const [informed, setInformed] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [popupOpen, setPopupOpen] = useState(false);
+  const [confirmStop, setConfirmStop] = useState(false);
+  const micPerm = useMicPermission();
   const portRef = useRef<chrome.runtime.Port | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -113,6 +106,16 @@ export function App() {
     return () => clearInterval(timer);
   }, []);
 
+  // Logged in after the 2 minute wait of the service worker ran out: continue the pending start here.
+  const loginKickRef = useRef(false);
+  useEffect(() => {
+    if (outcome?.kind === 'login_needed' && auth?.hasToken && !loginKickRef.current) {
+      loginKickRef.current = true;
+      void continueStart();
+    }
+    if (outcome?.kind !== 'login_needed') loginKickRef.current = false;
+  });
+
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
   }, [state.rows.length]);
@@ -123,23 +126,42 @@ export function App() {
 
   const remembered = notice !== null && settings.consentVersion === notice.version;
 
-  const start = async () => {
+  /** Every start goes through the service worker's state machine (login, server, consent, mic) for this tab. */
+  const continueStart = async (mic?: MicHint) => {
     if (tabId === null) return;
     setStartError(null);
-    if (!notice || (!remembered && !informed)) return;
-    const options: CaptureOptions = {
-      mic,
-      sourceLanguage: langs.source,
-      targetLanguage: langs.target,
-      consent: { noticeVersion: notice.version, method: 'user_confirmed', confirmedAt: new Date().toISOString() },
-    };
-    if (informed && !remembered) await saveSettings(chrome.storage.local, { consentVersion: notice.version });
-    setSettings((s) => ({ ...s, consentVersion: informed ? notice.version : s.consentVersion }));
-    const res = (await chrome.runtime.sendMessage({ type: 'capture.start', tabId, options })) as StartResult;
-    if (!res.ok) {
-      setStartError(res.message);
-      if (res.error === 'NO_TOKEN') setAuth((a) => ({ hasToken: false, pairing: a?.pairing ?? null }));
+    setBusy(true);
+    try {
+      const req: PanelRequest = { type: 'start.continue', tabId, ...(mic ? { mic } : {}) };
+      const res = (await chrome.runtime.sendMessage(req)) as ClickOutcome | null;
+      setOutcome(res);
+      if (res?.kind === 'error') setStartError(res.message);
+    } finally {
+      setBusy(false);
     }
+  };
+
+  const confirmConsent = async () => {
+    if (!notice || !informed) return;
+    await saveSettings(chrome.storage.local, { consentVersion: notice.version });
+    setSettings((s) => ({ ...s, consentVersion: notice.version }));
+    await continueStart();
+  };
+
+  /** Microphone prompt inside the panel; right after the answer the pending start continues (no second click). */
+  const grantMic = async () => {
+    setBusy(true);
+    const res = await requestMicrophone(browserMicDeps());
+    if (res === 'blocked') {
+      // The panel could not show the prompt: a small popup window asks and continues the start itself.
+      setPopupOpen(true);
+      setBusy(false);
+      await chrome.windows.create({ url: chrome.runtime.getURL(PERMISSIONS_PATH), type: 'popup', width: 420, height: 320 }).catch(() => setPopupOpen(false));
+      return;
+    }
+    await chrome.storage.local.set({ [MIC_FLAG_KEY]: res === 'granted' });
+    setBusy(false);
+    await continueStart(res === 'granted' ? 'granted' : 'denied');
   };
 
   const pair = async () => {
@@ -157,7 +179,7 @@ export function App() {
   const absolute = (path: string) => `${BACKEND_URL}${path}`;
 
   return (
-    <main className="panel">
+    <main className={state.sessionState === 'ended' ? 'panel is-ended' : 'panel'}>
       <header>
         <strong>Minuvo</strong>
         <span className={`pill pill-${state.phase}`}>{phaseLabel(state.phase)}</span>
@@ -167,27 +189,28 @@ export function App() {
 
       {platformOfTab !== null && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} platform={platformOfTab} />}
 
-      {auth && !auth.hasToken && !running && (
-        <section className="card">
-          <p>
-            {auth.loginPending
-              ? "Minuvo'ya giriş yapın, sonra simgeye tekrar tıklayın (Alt+M)."
-              : "Minuvo'ya giriş yapın, sonra simgeye tekrar tıklayın."}
-          </p>
-          <a href={`${BACKEND_URL}/login?next=/app`} target="_blank" rel="noreferrer">Giriş sayfasını aç</a>
-          {auth.pairing ? (
-            <p>
-              Kod: <code className="code">{auth.pairing.code}</code>{' '}
-              <a href={auth.pairing.link} target="_blank" rel="noreferrer">Eşleştirme sayfasını aç</a>
-            </p>
-          ) : (
-            <p><small><a href="#pair" onClick={(e) => { e.preventDefault(); void pair(); }}>Başka bir tarayıcıdan mı? Kodla eşleştir</a></small></p>
-          )}
-        </section>
-      )}
-
       {!running && platformOfTab === null && (
         <p className="hint">Bir Google Meet, Teams veya Zoom toplantısı açın; sonra o sekmede Minuvo simgesine (veya Alt+M) tıklayın.</p>
+      )}
+
+      {!running && state.sessionState !== 'ended' && (
+        <StartCard
+          outcome={outcome}
+          micPerm={micPerm}
+          notice={notice}
+          informed={informed}
+          copied={copied}
+          busy={busy}
+          popupOpen={popupOpen}
+          auth={auth}
+          onInformed={setInformed}
+          onCopy={() => notice && void navigator.clipboard.writeText(notice.text).then(() => setCopied(true))}
+          onConfirmConsent={() => void confirmConsent()}
+          onGrantMic={() => void grantMic()}
+          onTabOnly={() => void continueStart('off')}
+          onRetry={() => void continueStart()}
+          onPair={() => void pair()}
+        />
       )}
 
       {!running && state.sessionState !== 'ended' && (
@@ -207,30 +230,16 @@ export function App() {
           <label>
             <input type="checkbox" checked={mic} onChange={(e) => change({ mic: e.target.checked })} /> Mikrofonumu da ekle (kulaklık önerilir)
           </label>
-          {!remembered && (
-            <fieldset className="consent">
-              <legend>Katılımcıları bilgilendirin</legend>
-              <p className="notice">{notice?.text ?? 'Bildirim metni yükleniyor…'}</p>
-              <button
-                disabled={!notice}
-                onClick={() => {
-                  if (!notice) return;
-                  void navigator.clipboard.writeText(notice.text).then(() => setCopied(true));
-                }}
-              >
-                {copied ? 'Panoya kopyalandı' : 'Bildirimi panoya kopyala'}
-              </button>
-              <small>Toplantı sohbetine kendiniz yapıştırın.</small>
-              <label>
-                <input type="checkbox" checked={informed} onChange={(e) => setInformed(e.target.checked)} /> Anladım, katılımcıları bilgilendireceğim — her toplantıda otomatik başlat
-              </label>
-            </fieldset>
+          <label>
+            <input type="checkbox" checked={settings.openAppPage} onChange={(e) => change({ openAppPage: e.target.checked })} /> Toplantıyı Minuvo web sayfasında da aç (arka planda)
+          </label>
+          {mic && micPerm === 'denied' && <MicOffNote />}
+          {pendingAction(outcome) === null && (
+            <button className="primary" disabled={tabId === null || busy || langs.source === langs.target || platformOfTab === null} onClick={() => void continueStart()}>
+              Başlat
+            </button>
           )}
-          <button className="primary" disabled={tabId === null || langs.source === langs.target || (!remembered && !informed) || !notice || platformOfTab === null} onClick={() => void start()}>
-            Başlat
-          </button>
-          {mic && <a href={chrome.runtime.getURL('permissions.html')} target="_blank" rel="noreferrer">Mikrofon izni ver (ilk kullanımda bir kez)</a>}
-          <small>Kısayol: Alt+M · Seçimler bir sonraki başlatmada geçerli olur.</small>
+          <small>Kısayol: Alt+M · Dil seçimleri bir sonraki başlatmada geçerli olur.</small>
         </section>
       )}
 
@@ -243,14 +252,21 @@ export function App() {
         </p>
       )}
 
-      {running && state.phase !== 'ending' && (
-        <button className="stop" onClick={() => void chrome.runtime.sendMessage({ type: 'capture.stop' })}>Durdur</button>
+      {running && ((mic && micPerm === 'denied') || (outcome?.kind === 'started' && outcome.micOff === 'denied')) && <MicOffNote />}
+      {running && outcome?.kind === 'started' && outcome.micOff === 'chosen' && <p className="warning">Mikrofon kapalı — yalnızca toplantı sesi çevriliyor.</p>}
+
+      {running && state.phase !== 'ending' && !confirmStop && (
+        <button className="stop" onClick={() => setConfirmStop(true)}>Durdur</button>
+      )}
+      {running && state.phase !== 'ending' && confirmStop && (
+        <div className="confirm-stop" role="alertdialog" aria-label="Toplantıyı bitir?">
+          <strong>Toplantıyı bitir?</strong>
+          <button className="stop" onClick={() => { setConfirmStop(false); void chrome.runtime.sendMessage({ type: 'capture.stop' }); }}>Evet, bitir</button>
+          <button onClick={() => setConfirmStop(false)}>Vazgeç</button>
+        </div>
       )}
 
       {!running && outcome?.kind === 'error' && !startError && <p className="error" role="alert">{outcome.message}</p>}
-      {!running && outcome?.kind === 'consent_needed' && !remembered && (
-        <p className="hint">Bildirimi bir kez onaylayın; sonraki toplantılarda tek tıkla başlar.</p>
-      )}
       {(startError || state.error) && <p className="error" role="alert">{startError ?? state.error?.message}</p>}
       {state.warnings.map((w) => <p key={w} className="warning">{w}</p>)}
 
@@ -266,27 +282,26 @@ export function App() {
       {state.sessionState !== 'ended' && state.liveNotes && (
         <details className="live-notes">
           <summary>Canlı not taslağı</summary>
-          <NotesView notes={state.liveNotes} />
+          <NotesView notes={state.liveNotes} speakers={speakerViews} />
         </details>
       )}
 
       {state.sessionState === 'ended' && (
         <section className="ended">
-          {notesPending(state) && <p>Notlar hazırlanıyor…</p>}
-          {state.finalNotes.map((n) => <NotesView key={n.language} notes={n} />)}
+          {state.notes?.speakerPass === 'running' && <p className="status-line">Konuşmacılar düzeltiliyor…</p>}
+          {state.notes?.speakerPass !== 'running' && notesPending(state) && <p className="status-line">Notlar hazırlanıyor…</p>}
+          {state.notes?.speakerPass !== 'running' && state.finalNotes.map((n) => <NotesView key={n.language} notes={n} speakers={speakerViews} />)}
           {state.notes?.variants.filter((v) => v.status === 'failed').map((v) => (
             <p key={v.language} className="warning">{languageName(v.language)} notlar hazırlanamadı.</p>
           ))}
           {state.downloads && (
             <p className="downloads">
-              <a href={absolute(state.downloads.markdown)} target="_blank" rel="noreferrer">Döküm (.md)</a>{' · '}
-              <a href={absolute(state.downloads.text)} target="_blank" rel="noreferrer">Döküm (.txt)</a>
-              {state.finalNotes.length > 0 && (
-                <>{' · '}<a href={absolute(state.downloads.notes)} target="_blank" rel="noreferrer">Notlar (.md)</a></>
-              )}
+              <a className="btn" href={absolute(state.downloads.markdown)} download>Döküm (.md)</a>
+              <a className="btn" href={absolute(state.downloads.text)} download>Döküm (.txt)</a>
+              {state.finalNotes.length > 0 && <a className="btn" href={absolute(state.downloads.notes)} download>Notlar (.md)</a>}
             </p>
           )}
-          <a href={state.sessionId ? `${BACKEND_URL}/app/meeting/${encodeURIComponent(state.sessionId)}` : BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
+          <a className="btn primary" href={state.sessionId ? `${BACKEND_URL}/app/meeting/${encodeURIComponent(state.sessionId)}` : BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
         </section>
       )}
     </main>
