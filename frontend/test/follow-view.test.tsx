@@ -24,7 +24,7 @@ const row = (index: number, text: string, translated: string) =>
   segment(index, {
     text,
     speakerId: 'spk-1',
-    translation: { status: 'final', language: 'en', text: translated },
+    translation: { status: 'done', language: 'en', text: translated },
   });
 
 function open(h: Harness) {
