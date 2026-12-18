@@ -268,6 +268,9 @@ export function App() {
 
       {!running && outcome?.kind === 'error' && !startError && <p className="error" role="alert">{outcome.message}</p>}
       {(startError || state.error) && <p className="error" role="alert">{startError ?? state.error?.message}</p>}
+      {state.phase === 'failed' && !running && tabId !== null && (
+        <button onClick={() => void continueStart()} disabled={busy}>Tekrar dene</button>
+      )}
       {state.warnings.map((w) => <p key={w} className="warning">{w}</p>)}
 
       <div className="transcript" ref={listRef} aria-live="polite">

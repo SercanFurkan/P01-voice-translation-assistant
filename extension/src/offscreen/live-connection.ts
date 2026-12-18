@@ -61,8 +61,21 @@ export interface LiveConnectionOptions {
   onActive?: () => void;
   /** The socket that carried the session closed (a reconnect follows unless the meeting is over). */
   onLost?: () => void;
+  /** The socket closed before the session started: a user-facing (Turkish) reason, shown next to the failed state. */
+  onFailure?: (code: string, text: string) => void;
+  /** Quick reachability check of the backend HTTP API (distinguishes "server down" from "upgrade refused"). */
+  probeServer?: () => Promise<boolean>;
   timers?: Timers;
 }
+
+export const SERVER_DOWN_TEXT =
+  'Minuvo sunucusuna bağlanılamadı. Sunucu çalışıyor mu? scripts\\start.cmd ile başlatın.';
+export const ORIGIN_REFUSED_TEXT =
+  'Sunucu çalışıyor ama eklentinin bağlantısını kabul etmedi. .env içindeki ALLOWED_ORIGINS eklentiye izin vermiyor olabilir: ' +
+  'satıra ,chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj ekleyin ya da satırı silin, sonra sunucuyu yeniden başlatın.';
+export const CONNECT_FAILED_TEXT =
+  'Minuvo sunucusuna bağlanılamadı. Sunucu çalışıyor mu (scripts\\start.cmd)? Çalışıyorsa .env içindeki ALLOWED_ORIGINS eklentiye izin vermiyor olabilir: ' +
+  'satıra ,chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj ekleyin ya da satırı silin.';
 
 /**
  * One meeting over /ws (ARCHITECTURE §6.1, §8, §14.5): `auth {token}` first, then session.start (or session.resume
@@ -242,7 +255,7 @@ export class LiveConnection {
     if (this.phase === 'ended' || this.phase === 'failed') return;
     // Never started: nothing to resume, report failure.
     if (!this.sessionId) {
-      this.setPhase('failed');
+      void this.failBeforeStart();
       return;
     }
     this.offlineSince ??= this.timers.now();
@@ -254,6 +267,21 @@ export class LiveConnection {
     const delay = RECONNECT_DELAYS_MS[Math.min(this.attempt, RECONNECT_DELAYS_MS.length - 1)]!;
     this.attempt++;
     this.retryTimer = this.timers.setTimeout(() => this.open(), delay);
+  }
+
+  /** Never started: say why (a refused upgrade is only an error + close 1006 in a browser), then fail. */
+  private async failBeforeStart(): Promise<void> {
+    let text = CONNECT_FAILED_TEXT;
+    if (this.opts.probeServer) {
+      try {
+        text = (await this.opts.probeServer()) ? ORIGIN_REFUSED_TEXT : SERVER_DOWN_TEXT;
+      } catch {
+        text = SERVER_DOWN_TEXT;
+      }
+    }
+    if (this.phase === 'ended' || this.phase === 'failed') return;
+    this.opts.onFailure?.('CONNECT_FAILED', text);
+    this.setPhase('failed');
   }
 
   private send(msg: ClientMessage): void {

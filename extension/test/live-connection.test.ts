@@ -3,12 +3,15 @@ import type { ServerMessageV3 as ServerMessage } from '@p01/shared';
 import { LiveConnection, MAX_BUFFERED_FRAMES, type ConnectionPhase } from '../src/offscreen/live-connection';
 import { FakeSocket, FakeTimers } from './fakes';
 
-function setup() {
+const flush = () => new Promise<void>((r) => setTimeout(r, 0));
+
+function setup(probeServer?: () => Promise<boolean>) {
   const sockets: FakeSocket[] = [];
   const timers = new FakeTimers();
   const phases: ConnectionPhase[] = [];
   const messages: ServerMessage[] = [];
   const dropped: number[] = [];
+  const failures: string[] = [];
   const conn = new LiveConnection({
     url: 'ws://127.0.0.1:8787/ws',
     token: 'tok-abc',
@@ -21,9 +24,11 @@ function setup() {
     onMessage: (m) => messages.push(m),
     onPhase: (p) => phases.push(p),
     onDropped: (n) => dropped.push(n),
+    onFailure: (_c, t) => failures.push(t),
+    ...(probeServer ? { probeServer } : {}),
     timers,
   });
-  return { conn, sockets, timers, phases, messages, dropped };
+  return { conn, sockets, timers, phases, messages, dropped, failures };
 }
 
 const started = { type: 'session.started', sessionId: 'sess-1', resumeToken: 'rt-1', config: {}, startedAt: '', services: {}, downloads: {} };
@@ -115,11 +120,31 @@ describe('LiveConnection', () => {
     expect(phases).toEqual(['failed']);
   });
 
-  it('a socket that closes before the session started fails (nothing to resume)', () => {
-    const { conn, sockets, phases } = setup();
+  it('a socket that closes before the session started fails (nothing to resume) with a reason text', async () => {
+    const { conn, sockets, phases, failures } = setup();
     conn.connect();
     sockets[0]!.drop();
+    await flush();
     expect(phases).toEqual(['failed']);
+    expect(failures).toHaveLength(1);
+    expect(failures[0]).toContain('ALLOWED_ORIGINS');
+  });
+
+  it('a refused upgrade with the server reachable names the origin; unreachable names the server', async () => {
+    const up = setup(async () => true);
+    up.conn.connect();
+    up.sockets[0]!.drop();
+    await flush();
+    expect(up.failures[0]).toContain('chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj');
+    expect(up.failures[0]).toContain('kabul etmedi');
+
+    const down = setup(async () => false);
+    down.conn.connect();
+    down.sockets[0]!.drop();
+    await flush();
+    expect(down.failures[0]).toContain('start.cmd');
+    expect(down.failures[0]).not.toContain('ALLOWED_ORIGINS');
+    expect(down.phases).toEqual(['failed']);
   });
 
   it('gives up after the resume grace', () => {

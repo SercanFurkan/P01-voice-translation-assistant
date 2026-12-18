@@ -20,6 +20,13 @@ const runner = new MeetingRunner({
   wsUrl: wsUrl(),
   publish: (e) => hub.publish(e),
   fetchPlatformSpeakers: async () => platformSpeakersEnabled(await (await fetch(`${BACKEND_URL}/api/config`)).json()),
+  probeServer: async () => {
+    try {
+      return (await fetch(`${BACKEND_URL}/api/config`)).ok;
+    } catch {
+      return false;
+    }
+  },
   onFinished: () => void chrome.runtime.sendMessage({ type: 'capture.finished' }).catch(() => undefined),
 });
 

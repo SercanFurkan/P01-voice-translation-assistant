@@ -214,3 +214,14 @@ describe('panel speakers', () => {
     expect(s.rows[0]!.translation?.text).toBe('Hello.');
   });
 });
+
+describe('failed state is never silent', () => {
+  it('shows a fatal server error message, keeps an existing failure text, and falls back to a generic one', () => {
+    const fatal = fold([S({ type: 'error', fatal: true, error: { code: 'ORIGIN_NOT_ALLOWED', message: 'Origin not allowed', retryable: false } }), { kind: 'phase', phase: 'failed' }]);
+    expect(fatal.error?.message).toBe('Origin not allowed');
+    const withText = fold([{ kind: 'failure', code: 'CONNECT_FAILED', text: 'Sunucu yok' }, { kind: 'phase', phase: 'failed' }]);
+    expect(withText.error?.message).toBe('Sunucu yok');
+    const bare = fold([{ kind: 'phase', phase: 'failed' }]);
+    expect(bare.error?.message).toBeTruthy();
+  });
+});
