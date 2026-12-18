@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useParams } from 'react-router';
 import { Button } from '../components/Button';
 import { GlassPanel } from '../components/GlassPanel';
 import { Icon, type IconName } from '../components/Icon';
 import { EndedView } from '../meeting/ended/EndedView';
+import { FollowView } from '../meeting/follow/FollowView';
 import { LiveView } from '../meeting/live/LiveView';
 import { ButtonLink } from '../meeting/button-link';
 import { useMeetingContext } from '../meeting/meeting-context';
 import { meetingPath } from '../meeting/use-session-route';
 import './meeting-page.css';
 
-type Opening = 'loading' | 'not-live' | 'not-found' | 'error';
+type Opening = 'loading' | 'following' | 'not-live' | 'not-found' | 'error';
 
 function StateCard({
   icon,
@@ -39,7 +40,7 @@ function StateCard({
 /**
  * /app/meeting/:sessionId. A meeting this browser is running shows the live screen, then the notes.
  * Opened any other way (reload, pasted link) the session is looked up on the server: an ended
- * meeting shows its notes, a still-running one cannot be resumed, an unknown id is "not found".
+ * meeting shows its notes, a still-running one (the extension's) is followed read-only until it ends, an unknown id is "not found".
  */
 export default function MeetingPage() {
   const { sessionId = '' } = useParams();
@@ -48,6 +49,8 @@ export default function MeetingPage() {
   const own = state.sessionId === sessionId && state.phase !== 'idle' && state.phase !== 'starting';
   const [opening, setOpening] = useState<Opening>('loading');
   const [attempt, setAttempt] = useState(0);
+  const busyRef = useRef(false);
+  busyRef.current = state.phase === 'live' || state.phase === 'starting' || state.phase === 'ending';
 
   useEffect(() => {
     if (own || !sessionId) return;
@@ -57,7 +60,10 @@ export default function MeetingPage() {
       .then((result) => {
         if (cancelled) return;
         // 'ended' fills the in-memory state, which flips `own`; nothing else to show.
-        if (result !== 'ended') setOpening(result === 'live-elsewhere' ? 'not-live' : 'not-found');
+        if (result === 'ended') return;
+        if (result === 'not-found') setOpening('not-found');
+        // This tab is busy with its own meeting: following another one would be confusing.
+        else setOpening(busyRef.current ? 'not-live' : 'following');
       })
       .catch(() => {
         if (!cancelled) setOpening('error');
@@ -69,6 +75,7 @@ export default function MeetingPage() {
   }, [sessionId, attempt, loadEnded]);
 
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const gone = useCallback(() => setOpening('not-found'), []);
 
   if (own) {
     return state.phase === 'live' || state.phase === 'ending' ? <LiveView /> : <EndedView />;
@@ -87,6 +94,8 @@ export default function MeetingPage() {
           </p>
         </div>
       );
+    case 'following':
+      return <FollowView sessionId={sessionId} onEnded={retry} onGone={gone} />;
     case 'not-live':
       return (
         <StateCard icon="clock" title="This meeting is no longer live">

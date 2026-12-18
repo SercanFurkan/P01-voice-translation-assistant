@@ -1,0 +1,76 @@
+/* Following a meeting that runs in the extension: reuses the .live column and the transcript surface. */
+.follow__badge {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  margin: 0;
+}
+.follow__title {
+  font-family: var(--font-heading);
+  font-weight: 700;
+}
+.follow__sub {
+  opacity: 0.75;
+  font-size: 0.875rem;
+}
+.follow__dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--color-accent);
+  animation: follow-pulse 1.6s ease-in-out infinite;
+}
+@keyframes follow-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .follow__dot {
+    animation: none;
+  }
+}
+.follow__offline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: 0.875rem;
+  opacity: 0.85;
+}
+.follow__wait {
+  display: grid;
+  flex: 1;
+  place-content: center;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+  color: var(--color-accent);
+}
+.follow__wait p {
+  margin: 0;
+  color: inherit;
+}
+.follow__wait-title {
+  font-family: var(--font-heading);
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+.follow__wait p:last-child {
+  max-width: 36ch;
+  opacity: 0.85;
+}
+@media (max-width: 640px) {
+  .follow__sub {
+    display: none;
+  }
+}
+.follow__tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-3);
+}

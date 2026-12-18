@@ -398,7 +398,7 @@ describe('Live meeting screen', () => {
 /* ---------------- opening the route without an in-memory session ---------------- */
 
 describe('Meeting route without a live session', () => {
-  it('says the meeting is no longer live when the server still runs it', async () => {
+  it('follows a meeting the server still runs (read-only) instead of dead-ending', async () => {
     const h = harness();
     h.api.getSession.mockResolvedValue({
       sessionId: 's9',
@@ -414,9 +414,9 @@ describe('Meeting route without a live session', () => {
     h.api.getNotes.mockResolvedValue({ notes: readyInfo, finalNotes: [], liveNotes: null });
     renderRoutes(h, '/app/meeting/s9');
     expect(screen.getByRole('status').textContent).toContain('Opening your meeting');
-    expect(await screen.findByRole('heading', { name: 'This meeting is no longer live' })).toBeTruthy();
+    expect(await screen.findByText('Live in the Minuvo extension')).toBeTruthy();
     expect(h.api.getSession).toHaveBeenCalledWith('s9');
-    expect(screen.getByRole('link', { name: /New meeting/ }).getAttribute('href')).toBe('/app/new');
+    expect(screen.queryByRole('heading', { name: 'This meeting is no longer live' })).toBeNull();
   });
 
   it('says the meeting was not found for an unknown id', async () => {
