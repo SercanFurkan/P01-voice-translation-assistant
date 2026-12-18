@@ -1,5 +1,5 @@
 /**
- * Selector table for the Zoom web client (app.zoom.us/wc/...). Same rules as `../meet/selectors.ts`: structure and BEM
+ * Selector table for the Zoom web client (app.zoom.us/wc/..., also <vanity>.zoom.us/wc/...). Same rules as `../meet/selectors.ts`: structure and BEM
  * class names that Zoom keeps (they are not hashed) before anything else; nothing here was recorded by us from a live
  * call (V = reported verified live by that project, U = unverified/older). `tools/meet-probe.js` measures the real page.
  *

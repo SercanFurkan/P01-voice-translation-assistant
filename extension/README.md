@@ -63,7 +63,7 @@ content scripts into tabs that were open before).
   replaced by `<NAME>`), talk in turns for 20 s, send back the JSON it prints.
 - Fixtures in `test/fixtures/meet/` are reconstructed from public reports, not recordings; see its README.
 
-### Microsoft Teams web (teams.microsoft.com, teams.live.com)
+### Microsoft Teams web (teams.microsoft.com, teams.live.com, teams.cloud.microsoft)
 
 Same path, adapter `src/meet/platforms/teams/` (selector table and sources in its `selectors.ts`; fixtures in
 `test/fixtures/teams/`). Teams tiles carry no participant id, so the extension derives an opaque id from the display name
@@ -71,7 +71,7 @@ Same path, adapter `src/meet/platforms/teams/` (selector table and sources in it
 (`[data-tid="voice-level-stream-outline"]`, computed `::before` opacity); Teams updates it about once a second, so edges are
 coarser than on Meet. Your own tile has no ring: your voice comes from the microphone channel on the server side.
 
-### Zoom web client (app.zoom.us/wc/...)
+### Zoom web client (*.zoom.us/wc/..., usually app.zoom.us)
 
 Adapter `src/meet/platforms/zoom/` (selectors and sources in its `selectors.ts`; fixtures in `test/fixtures/zoom/`). Ids come
 from `video-player[node-id]` when the page has it, else from the display name (`zoom:<hash>`). Speaking = the `--active`
