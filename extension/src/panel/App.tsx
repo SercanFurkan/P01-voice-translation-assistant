@@ -17,8 +17,9 @@ import { browserMicDeps, requestMicrophone } from '../permissions/mic';
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from '../settings';
 import { NotesView } from './NotesView';
 import { MicOffNote, StartCard, pendingAction } from './StartCard';
-import { buildSpeakerViews, resolveSpeaker } from './speakers';
-import { TranscriptRow } from './TranscriptRow';
+import { buildSpeakerViews } from './speakers';
+import { Logo } from './Logo';
+import { Subtitles } from './Subtitles';
 import { closeSidePanel } from './close-panel';
 import { useMicPermission } from './useMicPermission';
 import { initialPanelState, notesPending, reducePanel, type PanelState } from './reducer';
@@ -27,6 +28,14 @@ type Action = { type: 'replay'; state: PanelState } | { type: 'event'; event: Pa
 
 function reducer(state: PanelState, action: Action): PanelState {
   return action.type === 'replay' ? action.state : reducePanel(state, action.event);
+}
+
+const LARGE_KEY = 'minuvo.panel.large';
+function readLarge(): boolean {
+  try { return localStorage.getItem(LARGE_KEY) === '1'; } catch { return false; }
+}
+function writeLarge(v: boolean): void {
+  try { localStorage.setItem(LARGE_KEY, v ? '1' : '0'); } catch { /* storage unavailable: keep the choice for this session only */ }
 }
 
 const languageName = (code: string) => LANGUAGES.find((l) => l.code === code)?.nativeName ?? code;
@@ -54,7 +63,9 @@ export function App() {
   const [confirmStop, setConfirmStop] = useState(false);
   const micPerm = useMicPermission();
   const portRef = useRef<chrome.runtime.Port | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const [largeText, setLargeText] = useState(readLarge);
+  const toggleLarge = () => setLargeText((v) => { writeLarge(!v); return !v; });
 
   // Rebuild state from the offscreen document's cache; reconnect if it was not there yet.
   const connect = useCallback(() => {
@@ -116,10 +127,6 @@ export function App() {
     }
     if (outcome?.kind !== 'login_needed') loginKickRef.current = false;
   });
-
-  useEffect(() => {
-    listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
-  }, [state.rows.length]);
 
   const platformOfTab = meetingPlatform(tabUrl);
   const speakerViews = useMemo(() => buildSpeakerViews(state.speakers), [state.speakers]);
@@ -190,20 +197,31 @@ export function App() {
   const absolute = (path: string) => `${BACKEND_URL}${path}`;
 
   return (
-    <main className={state.sessionState === 'ended' ? 'panel is-ended' : 'panel'}>
-      <header>
-        <strong>Minuvo</strong>
-        <span className={`pill pill-${state.phase}`}>{phaseLabel(state.phase)}</span>
-        {state.status && <span className="pill">STT: {state.status.stt}</span>}
-        {state.lastPipelineMs !== null && <span className="pill">{(state.lastPipelineMs / 1000).toFixed(1)} sn</span>}
-        <button className="close-x" aria-label="Paneli kapat" title="Paneli kapat" onClick={closePanel}>✕</button>
+    <main className={['panel', state.sessionState === 'ended' ? 'is-ended' : '', running ? 'is-running' : '', largeText ? 'is-large' : ''].filter(Boolean).join(' ')}>
+      <header className="top">
+        <Logo />
+        <div className="pills">
+          <span className={`pill pill-${state.phase}`}><span className="pill-dot" aria-hidden="true" />{phaseLabel(state.phase)}</span>
+          {state.status && <span className="pill">STT: {state.status.stt}</span>}
+          {state.lastPipelineMs !== null && <span className="pill" title="Konuşmadan çeviriye geçen süre">{(state.lastPipelineMs / 1000).toFixed(1)} sn</span>}
+        </div>
+        <button className="close-x" aria-label="Paneli kapat" title="Paneli kapat" onClick={closePanel}>
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true" focusable="false"><path d="M2 2l10 10M12 2L2 12" /></svg>
+        </button>
       </header>
 
-      {platformOfTab !== null && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} platform={platformOfTab} />}
+      {platformOfTab !== null && state.sessionState !== 'ended' && <MeetIndicator tabId={tabId} serverAccepts={serverAccepts} platform={platformOfTab} />}
 
       {!running && platformOfTab === null && (
         <p className="hint">Bir Google Meet, Teams veya Zoom toplantısı açın; sonra o sekmede Minuvo simgesine (veya Alt+M) tıklayın.</p>
       )}
+
+      {!running && outcome?.kind === 'error' && !startError && <p className="error" role="alert">{outcome.message}</p>}
+      {(startError || state.error) && <p className="error" role="alert">{startError ?? state.error?.message}</p>}
+      {state.phase === 'failed' && !running && tabId !== null && (
+        <button className="btn primary wide" onClick={() => void continueStart()} disabled={busy}>Tekrar dene</button>
+      )}
+      {state.warnings.map((w) => <p key={w} className="warning">{w}</p>)}
 
       {!running && state.sessionState !== 'ended' && (
         <StartCard
@@ -226,39 +244,46 @@ export function App() {
       )}
 
       {!running && state.sessionState !== 'ended' && (
-        <section className="controls">
-          <label>
-            Konuşulan dil{' '}
-            <select value={langs.source} onChange={(e) => change({ sourceLanguage: e.target.value as LanguageCode })}>
-              {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.nativeName}</option>)}
-            </select>
+        <section className="card settings">
+          <h2>Çeviri ayarları</h2>
+          <div className="langs">
+            <label className="field">
+              <span>Konuşulan dil</span>
+              <select value={langs.source} onChange={(e) => change({ sourceLanguage: e.target.value as LanguageCode })}>
+                {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.nativeName}</option>)}
+              </select>
+            </label>
+            <span className="swap" aria-hidden="true">⇄</span>
+            <label className="field">
+              <span>Çeviri dili</span>
+              <select value={langs.target} onChange={(e) => change({ targetLanguage: e.target.value as LanguageCode })}>
+                {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.nativeName}</option>)}
+              </select>
+            </label>
+          </div>
+          <label className="toggle">
+            <input type="checkbox" checked={mic} onChange={(e) => change({ mic: e.target.checked })} />
+            <span className="toggle-text">Mikrofonumu da ekle <small>kulaklık önerilir</small></span>
           </label>
-          <label>
-            Çeviri dili{' '}
-            <select value={langs.target} onChange={(e) => change({ targetLanguage: e.target.value as LanguageCode })}>
-              {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.nativeName}</option>)}
-            </select>
-          </label>
-          <label>
-            <input type="checkbox" checked={mic} onChange={(e) => change({ mic: e.target.checked })} /> Mikrofonumu da ekle (kulaklık önerilir)
-          </label>
-          <label>
-            <input type="checkbox" checked={settings.openAppPage} onChange={(e) => change({ openAppPage: e.target.checked })} /> Toplantıyı Minuvo web sayfasında da aç (arka planda)
+          <label className="toggle">
+            <input type="checkbox" checked={settings.openAppPage} onChange={(e) => change({ openAppPage: e.target.checked })} />
+            <span className="toggle-text">Toplantıyı Minuvo web sayfasında da aç <small>arka planda</small></span>
           </label>
           {mic && micPerm === 'denied' && <MicOffNote />}
           {pendingAction(outcome) === null && (
-            <button className="primary" disabled={tabId === null || busy || langs.source === langs.target || platformOfTab === null} onClick={() => void continueStart()}>
+            <button className="btn primary wide" disabled={tabId === null || busy || langs.source === langs.target || platformOfTab === null} onClick={() => void continueStart()}>
               Başlat
             </button>
           )}
-          <small>Kısayol: Alt+M · Dil seçimleri bir sonraki başlatmada geçerli olur.</small>
+          <small className="fine">Kısayol: Alt+M · Dil seçimleri bir sonraki başlatmada geçerli olur.</small>
         </section>
       )}
 
       {running && notice && (
         <p className="recording">
+          <span className="rec-dot" aria-hidden="true" />
           Kayıt sürüyor —{' '}
-          <button onClick={() => void navigator.clipboard.writeText(notice.text).then(() => setCopied(true))}>
+          <button className="link" onClick={() => void navigator.clipboard.writeText(notice.text).then(() => setCopied(true))}>
             {copied ? 'Panoya kopyalandı' : 'bildirimi panoya kopyala'}
           </button>
         </p>
@@ -267,34 +292,31 @@ export function App() {
       {running && ((mic && micPerm === 'denied') || (outcome?.kind === 'started' && outcome.micOff === 'denied')) && <MicOffNote />}
       {running && outcome?.kind === 'started' && outcome.micOff === 'chosen' && <p className="warning">Mikrofon kapalı — yalnızca toplantı sesi çevriliyor.</p>}
 
-      {running && state.phase !== 'ending' && !confirmStop && (
-        <button className="stop" onClick={() => setConfirmStop(true)}>Durdur</button>
-      )}
-      {running && state.phase !== 'ending' && confirmStop && (
-        <div className="confirm-stop" role="alertdialog" aria-label="Toplantıyı bitir?">
-          <strong>Toplantıyı bitir?</strong>
-          <button className="stop" onClick={() => { setConfirmStop(false); void chrome.runtime.sendMessage({ type: 'capture.stop' }); }}>Evet, bitir</button>
-          <button onClick={() => setConfirmStop(false)}>Vazgeç</button>
-        </div>
+      {!running && state.sessionState !== 'ended' && <p className="hint shortcut">Kısayol: Alt+M veya Minuvo simgesi</p>}
+
+      {(running || (state.sessionState !== 'ended' && state.rows.length > 0)) && (
+        <Subtitles rows={state.rows} speakers={speakerViews} showAll={showAll} waiting={running} />
       )}
 
-      {!running && outcome?.kind === 'error' && !startError && <p className="error" role="alert">{outcome.message}</p>}
-      {(startError || state.error) && <p className="error" role="alert">{startError ?? state.error?.message}</p>}
-      {state.phase === 'failed' && !running && tabId !== null && (
-        <button onClick={() => void continueStart()} disabled={busy}>Tekrar dene</button>
+      {running && (
+        <footer className="dock">
+          {state.phase !== 'ending' && confirmStop ? (
+            <div className="confirm-stop" role="alertdialog" aria-label="Toplantıyı bitir?">
+              <strong>Toplantıyı bitir?</strong>
+              <div className="confirm-actions">
+                <button className="btn stop" onClick={() => { setConfirmStop(false); void chrome.runtime.sendMessage({ type: 'capture.stop' }); }}>Evet, bitir</button>
+                <button className="btn" onClick={() => setConfirmStop(false)}>Vazgeç</button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <button className="btn tool" aria-pressed={showAll} onClick={() => setShowAll((v) => !v)}>Tüm döküm</button>
+              <button className="btn tool aa" aria-pressed={largeText} aria-label="Büyük yazı" title="Büyük yazı" onClick={toggleLarge}>Aa</button>
+              {state.phase !== 'ending' && <button className="btn stop" onClick={() => setConfirmStop(true)}>Durdur</button>}
+            </>
+          )}
+        </footer>
       )}
-      {state.warnings.map((w) => <p key={w} className="warning">{w}</p>)}
-
-      {!running && <p className="hint shortcut">Kısayol: Alt+M veya Minuvo simgesi</p>}
-
-      <div className="transcript" ref={listRef} aria-live="polite">
-        {state.rows.map((r, i) => {
-          const view = resolveSpeaker(speakerViews, r.speakerId);
-          const prev = i > 0 ? resolveSpeaker(speakerViews, state.rows[i - 1]!.speakerId) : null;
-          const repeat = view !== null && prev !== null && prev.name === view.name && prev.colorIndex === view.colorIndex;
-          return <TranscriptRow key={r.id} row={r} speaker={repeat ? null : view} />;
-        })}
-      </div>
 
       {state.sessionState !== 'ended' && state.liveNotes && (
         <details className="live-notes">
@@ -305,21 +327,32 @@ export function App() {
 
       {state.sessionState === 'ended' && (
         <section className="ended">
-          {state.notes?.speakerPass === 'running' && <p className="status-line">Konuşmacılar düzeltiliyor…</p>}
-          {state.notes?.speakerPass !== 'running' && notesPending(state) && <p className="status-line">Notlar hazırlanıyor…</p>}
+          {state.notes?.speakerPass === 'running' && <p className="status-line"><span className="spinner" aria-hidden="true" />Konuşmacılar düzeltiliyor…</p>}
+          {state.notes?.speakerPass !== 'running' && notesPending(state) && <p className="status-line"><span className="spinner" aria-hidden="true" />Notlar hazırlanıyor…</p>}
           {state.notes?.speakerPass !== 'running' && state.finalNotes.map((n) => <NotesView key={n.language} notes={n} speakers={speakerViews} />)}
           {state.notes?.variants.filter((v) => v.status === 'failed').map((v) => (
             <p key={v.language} className="warning">{languageName(v.language)} notlar hazırlanamadı.</p>
           ))}
-          {state.downloads && (
-            <p className="downloads">
-              <a className="btn" href={absolute(state.downloads.markdown)} download>Döküm (.md)</a>
-              <a className="btn" href={absolute(state.downloads.text)} download>Döküm (.txt)</a>
-              {state.finalNotes.length > 0 && <a className="btn" href={absolute(state.downloads.notes)} download>Notlar (.md)</a>}
-            </p>
+          {state.rows.length > 0 && (
+            <details className="all-transcript">
+              <summary>Tüm döküm ({state.rows.length})</summary>
+              <Subtitles rows={state.rows} speakers={speakerViews} showAll />
+            </details>
           )}
-          <button className="btn" onClick={closePanel}>Paneli kapat</button>
-          <a className="btn primary" href={state.sessionId ? `${BACKEND_URL}/app/meeting/${encodeURIComponent(state.sessionId)}` : BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
+          {state.downloads && (
+            <div className="downloads">
+              <h4>İndir</h4>
+              <div className="download-links">
+                <a className="btn" href={absolute(state.downloads.markdown)} download>Döküm (.md)</a>
+                <a className="btn" href={absolute(state.downloads.text)} download>Döküm (.txt)</a>
+                {state.finalNotes.length > 0 && <a className="btn" href={absolute(state.downloads.notes)} download>Notlar (.md)</a>}
+              </div>
+            </div>
+          )}
+          <div className="end-actions">
+            <a className="btn primary" href={state.sessionId ? `${BACKEND_URL}/app/meeting/${encodeURIComponent(state.sessionId)}` : BACKEND_URL} target="_blank" rel="noreferrer">Minuvo'da aç</a>
+            <button className="btn" onClick={closePanel}>Paneli kapat</button>
+          </div>
         </section>
       )}
     </main>

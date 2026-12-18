@@ -1,0 +1,49 @@
+/*
+ * Minuvo tokens, COPIED from frontend/src/styles/tokens.css (+ speaker colours from frontend/src/speakers/speakers.css).
+ * Style lock: .tastemaker/style-lock.md ("Ember Light": warm cream ground, amber primary, jade accent).
+ * Keep in sync by hand; the extension does not import across workspaces.
+ */
+:root {
+  color-scheme: light;
+
+  --color-text: #211912;
+  --color-bg: #fef5ef;
+  --color-surface: #f4ebe5;
+  --color-primary: #a45d1c;
+  --color-on-primary: #ffffff;
+  --color-secondary: #f4d8c4;
+  --color-accent: #147d6c;
+  --color-border: #e3dbd5;
+
+  --font-heading: 'Epilogue Variable', system-ui, sans-serif;
+  --font-body: 'Nunito Variable', system-ui, sans-serif;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 20px;
+
+  --glass-border: rgb(33 25 18 / 0.12);
+  --glass-edge: rgb(255 255 255 / 0.8);
+  --glass-shadow: 0 8px 30px rgb(120 72 30 / 0.1), 0 1px 2px rgb(120 72 30 / 0.06);
+  --glass-readable-bg: rgb(255 250 246 / 0.92);
+
+  --focus-ring: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-accent);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* Speaker colours: each >= 4.5:1 on the readable surface. */
+  --speaker-1: #9a4a12;
+  --speaker-2: #0f6e5e;
+  --speaker-3: #5648a8;
+  --speaker-4: #a3304f;
+  --speaker-5: #47661a;
+  --speaker-6: #1f639a;
+  --speaker-7: #b0361c;
+  --speaker-8: #5a6370;
+}
