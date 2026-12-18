@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { MeetingParticipant, PostDiarizationRequest, PostDiarizationResult, PostDiarizationToken, PostDiarizer } from '@p01/shared';
 import type { Logger } from '../src/log';
+import { PAGE_QUIET_MS } from '../src/session/session';
 import { openHarness, tick, type Harness } from './helpers/fakes';
 
 const ENV = { DIARIZATION: 'true' };
@@ -20,6 +21,11 @@ const speaking = (h: Harness, pid: string, from: number, to: number | null) =>
 /** Final on the session timeline. */
 const final = (h: Harness, text: string, startMs: number, endMs: number, label = '1') => h.stt.current.final(text, 'en', startMs, endMs, label);
 const last = (h: Harness) => h.session.segments.at(-1)!;
+/** Advance the session audio clock to `ms` (silence). */
+const advanceTo = (h: Harness, ms: number) => {
+  const now = h.session.audioMsReceived;
+  if (ms > now) h.session.writeAudio(new Uint8Array(Math.round(ms - now) * 32));
+};
 const speaker = (h: Harness, id: string | undefined) => h.session.speakers.get(id!)!;
 
 async function endAndSettle(h: Harness): Promise<void> {
@@ -126,8 +132,15 @@ describe('meeting platform speakers (session, §16.5)', () => {
     });
     expect(h.session.platform.openCount).toBe(1);
     expect(h.session.platform.horizon).toBe(15_000);
+    // A far-future stop is clamped to the audio clock (review M2): the interval closes, the horizon stays.
     h.session.onMeetingSpeaking({ type: 'meeting.speaking', platform: 'meet', events: [{ pid: 'p1', speaking: false, at: 900_000 }] });
-    expect(h.session.platform.openCount).toBe(1);
+    expect(h.session.platform.openCount).toBe(0);
+    expect(h.session.platform.horizon).toBe(15_000);
+    // A far-future start is dropped.
+    h.session.onMeetingSpeaking({ type: 'meeting.speaking', platform: 'meet', events: [{ pid: 'p1', speaking: true, at: 900_000 }] });
+    expect(h.session.platform.openCount).toBe(0);
+    // A clamped roster never moves the horizon (review M1).
+    roster(h, [{ pid: 'p1', name: 'Ayse' }], 900_000);
     expect(h.session.platform.horizon).toBe(15_000);
     h.session.dispose();
   });
@@ -190,6 +203,7 @@ describe('meeting platform speakers (session, §16.5)', () => {
     for (let i = 1; i <= 10; i++) {
       const start = i * 2000;
       speaking(h, 'p1', start + 500, start + 1500);
+      advanceTo(h, start + 2000 + 500 + PAGE_QUIET_MS); // the page data surely arrived: decided at the final
       final(h, `Line ${i}.`, start, start + 2000, '1');
     }
     const diarId = h.session.segments[1]!.speakerId!;
@@ -215,7 +229,7 @@ describe('meeting platform speakers (session, §16.5)', () => {
     }
     const diarizer = new FakePostDiarizer();
     const h = await open({ postDiarizer: diarizer });
-    h.session.writeAudio(new Uint8Array(12_000 * 32));
+    h.session.writeAudio(new Uint8Array(16_000 * 32)); // the page data of every line is complete at its final
     roster(h, [{ pid: 'p1', name: 'Ayşe' }]);
     speaking(h, 'p1', 500, 4500);
     final(h, 'Platform line.', 0, 4000, '1'); // -> Ayşe (platform)
@@ -254,6 +268,153 @@ describe('meeting platform speakers (session, §16.5)', () => {
     await endAndSettle(h);
     expect(lines.length).toBeGreaterThan(0);
     expect(lines.join('\n')).not.toMatch(/Zeynepova|Hasanov/);
+  });
+
+  it('monologue: a short sentence with no new edges goes to the speaking participant once the page-quiet horizon passes (review I1)', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }]);
+    speaking(h, 'ali', 500, null); // speaking since 0.5 s, no further edges
+    advanceTo(h, 11_500);
+    h.sink.clear();
+    final(h, 'Yes, okay.', 9500, 11_000);
+    const line = last(h);
+    // Not decided yet: no speaker was created from the label, the line has no speaker for now.
+    expect(line.speakerId).toBeUndefined();
+    expect(h.session.speakers.list()).toEqual([]);
+    advanceTo(h, 14_500); // 11 500 (page-time end) ≤ horizon 11 500 + 300
+    expect(speaker(h, line.speakerId)).toMatchObject({ displayName: 'Ali', origin: 'platform' });
+    expect(h.session.speakers.list()).toHaveLength(1);
+    // Announced first, then the line is re-sent to v3 sockets only.
+    const types = h.sink.types.filter((t) => t === 'speakers.update' || t === 'transcript.final');
+    expect(types).toEqual(['transcript.final', 'speakers.update', 'transcript.final']);
+    const resent = h.sink.messages.findLastIndex((m) => m.type === 'transcript.final');
+    expect(h.sink.v3Only.has(resent)).toBe(true);
+    h.session.dispose();
+  });
+
+  it('one participant talking all meeting: no ghost diarization speaker, one speakers.update (review I2)', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }]);
+    speaking(h, 'ali', 500, null);
+    h.sink.clear();
+    for (let i = 0; i < 12; i++) {
+      const start = i * 2000;
+      advanceTo(h, start + 2000 + 1000); // each final arrives ~1 s after its end
+      final(h, `Line ${i}.`, start, start + 2000, '1');
+    }
+    await endAndSettle(h);
+    const ids = h.session.speakers.list();
+    expect(ids).toHaveLength(1);
+    expect(ids[0]).toMatchObject({ displayName: 'Ali', origin: 'platform' });
+    expect(new Set(h.session.segments.map((s) => s.speakerId))).toEqual(new Set([ids[0]!.id]));
+    expect(h.sink.types.filter((t) => t === 'speakers.update').length).toBeLessThanOrEqual(2);
+  });
+
+  it('own tile with mic + tab and diarization: isLocalUser stays on the participant speaker, no second "Hasan" (review I2)', async () => {
+    const h = await open({ env: { ...ENV, SPEAKER_NAME_MIN_OVERLAP_MS: '0' } });
+    (h.session.config as { audioSources: Array<'mic' | 'tab'> }).audioSources = ['mic', 'tab'];
+    h.session.ownerName = 'Hasan';
+    roster(h, [{ pid: 'me', name: 'You', isSelf: true }]);
+    speaking(h, 'me', 500, null);
+    h.sink.clear();
+    for (let i = 0; i < 12; i++) {
+      const start = i * 2000;
+      advanceTo(h, start + 2000 + 1000);
+      h.session.addLevels({ fromMs: start, frameMs: 100, mic: Array(20).fill(-20), tab: Array(20).fill(-80) });
+      final(h, `My line ${i}.`, start, start + 2000, '1');
+    }
+    advanceTo(h, 30_000);
+    const updates = h.sink.ofType('speakers.update');
+    expect(updates.length).toBeLessThanOrEqual(2); // not one per final
+    const list = h.session.speakers.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ displayName: 'Hasan', origin: 'platform', isLocalUser: true });
+    for (const u of updates) expect(u.speakers.filter((s) => s.isLocalUser === true).map((s) => s.id)).toEqual([list[0]!.id]);
+    expect(new Set(h.session.segments.map((s) => s.speakerId))).toEqual(new Set([list[0]!.id]));
+    h.session.dispose();
+  });
+
+  it('a waiting line that the page names nobody for binds its diarization speaker only at its deadline', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }]);
+    advanceTo(h, 2500);
+    h.sink.clear();
+    final(h, 'Someone off the page.', 0, 2000, '1');
+    const line = last(h);
+    expect(line.speakerId).toBeUndefined();
+    expect(h.session.speakers.list()).toEqual([]);
+    advanceTo(h, 5000); // horizon 2000: decided "nobody", but a late edge may still name someone
+    expect(line.speakerId).toBeUndefined();
+    advanceTo(h, 2000 + 500 + PAGE_QUIET_MS); // deadline: the page data surely arrived
+    expect(speaker(h, line.speakerId)).toMatchObject({ origin: 'diarization' });
+    expect(h.sink.types.filter((t) => t === 'speakers.update' || t === 'transcript.final')).toEqual(['transcript.final', 'speakers.update', 'transcript.final']);
+    h.session.dispose();
+  });
+
+  it('a waiting line is decided at the end of the meeting', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }]);
+    speaking(h, 'ali', 500, null);
+    advanceTo(h, 3000);
+    final(h, 'Last words.', 500, 2500, '1');
+    expect(last(h).speakerId).toBeUndefined();
+    await endAndSettle(h);
+    expect(speaker(h, h.session.segments[0]!.speakerId)).toMatchObject({ displayName: 'Ali', origin: 'platform' });
+  });
+
+  it('manual names win: a renamed diarization speaker keeps its name, a renamed participant speaker too (review I2)', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }, { pid: 'bob', name: 'Bob' }]);
+    // A line nobody on the page covers: diarization speaker for label 1, which the user renames.
+    advanceTo(h, 2000 + 500 + PAGE_QUIET_MS);
+    final(h, 'Off the page.', 0, 2000, '1');
+    const diar = last(h).speakerId!;
+    expect(speaker(h, diar).origin).toBe('diarization');
+    await h.session.renameSpeaker(diar, 'Hasan');
+    // Ali talks; his lines carry label 1 too (voice separation confused them).
+    speaking(h, 'ali', 6000, null);
+    for (let i = 0; i < 4; i++) {
+      const start = 6000 + i * 2000;
+      advanceTo(h, start + 3000);
+      final(h, `Ali ${i}.`, start, start + 2000, '1');
+    }
+    advanceTo(h, 30_000);
+    const ali = h.session.segments.at(-1)!.speakerId!;
+    expect(speaker(h, ali)).toMatchObject({ displayName: 'Ali', origin: 'platform' });
+    await h.session.renameSpeaker(ali, 'Boss');
+    speaking(h, 'ali', 31_000, null);
+    advanceTo(h, 34_000);
+    final(h, 'Ali again.', 31_000, 33_000, '1');
+    advanceTo(h, 40_000);
+    expect(last(h).speakerId).toBe(ali);
+    expect(speaker(h, ali)).toMatchObject({ displayName: 'Boss', origin: 'manual' });
+    expect(speaker(h, diar)).toMatchObject({ displayName: 'Hasan', origin: 'manual' });
+    expect(h.session.segments[0]!.speakerId).toBe(diar);
+    expect(h.session.speakers.list()).toHaveLength(2); // no extra speaker
+    h.session.dispose();
+  });
+
+  it('a participant who leaves while their sentence waits still gets it (review I3)', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }, { pid: 'bob', name: 'Bob' }]);
+    speaking(h, 'ali', 500, null);
+    advanceTo(h, 4000);
+    final(h, 'Bye everyone.', 1000, 3500, '1');
+    const line = last(h);
+    expect(line.speakerId).toBeUndefined();
+    roster(h, [{ pid: 'bob', name: 'Bob' }], 4100); // Ali leaves: interval closed at 4100
+    advanceTo(h, 8000);
+    expect(speaker(h, line.speakerId)).toMatchObject({ displayName: 'Ali', origin: 'platform' });
+    h.session.dispose();
+  });
+
+  it('own tile without an account name takes a real page name; a self label stays unnamed (review M4)', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'me', name: 'Hasan Engin', isSelf: true }]);
+    speaking(h, 'me', 500, 2500);
+    final(h, 'Hello.', 0, 2000);
+    expect(speaker(h, last(h).speakerId)).toMatchObject({ displayName: 'Hasan Engin', isLocalUser: true });
+    h.session.dispose();
   });
 
   it('meeting messages after the end are ignored', async () => {

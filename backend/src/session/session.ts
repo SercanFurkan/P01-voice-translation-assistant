@@ -68,7 +68,7 @@ import { PendingSpeakerBackfill } from './pending-speaker-backfill';
 import { SessionAudioRecorder, tempAudioDir } from './audio-retention';
 import { planReattribution } from '../speakers/reattribute';
 import { noticeAllowsTempAudio } from '../consent/notices';
-import { PlatformTimeline, pageNameKey, type Participant } from '../speakers/platform-timeline';
+import { PlatformTimeline, pageNameKey, type OwnerResult, type Participant, type TimelineEdge } from '../speakers/platform-timeline';
 import { isSelfTile, proposeSpeakerNames, type SpeakerInput } from '../speakers/name-mapper';
 import { speakerIndex } from '../speakers/resolve';
 import type { SessionView } from './view';
@@ -175,6 +175,14 @@ export type SpeakerChangeResult =
 /** Result of {@link Session.retryTranslation}. */
 export type RetryResult = { ok: true } | { ok: false; error: ErrorInfo };
 
+/** A final waiting for page data (§16.5): what its voice-separation binding needs if the page names nobody. */
+interface PlatformPending {
+  id: SegmentId;
+  streamIndex: number;
+  /** Raw diarization label of the final (memory only). */
+  label: string | undefined;
+}
+
 /** One meeting. Owns the STT stream, the transcript state and the (possibly absent) client connection. */
 export class Session {
   readonly id: SessionId;
@@ -224,7 +232,7 @@ export class Session {
   /** Who the meeting page shows as speaking (§16.5); memory only, never stored or logged. */
   readonly platform = new PlatformTimeline();
   /** Segments whose page data did not reach their end at the final: decided again later (§16.5). */
-  private platformPending: SegmentId[] = [];
+  private platformPending: PlatformPending[] = [];
   private lastPendingCheckMs = 0;
   /** Finals since the start (the live name mapper runs every NAME_MAPPER_EVERY finals). */
   private finalCount = 0;
@@ -747,36 +755,15 @@ export class Session {
     // The meeting page names the one person speaking (§16.5): that wins over voice separation. Without platform data,
     // or when nobody / several people cover the segment, everything below runs exactly as before.
     this.resolvePlatformPending(false);
-    const platformSpeaker = this.platformSpeakerFor(event.startMs, event.endMs);
-    if (platformSpeaker !== null && platformSpeaker !== 'wait') {
-      speakerId = platformSpeaker;
-    } else if (this.config.diarization === true && event.speaker !== undefined) {
-      const bound = this.speakers.bindFinal(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs));
-      if (bound) {
-        speakerId = bound.id;
-        if (bound.created) {
-          this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
-          this.announceSpeakers();
-          this.backfillSpeaker(streamIndex, event.speaker, bound.id, event.startMs);
-        }
-        // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7). Only real level
-        // evidence counts: without levels (or with one source) `source` is just the capture default.
-        if (this.channelSpeakersActive) {
-          this.localUser.add(bound.id, source, event.endMs - event.startMs);
-          const rootOf = (id: SpeakerId) => this.speakers.root(id);
-          const holder = this.speakers.list().find((s) => s.isLocalUser === true)?.id ?? null;
-          const local = this.localUser.candidate(rootOf, holder === null ? null : (rootOf(holder) ?? null));
-          if (local !== null && this.speakers.markLocalUser(local)) this.announceSpeakers();
-        }
-      }
-    } else if (this.config.diarization !== true && this.channelSpeakersActive) {
-      // Diarization off, levels present: synthetic Me / Others by channel; mixed segments get no speaker.
-      const which = channelFor(source);
-      const bound = which ? this.speakers.channelSpeaker(which) : null;
-      if (bound) {
-        speakerId = bound.id;
-        if (bound.created) this.announceSpeakers();
-      }
+    const decision = this.platformDecision(event.startMs, event.endMs);
+    const waiting = decision?.kind === 'wait';
+    if (decision?.kind === 'owner') speakerId = this.participantSpeaker(decision.pid) ?? undefined;
+    if (waiting) {
+      // Not decided yet: a provisional speaker only, no speaker is created from the label and no evidence (local user,
+      // self-introduction, backfill) is collected until the decision (resolvePlatformPending).
+      speakerId = this.provisionalSpeaker(event.startMs, event.endMs, streamIndex, event.speaker, source);
+    } else if (speakerId === undefined) {
+      speakerId = this.diarizationSpeaker(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs), source, event.startMs);
     }
 
     const plan = planTranslation(event.language, this.config);
@@ -802,13 +789,13 @@ export class Session {
     this.segmentsById.set(segment.id, segment);
     this.send({ type: 'transcript.final', segment: structuredClone(segment) });
     void this.deps.store.appendSegment(this.id, structuredClone(segment));
-    if (speakerId !== undefined) this.segmentAttributed(segment, 'final');
+    if (waiting) {
+      this.platformPending.push({ id: segment.id, streamIndex, label: event.speaker });
+      // Too many undecided: the oldest is decided now with what arrived.
+      if (this.platformPending.length > MAX_PLATFORM_PENDING) this.settlePlatformPending(this.platformPending.shift()!, true);
+    } else if (speakerId !== undefined) this.segmentAttributed(segment, 'final');
     else if (this.config.diarization === true && event.speaker !== undefined) {
       this.pendingBackfill.remember(streamIndex, event.speaker, segment.id, event.endMs);
-    }
-    if (platformSpeaker === 'wait') {
-      this.platformPending.push(segment.id);
-      if (this.platformPending.length > MAX_PLATFORM_PENDING) this.platformPending.shift();
     }
     if (++this.finalCount % NAME_MAPPER_EVERY === 0 && this.platform.hasData) {
       this.applyPlatformNames(false).catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }));
@@ -818,6 +805,45 @@ export class Session {
 
     if (plan) this.enqueueTranslation(segment);
     for (const language of extraLanguages) this.enqueueExtraTranslation(segment, language);
+  }
+
+  /**
+   * The voice-separation speaker of a final (diarization on) or the synthetic Me / Others speaker (diarization off,
+   * both sources with levels): binds / creates and announces it, backfills earlier finals of a new label and collects
+   * the local-user evidence. Undefined = no speaker (label still below MIN_SPEAKER_AUDIO_MS, mixed channel, cap).
+   */
+  private diarizationSpeaker(streamIndex: number, label: string | undefined, durationMs: number, source: SegmentSource, startMs: number): SpeakerId | undefined {
+    if (this.config.diarization === true && label !== undefined) {
+      const bound = this.speakers.bindFinal(streamIndex, label, durationMs);
+      if (!bound) return undefined;
+      if (bound.created) {
+        this.log.debug('speaker created', { speakerId: bound.id, speakers: this.speakers.size, streamIndex });
+        this.announceSpeakers();
+        this.backfillSpeaker(streamIndex, label, bound.id, startMs);
+      }
+      // Diarization on: the speaker who is nearly always the mic becomes the local user (§17.7). Only real level
+      // evidence counts: without levels (or with one source) `source` is just the capture default.
+      if (this.channelSpeakersActive) {
+        this.localUser.add(bound.id, source, durationMs);
+        const rootOf = (id: SpeakerId) => this.speakers.root(id);
+        const holder = this.speakers.list().find((s) => s.isLocalUser === true)?.id ?? null;
+        const holderRoot = holder === null ? null : (rootOf(holder) ?? null);
+        // The meeting page's own tile (§16.5) is stronger than the mic share: its speaker keeps the flag.
+        const pageSelf = holderRoot !== null && this.speakers.platformSpeakerIds().has(holderRoot);
+        const local = pageSelf ? null : this.localUser.candidate(rootOf, holderRoot);
+        if (local !== null && this.speakers.markLocalUser(local)) this.announceSpeakers();
+      }
+      return bound.id;
+    }
+    if (this.config.diarization !== true && this.channelSpeakersActive) {
+      // Diarization off, levels present: synthetic Me / Others by channel; mixed segments get no speaker.
+      const which = channelFor(source);
+      const bound = which ? this.speakers.channelSpeaker(which) : null;
+      if (!bound) return undefined;
+      if (bound.created) this.announceSpeakers();
+      return bound.id;
+    }
+    return undefined;
   }
 
   /**
@@ -1296,12 +1322,14 @@ export class Session {
 
   /**
    * Name a participant's speaker gets: the page name; for the own tile (`isSelf`, whatever its label: "You", "Me",
-   * "Du", "Vous" ...) the account name. Null = none.
+   * "Du", "Vous" ...) the account name, or without one the page name when it is a real name (not a self label).
+   * Null = none.
    */
   private participantName(p: Participant | undefined): string | null {
     if (!p) return null;
-    if (p.isSelf) return this.ownerName?.trim() || null;
-    return p.name !== null && !isSelfTile(p.name) ? p.name : null;
+    const pageName = p.name !== null && !isSelfTile(p.name) ? p.name : null;
+    if (p.isSelf) return this.ownerName?.trim() || pageName;
+    return pageName;
   }
 
   /** Key that identifies a participant across id changes: the page name, or one key for the own tile. Null = none. */
@@ -1312,10 +1340,13 @@ export class Session {
     return { pageKey: pageNameKey(p.name), unique: !this.platform.nameIsShared(p.pid, p.name) };
   }
 
-  /** `meeting.participants` (v3): full roster replace. Bound speakers follow renames on the page (never a manual name). */
+  /**
+   * `meeting.participants` (v3): full roster replace. Bound speakers follow renames on the page (never a manual name).
+   * The roster never moves the data horizon (§16.5).
+   */
   onMeetingParticipants(message: MeetingParticipantsMessage): void {
     if (!this.acceptsMeetingEvents) return;
-    // A roster stamped far ahead of the audio must not move the data horizon (§16.5).
+    // A roster stamped far ahead of the audio: its `at` only closes the intervals of those who left, at the audio clock.
     if (message.at > this.audioMsReceived + MEETING_EDGE_MAX_AHEAD_MS) message = { ...message, at: this.audioMsReceived };
     this.platform.setParticipants(message);
     let changed = false;
@@ -1334,26 +1365,38 @@ export class Session {
   /** `meeting.speaking` (v3): speaking indicator edges on the session timeline. */
   onMeetingSpeaking(message: MeetingSpeakingMessage): void {
     if (!this.acceptsMeetingEvents) return;
-    // Edges stamped far ahead of the received audio are bogus (clock or tab mix-up): dropped.
-    const limit = this.audioMsReceived + MEETING_EDGE_MAX_AHEAD_MS;
-    const events = message.events.filter((e) => e.at <= limit);
+    // Edges stamped far ahead of the received audio are bogus (clock or tab mix-up). A start is dropped; a stop is
+    // clamped to the audio clock (dropping it would leave the interval open forever) and does not move the horizon.
+    const now = this.audioMsReceived;
+    const limit = now + MEETING_EDGE_MAX_AHEAD_MS;
+    const events: TimelineEdge[] = [];
+    for (const e of message.events) {
+      if (e.at <= limit) events.push(e);
+      else if (!e.speaking) events.push({ pid: e.pid, speaking: false, at: now, horizon: false });
+    }
     this.platform.addEdges(message.platform, events);
     this.resolvePlatformPending(false);
   }
 
-  /**
-   * The speaker of the one participant who covers ≥ 60 % of the segment (intervals shifted back by
-   * SPEAKER_NAME_OFFSET_MS), created and announced on first use; null otherwise (then diarization decides).
-   */
-  private platformSpeakerFor(startMs: number, endMs: number): SpeakerId | null | 'wait' {
+  /** True once the audio clock is PAGE_QUIET_MS past the page-time end of a segment: all its page data has arrived. */
+  private platformDeadlinePassed(endMs: number): boolean {
+    return this.audioMsReceived - PAGE_QUIET_MS >= endMs + this.deps.config.speakerNameOffsetMs;
+  }
+
+  /** Owner of [startMs, endMs] from the page data (§16.5); null without meeting messages. */
+  private platformDecision(startMs: number, endMs: number): OwnerResult | null {
     if (!this.platform.hasData) return null;
     // Quiet page = no change: the data reaches up to now minus PAGE_QUIET_MS even without new edges.
     this.platform.advanceHorizon(this.audioMsReceived - PAGE_QUIET_MS);
-    const result = this.platform.owner(startMs, endMs, this.deps.config.speakerNameOffsetMs);
-    if (result.kind === 'wait') return 'wait';
-    if (result.kind === 'none') return null;
-    const pid = result.pid;
-    const p = this.platform.participant(pid);
+    return this.platform.owner(startMs, endMs, this.deps.config.speakerNameOffsetMs);
+  }
+
+  /**
+   * The speaker of a meeting participant (current or recently left), created and announced on first use; the own
+   * tile's speaker gets the local-user flag. Null at the speaker cap.
+   */
+  private participantSpeaker(pid: string): SpeakerId | null {
+    const p = this.platform.known(pid);
     const bound = this.speakers.platformSpeaker(pid, this.participantName(p), this.participantKey(p));
     if (!bound) return null;
     let changed = bound.created;
@@ -1364,32 +1407,73 @@ export class Session {
   }
 
   /**
-   * Decide the segments that waited for page data (§16.5). One whose owner is now known moves to that participant's
-   * speaker: `speakers.update` first (when a speaker was created), then the segment is upserted and re-sent as
-   * `transcript.final` (v3 sockets only, like the backfill). `none` keeps diarization. `final` (end of the meeting):
-   * the page data is as complete as it gets, so every waiting segment is decided now.
+   * Speaker shown for a final whose page data is not complete yet. Lookup only for voice separation (no new speaker
+   * from the label, no evidence): the participant whose page intervals, up to the data horizon, already cover it;
+   * otherwise the speaker its label is bound to already (or the existing Me / Others speaker); otherwise none.
+   */
+  private provisionalSpeaker(startMs: number, endMs: number, streamIndex: number, label: string | undefined, source: SegmentSource): SpeakerId | undefined {
+    const guess = this.platform.owner(startMs, endMs, this.deps.config.speakerNameOffsetMs, { provisional: true });
+    if (guess.kind === 'owner') {
+      const id = this.participantSpeaker(guess.pid);
+      if (id !== null) return id;
+    }
+    if (this.config.diarization === true) return label !== undefined ? (this.speakers.lookup(streamIndex, label) ?? undefined) : undefined;
+    if (this.channelSpeakersActive) {
+      const which = channelFor(source);
+      return which ? (this.speakers.channelSpeakerOf(which) ?? undefined) : undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * Decide the segments that waited for page data (§16.5). An owner is final at once: the segment moves to that
+   * participant's speaker. `none` is final only once the page data surely arrived (the audio clock is PAGE_QUIET_MS
+   * past the segment's page-time end) or at the end of the meeting (`final`); before that the segment keeps waiting,
+   * as a late edge may still name its owner.
    */
   private resolvePlatformPending(final: boolean): void {
     if (this.platformPending.length === 0) return;
     this.lastPendingCheckMs = this.audioMsReceived;
     this.platform.advanceHorizon(final ? this.audioMsReceived + PAGE_QUIET_MS : this.audioMsReceived - PAGE_QUIET_MS);
-    const still: SegmentId[] = [];
-    for (const id of this.platformPending) {
-      const segment = this.segmentsById.get(id);
-      if (!segment) continue;
-      const result = this.platformSpeakerFor(segment.startMs, segment.endMs);
-      if (result === 'wait') {
-        if (!final) still.push(id);
-        continue;
+    const still: PlatformPending[] = [];
+    for (const entry of this.platformPending) if (!this.settlePlatformPending(entry, final)) still.push(entry);
+    this.platformPending = still;
+  }
+
+  /**
+   * One waiting segment: returns false while it stays undecided. Decided as an owner: the participant's speaker.
+   * Decided as `none` (or `force`d with incomplete data): the voice-separation path of a normal final runs now
+   * (binding, backfill, local-user evidence). A changed speaker is upserted and re-sent as `transcript.final` (v3
+   * sockets only, like the backfill), after any `speakers.update` that announces it.
+   */
+  private settlePlatformPending(entry: PlatformPending, force: boolean): boolean {
+    const segment = this.segmentsById.get(entry.id);
+    if (!segment) return true;
+    const result = this.platform.owner(segment.startMs, segment.endMs, this.deps.config.speakerNameOffsetMs);
+    let speakerId: SpeakerId | undefined;
+    let fromPage = false;
+    if (result.kind === 'owner') {
+      const id = this.participantSpeaker(result.pid);
+      if (id !== null) {
+        speakerId = id;
+        fromPage = true;
       }
-      if (result === null) continue;
-      if (segment.speakerId !== undefined && this.speakers.root(segment.speakerId) === this.speakers.root(result)) continue;
-      segment.speakerId = result;
+    }
+    if (!fromPage) {
+      if (!force && !this.platformDeadlinePassed(segment.endMs)) return false;
+      speakerId = this.diarizationSpeaker(entry.streamIndex, entry.label, Math.max(0, segment.endMs - segment.startMs), segment.source, segment.startMs);
+    }
+    if (speakerId !== segment.speakerId) {
+      if (speakerId !== undefined) segment.speakerId = speakerId;
+      else delete segment.speakerId;
       this.send({ type: 'transcript.final', segment: structuredClone(segment) }, { v3Only: true });
       void this.deps.store.appendSegment(this.id, structuredClone(segment));
-      this.segmentAttributed(segment, 'backfill');
     }
-    this.platformPending = still;
+    if (speakerId !== undefined) this.segmentAttributed(segment, 'backfill');
+    else if (!fromPage && this.config.diarization === true && entry.label !== undefined) {
+      this.pendingBackfill.remember(entry.streamIndex, entry.label, segment.id, segment.endMs);
+    }
+    return true;
   }
 
   /**
@@ -1412,15 +1496,16 @@ export class Session {
       if (root !== undefined && rootIds.has(root)) speech.push({ speakerId: root, startMs: seg.startMs, endMs: seg.endMs });
     }
     if (speech.length === 0) return;
-    const names = new Map<string, string>();
-    for (const p of this.platform.participants()) {
-      const name = this.participantName(p);
-      if (name !== null) names.set(p.pid, name);
-    }
-    const platform = this.platform
-      .intervals(this.audioMsReceived, 0)
-      .filter((iv) => names.has(iv.pid))
-      .map((iv) => ({ name: names.get(iv.pid)!, startMs: iv.startMs, endMs: iv.endMs }));
+    // Current participants and those who left (their intervals still say who spoke when).
+    const names = new Map<string, string | null>();
+    const nameOf = (pid: string): string | null => {
+      if (!names.has(pid)) names.set(pid, this.participantName(this.platform.known(pid)));
+      return names.get(pid)!;
+    };
+    const platform = this.platform.intervals(this.audioMsReceived, 0).flatMap((iv) => {
+      const name = nameOf(iv.pid);
+      return name === null ? [] : [{ name, startMs: iv.startMs, endMs: iv.endMs }];
+    });
     const inputs: SpeakerInput[] = roots.map((r) => ({
       id: r.id,
       name: r.displayName ?? r.label,
@@ -1449,7 +1534,7 @@ export class Session {
     // Participant name (as the page shows it, even when the user renamed the speaker) -> that participant's speaker.
     const byName = new Map<string, SpeakerId>();
     for (const [pid, id] of this.speakers.platformBound()) {
-      const name = this.participantName(this.platform.participant(pid));
+      const name = this.participantName(this.platform.known(pid));
       if (name !== null && this.speakers.get(id)?.mergedInto === null && !byName.has(name)) byName.set(name, id);
     }
     for (const p of finalProposals) {
@@ -1755,8 +1840,10 @@ export class Session {
     this.log.info('speaker renamed', { speakerId: id });
     // A reset on a participant's speaker goes back to the name the meeting page shows (§16.5).
     if (name === null) {
-      const pid = this.speakers.platformBound().find(([, sid]) => sid === id)?.[0];
-      const pageName = pid !== undefined ? this.participantName(this.platform.participant(pid)) : null;
+      // A current participant first (an id change leaves the old pid bound too), else one who left.
+      const pids = this.speakers.platformBound().filter(([, sid]) => sid === id).map(([pid]) => pid);
+      const pid = pids.find((p) => this.platform.participant(p) !== undefined) ?? pids.at(-1);
+      const pageName = pid !== undefined ? this.participantName(this.platform.known(pid)) : null;
       if (pageName !== null && this.speakers.autoName(id, pageName, 'platform')) return this.finishSpeakerChange(true);
     }
     return this.finishSpeakerChange(result.changed);
