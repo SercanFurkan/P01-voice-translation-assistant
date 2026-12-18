@@ -49,8 +49,10 @@ describe('contract helpers', () => {
   });
 
   it('shortPid shows only the tail', () => {
-    expect(shortPid('spaces/AAA/devices/101')).toBe('…ices/101');
+    expect(shortPid('spaces/AAA/devices/101')).toBe('…/101');
+    expect(shortPid('teams:0a1b2c3d')).toBe('…2c3d');
     expect(shortPid('abc')).toBe('abc');
+    expect(shortPid('teams:0a1b2c3d')).not.toContain('0a1b');
   });
 
   it('validates the runtime envelope shape', () => {

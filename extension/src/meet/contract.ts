@@ -127,9 +127,12 @@ export function isMeetCallUrl(href: string): boolean {
   return u.protocol === 'https:' && u.hostname === 'meet.google.com' && /^\/[a-z]{3}-[a-z]{4}-[a-z]{3}(?:\/|$)/.test(u.pathname);
 }
 
-/** Last characters of a pid for debug logs (the id is opaque, but never print more than needed). */
+/**
+ * Last 4 characters of a pid for debug logs: enough to tell two people apart in one call, too little to rebuild an id
+ * (name-derived ids are 8 hex characters, so a log never holds a whole hash).
+ */
 export function shortPid(pid: string): string {
-  return pid.length <= 8 ? pid : `…${pid.slice(-8)}`;
+  return pid.length <= 4 ? pid : `…${pid.slice(-4)}`;
 }
 
 /** Runtime check of a signal received over `chrome.runtime` (defence in depth, not trust). */
