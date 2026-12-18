@@ -553,5 +553,23 @@ describe('platform speakers (§16.5)', () => {
     const unnamed = reg.platformSpeaker('p2', null)!;
     expect(reg.get(unnamed.id)).toMatchObject({ displayName: null, origin: 'platform' });
   });
+
+  it('a changed participant id with the same unique page name reuses the platform speaker (Teams/Zoom view switch)', () => {
+    const reg = new SpeakerRegistry();
+    const key = { pageKey: 'ayse', unique: true };
+    const a = reg.platformSpeaker('node-1', 'Ayse', key)!;
+    const b = reg.platformSpeaker('hash-9', 'Ayse', key)!;
+    expect(b).toEqual({ id: a.id, created: false });
+    expect(reg.platformSpeakerOf('hash-9')).toBe(a.id);
+    expect(reg.list().filter((s) => s.origin === 'platform')).toHaveLength(1);
+    // A name two current participants share is never reused: two people, two speakers.
+    const c = reg.platformSpeaker('x1', 'Sam', { pageKey: 'sam', unique: false })!;
+    const d = reg.platformSpeaker('x2', 'Sam', { pageKey: 'sam', unique: false })!;
+    expect(d.id).not.toBe(c.id);
+    // A merged speaker is not a reuse target.
+    const e = reg.platformSpeaker('y1', 'Kim', { pageKey: 'kim', unique: true })!;
+    reg.merge([e.id], a.id);
+    expect(reg.platformSpeaker('y2', 'Kim', { pageKey: 'kim', unique: true })!.created).toBe(true);
+  });
 });
 

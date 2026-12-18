@@ -105,6 +105,53 @@ describe('meeting platform speakers (session, §16.5)', () => {
     h.session.dispose();
   });
 
+  it('own tile with a localized label ("Me") is still self: account name and local-user flag', async () => {
+    const h = await open();
+    h.session.ownerName = 'Hasan';
+    roster(h, [{ pid: 'me', name: 'Me', isSelf: true }]);
+    speaking(h, 'me', 500, 2500);
+    final(h, 'Hello from me.', 0, 2000);
+    expect(speaker(h, last(h).speakerId)).toMatchObject({ displayName: 'Hasan', isLocalUser: true });
+    h.session.dispose();
+  });
+
+  it('edges stamped more than 5 s ahead of the received audio are dropped (review: clock drift)', async () => {
+    const h = await open();
+    h.session.writeAudio(new Uint8Array(32 * 10_000));
+    roster(h, [{ pid: 'p1', name: 'Ayse' }], 9000);
+    h.session.onMeetingSpeaking({
+      type: 'meeting.speaking',
+      platform: 'meet',
+      events: [{ pid: 'p1', speaking: true, at: 15_001 }, { pid: 'p1', speaking: true, at: 15_000 }],
+    });
+    expect(h.session.platform.openCount).toBe(1);
+    expect(h.session.platform.horizon).toBe(15_000);
+    h.session.onMeetingSpeaking({ type: 'meeting.speaking', platform: 'meet', events: [{ pid: 'p1', speaking: false, at: 900_000 }] });
+    expect(h.session.platform.openCount).toBe(1);
+    expect(h.session.platform.horizon).toBe(15_000);
+    h.session.dispose();
+  });
+
+  it('turn change: Bob\'s short line right after Ali is not given to Ali while the stop edge is late', async () => {
+    const h = await open();
+    roster(h, [{ pid: 'ali', name: 'Ali' }, { pid: 'bob', name: 'Bob' }]);
+    speaking(h, 'ali', 500, null); // still "open": its stop edge is late
+    h.session.writeAudio(new Uint8Array(32 * 7000));
+    final(h, 'Ali talking.', 0, 4000);
+    expect(speaker(h, last(h).speakerId).displayName).toBe('Ali');
+    final(h, 'Bob here.', 5000, 6000, '2');
+    const bobLine = last(h);
+    if (bobLine.speakerId !== undefined) expect(speaker(h, bobLine.speakerId).displayName).not.toBe('Ali');
+    // The late edges arrive: the waiting segment moves to Bob.
+    h.session.onMeetingSpeaking({
+      type: 'meeting.speaking',
+      platform: 'meet',
+      events: [{ pid: 'ali', speaking: false, at: 4900 }, { pid: 'bob', speaking: true, at: 4900 }, { pid: 'bob', speaking: false, at: 6900 }],
+    });
+    expect(speaker(h, bobLine.speakerId).displayName).toBe('Bob');
+    h.session.dispose();
+  });
+
   it('late join: before the participant appears diarization decides, afterwards the page', async () => {
     const h = await open();
     final(h, 'Early words.', 0, 2000, '1');

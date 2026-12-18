@@ -52,7 +52,7 @@ import { MemoryBookmarkRepository } from '../bookmarks/repository';
 import { LevelTimeline, type LevelsRejection } from '../speakers/levels';
 import { attributeSource } from '../speakers/source-attributor';
 import { channelFor, LocalUserTracker } from '../speakers/local-user';
-import { SpeakerRegistry, type MergeResult, type RenameResult, type SpeakersFile } from '../speakers/registry';
+import { SpeakerRegistry, type BaseOrigin, type MergeResult, type RenameResult, type SpeakersFile } from '../speakers/registry';
 import { renderTranscriptMarkdown } from '../export/transcript-md';
 import { renderTranscriptText } from '../export/transcript-txt';
 import type { SessionStore } from '../storage/session-store';
@@ -68,7 +68,7 @@ import { PendingSpeakerBackfill } from './pending-speaker-backfill';
 import { SessionAudioRecorder, tempAudioDir } from './audio-retention';
 import { planReattribution } from '../speakers/reattribute';
 import { noticeAllowsTempAudio } from '../consent/notices';
-import { PlatformTimeline, type Participant } from '../speakers/platform-timeline';
+import { PlatformTimeline, pageNameKey, type Participant } from '../speakers/platform-timeline';
 import { isSelfTile, proposeSpeakerNames, type SpeakerInput } from '../speakers/name-mapper';
 import { speakerIndex } from '../speakers/resolve';
 import type { SessionView } from './view';
@@ -108,6 +108,12 @@ export interface SessionDeps {
 export const TRANSLATION_CONTEXT_LINES = 3;
 /** The live name mapper (§16.3) runs after every this many finals. */
 export const NAME_MAPPER_EVERY = 10;
+/** Edges stamped further ahead of the received audio than this are dropped (§16.5). */
+export const MEETING_EDGE_MAX_AHEAD_MS = 5000;
+/** The page sends its edges within ~2 s; no edge for this long means "no change" up to now minus this (§16.5). */
+export const PAGE_QUIET_MS = 3000;
+/** At most this many segments wait for page data (oldest dropped: diarization keeps them). */
+const MAX_PLATFORM_PENDING = 200;
 /** Max wait for the STT stream to flush its last finals when ending. */
 export const STT_END_TIMEOUT_MS = 3000;
 /** Max wait for in-flight translations when ending. */
@@ -217,6 +223,9 @@ export class Session {
   private readonly pendingBackfill = new PendingSpeakerBackfill();
   /** Who the meeting page shows as speaking (§16.5); memory only, never stored or logged. */
   readonly platform = new PlatformTimeline();
+  /** Segments whose page data did not reach their end at the final: decided again later (§16.5). */
+  private platformPending: SegmentId[] = [];
+  private lastPendingCheckMs = 0;
   /** Finals since the start (the live name mapper runs every NAME_MAPPER_EVERY finals). */
   private finalCount = 0;
   /** Temp audio for the post-meeting speaker pass (§17.13); null when the pass is off for this session. */
@@ -521,6 +530,7 @@ export class Session {
     this.supervisor?.write(pcm);
     // The same bytes, in the same order, as the supervisor's timeline: file offset / 32 = session ms (§17.13).
     this.audio?.append(pcm);
+    if (this.platformPending.length > 0 && this.audioMsReceived - this.lastPendingCheckMs >= 250) this.resolvePlatformPending(false);
   }
 
   /**
@@ -736,8 +746,9 @@ export class Session {
     let speakerId: SpeakerId | undefined;
     // The meeting page names the one person speaking (§16.5): that wins over voice separation. Without platform data,
     // or when nobody / several people cover the segment, everything below runs exactly as before.
+    this.resolvePlatformPending(false);
     const platformSpeaker = this.platformSpeakerFor(event.startMs, event.endMs);
-    if (platformSpeaker !== null) {
+    if (platformSpeaker !== null && platformSpeaker !== 'wait') {
       speakerId = platformSpeaker;
     } else if (this.config.diarization === true && event.speaker !== undefined) {
       const bound = this.speakers.bindFinal(streamIndex, event.speaker, Math.max(0, event.endMs - event.startMs));
@@ -794,6 +805,10 @@ export class Session {
     if (speakerId !== undefined) this.segmentAttributed(segment, 'final');
     else if (this.config.diarization === true && event.speaker !== undefined) {
       this.pendingBackfill.remember(streamIndex, event.speaker, segment.id, event.endMs);
+    }
+    if (platformSpeaker === 'wait') {
+      this.platformPending.push(segment.id);
+      if (this.platformPending.length > MAX_PLATFORM_PENDING) this.platformPending.shift();
     }
     if (++this.finalCount % NAME_MAPPER_EVERY === 0 && this.platform.hasData) {
       this.applyPlatformNames(false).catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }));
@@ -1210,6 +1225,9 @@ export class Session {
     this.partial = null;
     this.cancelDraft();
 
+    // Segments still waiting for page data are decided with what arrived (§16.5).
+    this.resolvePlatformPending(true);
+
     // 3. Persist transcript + record, then announce.
     this.endedAt = new Date();
     this.state = 'ended';
@@ -1250,6 +1268,7 @@ export class Session {
     // Meeting-page names (§16.5) are settled right before them, after the speaker pass.
     if (speakerPass) {
       this.afterEnd = this.runSpeakerPass()
+        .catch((err: unknown) => this.log.warn('speaker pass failed unexpectedly, live speakers are kept', { error: err instanceof Error ? err.name : 'unknown' }))
         .then(() => (this.disposed ? undefined : this.applyPlatformNames(true)))
         .catch((err: unknown) => this.log.warn('meeting page names failed', { error: err instanceof Error ? err.name : 'unknown' }))
         .finally(() => {
@@ -1275,49 +1294,102 @@ export class Session {
     return this.state === 'active' || this.state === 'detached' || this.state === 'ending';
   }
 
-  /** Name a participant's speaker gets: the page name; for the own tile ("You") the account name. Null = none. */
+  /**
+   * Name a participant's speaker gets: the page name; for the own tile (`isSelf`, whatever its label: "You", "Me",
+   * "Du", "Vous" ...) the account name. Null = none.
+   */
   private participantName(p: Participant | undefined): string | null {
     if (!p) return null;
-    if (p.isSelf && (p.name === null || isSelfTile(p.name))) return this.ownerName?.trim() || null;
+    if (p.isSelf) return this.ownerName?.trim() || null;
     return p.name !== null && !isSelfTile(p.name) ? p.name : null;
+  }
+
+  /** Key that identifies a participant across id changes: the page name, or one key for the own tile. Null = none. */
+  private participantKey(p: Participant | undefined): { pageKey: string; unique: boolean } | undefined {
+    if (!p) return undefined;
+    if (p.isSelf) return { pageKey: '\u0000self', unique: true };
+    if (p.name === null || isSelfTile(p.name)) return undefined;
+    return { pageKey: pageNameKey(p.name), unique: !this.platform.nameIsShared(p.pid, p.name) };
   }
 
   /** `meeting.participants` (v3): full roster replace. Bound speakers follow renames on the page (never a manual name). */
   onMeetingParticipants(message: MeetingParticipantsMessage): void {
     if (!this.acceptsMeetingEvents) return;
+    // A roster stamped far ahead of the audio must not move the data horizon (§16.5).
+    if (message.at > this.audioMsReceived + MEETING_EDGE_MAX_AHEAD_MS) message = { ...message, at: this.audioMsReceived };
     this.platform.setParticipants(message);
     let changed = false;
     for (const [pid, id] of this.speakers.platformBound()) {
       const p = this.platform.participant(pid);
+      const key = this.participantKey(p);
+      if (key) this.speakers.setPlatformPageKey(id, key.pageKey);
       const name = this.participantName(p);
       if (name !== null && this.speakers.autoName(id, name, 'platform')) changed = true;
       if (p?.isSelf === true && this.speakers.markLocalUser(id)) changed = true;
     }
     if (changed) this.announceSpeakers();
+    this.resolvePlatformPending(false);
   }
 
   /** `meeting.speaking` (v3): speaking indicator edges on the session timeline. */
   onMeetingSpeaking(message: MeetingSpeakingMessage): void {
     if (!this.acceptsMeetingEvents) return;
-    this.platform.addEdges(message.platform, message.events);
+    // Edges stamped far ahead of the received audio are bogus (clock or tab mix-up): dropped.
+    const limit = this.audioMsReceived + MEETING_EDGE_MAX_AHEAD_MS;
+    const events = message.events.filter((e) => e.at <= limit);
+    this.platform.addEdges(message.platform, events);
+    this.resolvePlatformPending(false);
   }
 
   /**
    * The speaker of the one participant who covers ≥ 60 % of the segment (intervals shifted back by
    * SPEAKER_NAME_OFFSET_MS), created and announced on first use; null otherwise (then diarization decides).
    */
-  private platformSpeakerFor(startMs: number, endMs: number): SpeakerId | null {
+  private platformSpeakerFor(startMs: number, endMs: number): SpeakerId | null | 'wait' {
     if (!this.platform.hasData) return null;
-    const pid = this.platform.owner(startMs, endMs, this.deps.config.speakerNameOffsetMs);
-    if (pid === null) return null;
+    // Quiet page = no change: the data reaches up to now minus PAGE_QUIET_MS even without new edges.
+    this.platform.advanceHorizon(this.audioMsReceived - PAGE_QUIET_MS);
+    const result = this.platform.owner(startMs, endMs, this.deps.config.speakerNameOffsetMs);
+    if (result.kind === 'wait') return 'wait';
+    if (result.kind === 'none') return null;
+    const pid = result.pid;
     const p = this.platform.participant(pid);
-    const bound = this.speakers.platformSpeaker(pid, this.participantName(p));
+    const bound = this.speakers.platformSpeaker(pid, this.participantName(p), this.participantKey(p));
     if (!bound) return null;
     let changed = bound.created;
     if (p?.isSelf === true && this.speakers.markLocalUser(bound.id)) changed = true;
     if (bound.created) this.log.debug('platform speaker created', { speakerId: bound.id, speakers: this.speakers.size });
     if (changed) this.announceSpeakers();
     return bound.id;
+  }
+
+  /**
+   * Decide the segments that waited for page data (§16.5). One whose owner is now known moves to that participant's
+   * speaker: `speakers.update` first (when a speaker was created), then the segment is upserted and re-sent as
+   * `transcript.final` (v3 sockets only, like the backfill). `none` keeps diarization. `final` (end of the meeting):
+   * the page data is as complete as it gets, so every waiting segment is decided now.
+   */
+  private resolvePlatformPending(final: boolean): void {
+    if (this.platformPending.length === 0) return;
+    this.lastPendingCheckMs = this.audioMsReceived;
+    this.platform.advanceHorizon(final ? this.audioMsReceived + PAGE_QUIET_MS : this.audioMsReceived - PAGE_QUIET_MS);
+    const still: SegmentId[] = [];
+    for (const id of this.platformPending) {
+      const segment = this.segmentsById.get(id);
+      if (!segment) continue;
+      const result = this.platformSpeakerFor(segment.startMs, segment.endMs);
+      if (result === 'wait') {
+        if (!final) still.push(id);
+        continue;
+      }
+      if (result === null) continue;
+      if (segment.speakerId !== undefined && this.speakers.root(segment.speakerId) === this.speakers.root(result)) continue;
+      segment.speakerId = result;
+      this.send({ type: 'transcript.final', segment: structuredClone(segment) }, { v3Only: true });
+      void this.deps.store.appendSegment(this.id, structuredClone(segment));
+      this.segmentAttributed(segment, 'backfill');
+    }
+    this.platformPending = still;
   }
 
   /**
@@ -1434,10 +1506,8 @@ export class Session {
       clearTimeout(timer);
       this.deps.metrics?.postDiarization?.(finished === 'timeout' ? 'failed' : 'skipped');
       if (finished === 'timeout') this.log.warn('speaker pass timed out, live speakers are kept', { limitMs });
-      this.audioCleanup = finishing.then(
-        () => recorder.discard(),
-        () => recorder.discard(),
-      );
+      // Delete now: a close that never completes must not keep the audio on disk.
+      this.audioCleanup = recorder.discard();
       return;
     }
     const recording = finished;
@@ -1742,6 +1812,11 @@ function notesRev(view: SessionView): { speakersRevision?: number } {
   return view.notesSpeakersRevision !== undefined ? { speakersRevision: view.notesSpeakersRevision } : {};
 }
 
+function storedBaseOrigin(sp: Speaker & { baseOrigin?: unknown }): BaseOrigin {
+  if (sp.baseOrigin === 'diarization' || sp.baseOrigin === 'channel' || sp.baseOrigin === 'platform') return sp.baseOrigin;
+  return sp.origin === 'channel' ? 'channel' : 'diarization';
+}
+
 /** The registry of a session rebuilt from disk (the store hands over the full state; a bare view gets a best-effort one). */
 function restoreRegistry(view: SessionView, log: Logger): SpeakerRegistry {
   const file =
@@ -1749,7 +1824,9 @@ function restoreRegistry(view: SessionView, log: Logger): SpeakerRegistry {
     ({
       version: 1,
       revision: view.speakersRevision,
-      speakers: view.speakers.map((sp) => ({ ...sp, baseOrigin: sp.origin === 'channel' || sp.origin === 'platform' ? sp.origin : ('diarization' as const) })),
+      // A stored speaker keeps its base origin; a bare public one falls back by origin (a name-mapped `platform` name
+      // on a diarization speaker must not turn it into a fixed participant speaker).
+      speakers: view.speakers.map((sp) => ({ ...sp, baseOrigin: storedBaseOrigin(sp) })),
       bindings: {},
     } satisfies SpeakersFile);
   return SpeakerRegistry.fromFile(file, [], { log });
