@@ -151,6 +151,8 @@ Screenshots are written to `data/ui-review/`.
 
 - **Page does not load:** confirm `npm run dev` is still running and open `http://localhost:5173`.
 - **Backend connection error:** check whether port 8787 is available and that the backend process started successfully. If you change `PORT` in development, point `BACKEND_URL` at the new backend URL. If you set `ALLOWED_ORIGINS` explicitly, include the origin used to open the app, including its port.
+- **Side panel shows "Hata" / "Minuvo sunucusuna bağlanılamadı":** either the server is not running (start it with `scripts\start.cmd`) or `ALLOWED_ORIGINS` in `.env` does not include the extension. Append `,chrome-extension://ipamjgmklnicjihomadkbgkhpfbbmipj` to that line (or delete the line) and restart the server.
+- `scripts\start.cmd` checks the extension origin after startup and prints `Eklenti bağlantısı: izinli` or a warning with the exact origin to add.
 - **No microphone audio:** allow microphone access in the browser's site settings, check the selected input device, and reload before starting again.
 - **No meeting/tab audio:** use Chrome or Edge desktop, select a browser tab, and check **Also share tab audio** in the share picker. Sharing a window is not equivalent to sharing a tab.
 - **Provider authentication or quota error:** confirm the relevant key is present in the root `.env` and check the provider account's access/balance. Keys are not needed in mock mode.

@@ -38,6 +38,14 @@ describe('landing sections: works with and export targets', () => {
     expect(section.textContent).toMatch(/No bot joins the call/);
   });
 
+  it('says Minuvo works both as a Chrome extension and right in the browser', () => {
+    const section = screen.getByTestId('beat-works');
+    const modes = within(within(section).getByRole('list', { name: 'Two ways to use Minuvo' })).getAllByRole('listitem');
+    expect(modes.map((li) => li.querySelector('strong')?.textContent)).toEqual(['As a Chrome extension', 'Right in your browser']);
+    expect(modes[0]?.textContent).toMatch(/side panel/);
+    expect(modes[1]?.textContent).toMatch(/pick the meeting tab/);
+  });
+
   it('shows four export targets with honest copy and no sync claims', () => {
     const section = screen.getByTestId('beat-export');
     const items = within(within(section).getByRole('list', { name: 'Export options' })).getAllByRole('listitem');

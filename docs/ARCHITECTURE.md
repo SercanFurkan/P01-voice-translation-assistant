@@ -1616,23 +1616,65 @@ is sent per window. Without a session (or after the end) the messages are ignore
 
 **State** (`backend/src/speakers/platform-timeline.ts`, per session, memory only): the roster (pid → sanitized name,
 isSelf) and speaking intervals per pid on the session timeline (open interval = still speaking; a participant who
-leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals). Never persisted, never logged; names
-only reach disk as speaker display names (deleted with the session).
+leaves while speaking stops at the roster's `at`; ≤ 20 000 closed intervals, oldest dropped in amortized batches).
+Bounded: an edge whose pid is not in the current roster is ignored (no state; before the roster names someone,
+diarization decides), at most `MAX_MEETING_PARTICIPANTS` intervals are open (roster pids only: closed on leave), and
+the last ≤ 200 participants who left are remembered (pid → last name/isSelf, oldest forgotten first) so a sentence
+decided after someone left still finds their name and speaker. The timeline keeps a **data horizon**: the max `at` of
+the speaking edges, and "now minus 3 s" (`PAGE_QUIET_MS`) of the audio clock when the page is quiet. Roster messages
+never move it (they are sent when the page changes, while "stop" edges arrive 400–800 ms late and back-dated).
+Server guard against clock drift / bogus data: a "start" edge with `at` > received audio ms + 5000 is dropped; a "stop"
+edge that far ahead is clamped to the received audio ms (dropping it would leave the interval open forever) and does
+not move the horizon; a roster `at` that far ahead is clamped too (it only closes the intervals of those who left).
+Never persisted, never logged; names only reach disk as speaker display names (deleted with the session).
 
 **Attribution** (`Session.onSttFinal`, before diarization): shift the intervals back by `SPEAKER_NAME_OFFSET_MS`
 (500 ms, the page's indicator lag) and find the participants covering ≥ 60 % of the segment `[startMs, endMs]`. Exactly
 one → the segment goes to that participant's speaker (registry `platformSpeaker(pid, name)`: created on first use,
 `origin`/`baseOrigin` = `platform`, announced with `speakers.update` **before** the `transcript.final`, ordering rule of
 §17). None or several (overlapping talk, silence on the page, late join before the roster) → the diarization speaker
-exactly as before. Names: the page name; the own tile (`isSelf`, or a "You"/"Sen" tile) gets the account user's name and
-`isLocalUser`; no account name → unnamed. Roster renames follow via `autoName(…, 'platform')`; a manual name always
-wins, and resetting it (`PATCH` with `null`) returns to the page name. **Fail-safe:** without meeting messages nothing
-changes (same segments, same speakers).
+exactly as before. Closed intervals count whether or not the participant is still in the roster (a leaving
+participant's last sentence stays theirs; a Teams/Zoom pid change does not lose the sentence at the switch).
+
+*Waiting for page data.* The page time of the segment end is `endMs + offset`. While it is more than 300 ms past the
+data horizon, the segment is **not decided** (`wait`): the extension's "stopped" edge is still on its way, so an open
+interval must not run to +infinity (Bob's short line right after Ali is not Ali's). Once decided, open intervals count up
+to max(horizon, page-time end), so a sentence inside a monologue is the speaker's whatever its length. With an empty
+roster nothing can name anyone later, so it is decided at once. A waiting final gets a **provisional** speaker only:
+the participant whose intervals, counting open ones only up to the horizon, already cover ≥ 60 % of it; otherwise the
+diarization speaker its label is bound to already (lookup only), or the existing Me / Others speaker, or none (no
+`speakerId`; clients show the line without a speaker, v2 never sees speakerIds). Nothing else runs for it yet: no
+speaker is created from its label, no local-user mic evidence, no self-introduction naming, no backfill. It stays in a
+pending list (≤ 200; on overflow the oldest is decided with what arrived) and is re-decided on every meeting message,
+every 250 ms of audio and on the next final: an **owner** is final at once; **nobody** is final only at its deadline
+(the audio clock is 3 s past its page-time end: all page data has arrived) or at the end of the meeting (after the STT
+flush, before persisting), because a late edge may still name its owner. Only then does the normal diarization path run
+for it (binding, backfill, local-user evidence, self-introduction). A changed speaker is upserted and re-sent as
+`transcript.final` to v3 sockets (after any `speakers.update` announcing a new speaker). Trade-off: in a monologue
+with no other edges, a line has no (or a provisional) speaker for up to ~3 s before it gets the participant's.
+
+*Same person, new id* (Teams/Zoom ids change with the view): when no other current participant shows the same
+normalized page name, the new pid joins the platform speaker most recently seen with that name (following merges to the
+root: the user said they are one person), so one person stays one speaker.
+Names: the page name; the own tile (`isSelf: true` whatever its label — "Me", "Du", "Vous", "Tú", "Ты" — or a
+"You"/"Sen" tile) gets the account user's name and `isLocalUser`; without an account name it gets the page name when
+that is a real name (Teams/Zoom may show it), a self label ("You", "Me" …) leaves it unnamed. The own tile's speaker
+keeps `isLocalUser`: the mic-share heuristic (§17.7) does not move the flag away from it. Roster renames follow via
+`autoName(…, 'platform')`; a manual name always wins, and resetting it (`PATCH` with `null`) returns to the page name
+(also of a participant who left). **Fail-safe:** without meeting messages nothing changes (same segments, same
+speakers).
 
 **Name mapper** (§16.3) for the diarization speakers the per-segment attribution did not cover: live every 10 finals
 (names only, `speakers.update`), and once at the end before the final notes, where a diarization speaker whose
 proposed name is a participant's (by the page name, even if the user renamed that participant's speaker) is merged
-into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed.
+into that participant's speaker, so one person is one speaker in the notes. Manual names are never changed. A session
+restored from disk keeps each speaker's stored `baseOrigin`, so a diarization speaker named by the mapper does not come
+back as a fixed participant speaker. Trade-off (bare view without `speakers.json` state): the public speaker has no
+`baseOrigin`, and `origin: 'platform'` cannot tell a participant speaker from a mapper-named diarization speaker, so it
+is restored as `baseOrigin: 'diarization'`. A real participant speaker then loses its fixed status (code that skips
+`platformSpeakerIds()`, e.g. a later speaker pass or the name mapper, may treat it as a voice cluster); the opposite
+mistake (a voice cluster turned into a fixed, never re-labelled speaker)
+would be worse. Only a damaged/missing `speakers.json` takes this path.
 
 **Post-meeting pass (§17.13).** Platform speakers are fixed: their segments are never re-labelled and they are never
 merged away. Their segments only serve as evidence: an async cluster with ≥ 60 % and ≥ 3 s of its audio inside one

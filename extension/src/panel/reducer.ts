@@ -100,7 +100,10 @@ function upsertNotes(list: MeetingNotes[], n: MeetingNotes): MeetingNotes[] {
 export function reducePanel(state: PanelState, event: PanelEvent): PanelState {
   switch (event.kind) {
     case 'phase':
-      return { ...state, phase: event.phase };
+      // Never a silent "Hata": a failed state always carries some text.
+      return event.phase === 'failed' && !state.error
+        ? { ...state, phase: event.phase, error: { code: 'FAILED', message: 'Bağlantı kurulamadı. Tekrar deneyin.' } }
+        : { ...state, phase: event.phase };
     case 'warning':
       return state.warnings.includes(event.text) ? state : { ...state, warnings: [...state.warnings, event.text] };
     case 'failure':

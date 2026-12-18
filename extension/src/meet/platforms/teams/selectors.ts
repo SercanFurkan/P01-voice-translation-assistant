@@ -1,5 +1,5 @@
 /**
- * Selector table for Microsoft Teams on the web (teams.microsoft.com, teams.live.com; new Teams client "v2").
+ * Selector table for Microsoft Teams on the web (teams.microsoft.com, teams.live.com, teams.cloud.microsoft; new Teams client "v2").
  * Same rules as `../meet/selectors.ts`: attributes (`data-tid`) before obfuscated Fluent class hashes, several
  * independent strategies, and nothing here was recorded by us from a live call (V = reported verified live by that
  * project, U = unverified/older). `tools/meet-probe.js` exists to measure the real page.
@@ -22,7 +22,7 @@
  */
 
 /** Teams SPA: there is no call-only URL, so the tracker runs on any Teams page and finds nothing outside a call. */
-export const TEAMS_HOSTS = /^(?:teams\.microsoft\.com|teams\.live\.com)$/;
+export const TEAMS_HOSTS = /^(?:teams\.microsoft\.com|teams\.live\.com|teams\.cloud\.microsoft)$/;
 
 export const TILE_PREFIX = 'video-item-container-';
 export const TILE_SELECTOR = `[data-tid^="${TILE_PREFIX}"]`;

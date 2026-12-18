@@ -48,6 +48,10 @@ declare namespace chrome {
     const onActivated: Event<(info: { tabId: number }) => void>;
   }
 
+  namespace windows {
+    function create(props: { url: string; type?: 'popup' | 'normal'; width?: number; height?: number; focused?: boolean }): Promise<unknown>;
+  }
+
   namespace tabCapture {
     function getMediaStreamId(options: { targetTabId?: number; consumerTabId?: number }): Promise<string>;
   }
@@ -60,6 +64,8 @@ declare namespace chrome {
   namespace sidePanel {
     function setOptions(options: { tabId?: number; path?: string; enabled?: boolean }): Promise<void>;
     function open(options: { tabId?: number; windowId?: number }): Promise<void>;
+    /** Chrome 141+; feature-detect before use. */
+    const close: ((options: { tabId?: number; windowId?: number }) => Promise<void>) | undefined;
     function setPanelBehavior(behavior: { openPanelOnActionClick?: boolean }): Promise<void>;
   }
 

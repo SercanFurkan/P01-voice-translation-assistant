@@ -1,9 +1,20 @@
 import { BACKEND_URL } from '../config';
-import type { AuthStatus, PanelRequest } from '../messages';
+import { MIC_FLAG_KEY, PANEL_PORT, type AuthStatus, type MicState, type PanelRequest } from '../messages';
 import { BackgroundController } from './controller';
 import { TokenProvider } from './token';
 
 const tokens = new TokenProvider({ backendUrl: BACKEND_URL, storage: chrome.storage.session, fetch: (...a) => fetch(...a) });
+
+/** Microphone permission of the extension origin; falls back to the flag the panel keeps in sync. */
+async function micState(): Promise<MicState> {
+  try {
+    const s = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+    return s.state;
+  } catch {
+    const flag = (await chrome.storage.local.get(MIC_FLAG_KEY))[MIC_FLAG_KEY];
+    return flag === true ? 'granted' : flag === false ? 'denied' : 'prompt';
+  }
+}
 
 const controller = new BackgroundController({
   tabCapture: chrome.tabCapture,
@@ -18,9 +29,11 @@ const controller = new BackgroundController({
   tokens,
   storage: chrome.storage.local,
   backendUrl: BACKEND_URL,
+  micState,
+  connectPanelPort: () => chrome.runtime.connect({ name: PANEL_PORT }),
   fetchNoticeVersion: async () => {
     try {
-      const r = await fetch(`${BACKEND_URL}/api/consent/notice?lang=tr`);
+      const r = await fetch(`${BACKEND_URL}/api/consent/notice?lang=tr`, { signal: AbortSignal.timeout(3000) });
       return r.ok ? ((await r.json()) as { version: string }).version : null;
     } catch {
       return null;
@@ -67,6 +80,16 @@ chrome.runtime.onMessage.addListener((raw, _sender, sendResponse) => {
         sendResponse(status);
       });
       return true;
+    case 'start.continue': {
+      const m = msg as Extract<PanelRequest, { type: 'start.continue' }>;
+      void controller.continueStart(m.tabId, m.mic).then(sendResponse, () => sendResponse({ kind: 'panel_only' }));
+      return true;
+    }
+    case 'panel.disable': {
+      const m = msg as { type: 'panel.disable'; tabId: number };
+      void controller.disablePanel(m.tabId).then(() => sendResponse({ ok: true }), () => sendResponse({ ok: false }));
+      return true;
+    }
     case 'start.outcome':
       sendResponse(controller.lastOutcome);
       return false;

@@ -1,6 +1,7 @@
 import { useAuth } from '../auth/auth-context';
 import { GlassPanel } from '../components/GlassPanel';
 import { Icon } from '../components/Icon';
+import { ExtensionCard } from '../extension-card/ExtensionCard';
 import { ButtonLink } from '../meeting/button-link';
 import { useMeetingContext } from '../meeting/meeting-context';
 import { meetingPath } from '../meeting/use-session-route';
@@ -75,6 +76,8 @@ export default function AppHomePage() {
           Open past meetings
         </ButtonLink>
       </GlassPanel>
+
+      <ExtensionCard />
     </div>
   );
 }

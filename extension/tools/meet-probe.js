@@ -37,7 +37,7 @@
       flags: []
     },
     teams: {
-      hosts: /(^|\.)teams\.(microsoft|live)\.com$/,
+      hosts: /(^|\.)teams\.(microsoft\.com|live\.com|cloud\.microsoft)$/,
       tile: '[data-tid^="video-item-container-"],[data-tid="voice-level-stream-outline"]',
       idAttrs: [],
       name: ['[data-tid="participant-info-nametag"]', '[data-stream-type][data-tid]'],

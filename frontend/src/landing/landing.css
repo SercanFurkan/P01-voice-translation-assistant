@@ -413,6 +413,10 @@
 .lp-works__head { display: flex; flex-direction: column; gap: var(--space-4); }
 .lp-works__lede { max-width: 46ch; font-size: 1.15rem; color: rgb(33 25 18 / 0.8); text-wrap: pretty; }
 
+.lp-works__modes { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: var(--space-3); }
+.lp-works__modes li { display: flex; flex-direction: column; gap: 2px; padding: var(--space-3) var(--space-5); border-radius: var(--radius-md); background: rgb(255 250 246 / 0.7); box-shadow: inset 0 0 0 1px rgb(33 25 18 / 0.1); }
+.lp-works__modes strong { font-family: var(--font-heading); color: var(--color-text); }
+.lp-works__modes span { font-size: 0.95rem; color: rgb(33 25 18 / 0.8); }
 .lp-works__tabs, .lp-targets { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-6); }
 .lp-works__tabs { grid-template-columns: repeat(3, 1fr); }
 .lp-targets { grid-template-columns: repeat(4, 1fr); }

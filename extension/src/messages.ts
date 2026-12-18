@@ -18,7 +18,15 @@ export type PanelRequest =
   | { type: 'pair.start' }
   | { type: 'auth.status' }
   | { type: 'auth.logout' }
-  | { type: 'start.outcome' };
+  | { type: 'start.outcome' }
+  /** Continue the pending start (after login, consent or the mic step). tabId defaults to the pending tab. */
+  | { type: 'start.continue'; tabId?: number; mic?: MicHint }
+  | { type: 'panel.disable'; tabId: number };
+
+/** What the panel / permissions page just learned about the microphone: granted, denied, or "start without it". */
+export type MicHint = 'granted' | 'denied' | 'off';
+/** navigator.permissions state of the microphone for the extension origin. */
+export type MicState = 'granted' | 'prompt' | 'denied';
 
 export type StartFailure = 'CONSENT_MISSING' | 'NOT_MEETING_TAB' | 'ALREADY_RUNNING' | 'TAB_CAPTURE_FAILED' | 'NO_TOKEN';
 
@@ -50,11 +58,20 @@ export interface PairingView {
 
 /** What the last toolbar click / shortcut did, for the panel (it opens after the click). */
 export type ClickOutcome =
-  | { kind: 'started' }
+  /** `micOff`: started with the tab audio only (the mic is denied, or the user chose that). */
+  | { kind: 'started'; micOff?: 'denied' | 'chosen' }
   | { kind: 'panel_only' }
-  | { kind: 'consent_needed' }
-  | { kind: 'login_needed' }
+  /** The four "needs one user action" states keep `tabId`: the start continues for that tab afterwards. */
+  | { kind: 'consent_needed'; tabId: number }
+  | { kind: 'login_needed'; tabId: number }
+  | { kind: 'mic_needed'; tabId: number }
+  | { kind: 'server_down'; tabId: number }
   | { kind: 'error'; error: StartFailure; message: string };
+
+export const SERVER_DOWN_TEXT = 'Minuvo sunucusu çalışmıyor — scripts\\start.cmd ile başlatın';
+export const MIC_OFF_TEXT = 'Mikrofon kapalı — yalnızca toplantı sesi çevriliyor';
+export const MIC_FLAG_KEY = 'micGranted';
+export const PERMISSIONS_PATH = 'permissions.html';
 
 export interface AuthStatus {
   hasToken: boolean;

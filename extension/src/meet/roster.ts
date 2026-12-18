@@ -69,7 +69,28 @@ export function toParticipants(scan: RosterScan): MeetParticipant[] {
   return out.slice(0, MAX_PARTICIPANTS);
 }
 
-/** 32-bit FNV-1a, hex. Not a security hash: it only makes an opaque, stable id out of a display name. */
+let pidSalt: string | null = null;
+
+/**
+ * Random per-page-load salt for name-derived ids. Without it the id would be an unsalted 32-bit hash of the lowercase name
+ * (reversible with a name list). It lives only in memory of this content script: stable while the tab stays on the call,
+ * new after a reload (the server sees that as a roster replace).
+ */
+export function currentPidSalt(): string {
+  if (pidSalt === null) {
+    const bytes = new Uint8Array(12);
+    globalThis.crypto.getRandomValues(bytes);
+    pidSalt = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
+  return pidSalt;
+}
+
+/** Tests only: pin or reset the salt. */
+export function setPidSalt(salt: string | null): void {
+  pidSalt = salt;
+}
+
+/** 32-bit FNV-1a, hex. Not a security hash: it only makes an opaque, stable id out of a (salted) display name. */
 function fnv1a(text: string): string {
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
@@ -82,10 +103,10 @@ function fnv1a(text: string): string {
 /**
  * Opaque id for platforms whose DOM has no participant id (Teams, Zoom web): a hash of the display name, plus the
  * occurrence number when two people share a name. It is stable while the person stays in the call under that name,
- * and it is never the name itself. A rename or a second same-named person looks like a leave and a join.
+ * is salted per page load, and is never the name itself. A rename or a second same-named person looks like a leave and a join.
  */
 export function namePid(prefix: string, name: string, occurrence: number): string {
-  return `${prefix}:${fnv1a(name.toLowerCase())}${occurrence > 0 ? `-${occurrence + 1}` : ''}`;
+  return `${prefix}:${fnv1a(`${currentPidSalt()}\u0000${name.toLowerCase()}`)}${occurrence > 0 ? `-${occurrence + 1}` : ''}`;
 }
 
 /** One element that names a person (a tile or a roster row). */

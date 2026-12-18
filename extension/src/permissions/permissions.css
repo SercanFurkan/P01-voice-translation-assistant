@@ -1,0 +1,8 @@
+/* Permission popup (420x320): the same Ember Light tokens as the side panel. */
+@import '../panel/panel.css';
+
+body { display: block; }
+.perm { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-5); }
+.perm h1 { font-size: 1.25rem; }
+.perm .logo { font-size: 1.25rem; }
+.result { min-height: 1.5em; font-size: 0.875rem; font-weight: 600; color: var(--color-accent); }
